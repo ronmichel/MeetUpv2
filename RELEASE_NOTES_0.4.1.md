@@ -1,0 +1,3 @@
+# MeetUpv2 v0.4.1 — Performance hotfix
+
+Network-scoped bounded fixed-target potentials, retry incomplete stationary traffic, reference-span map compaction, batched shifted stationary-target sensitivity, and per-pinned-run segment indices even without a persistent geometry cache. Nearby groups may reuse representative routes with legal individual connectors and a bounded minimax gap; exact lower witnesses remain independent of approximate grouping. Strict Car fixed-target parking semantics retain independent solves for different snaps. No new runtime modules/dependencies. Package 4 is separate.

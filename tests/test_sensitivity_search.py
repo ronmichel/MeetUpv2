@@ -285,3 +285,68 @@ def test_nearby_group_hysteresis_and_exact_route_reuse():
     free=solve(n,sources);gfree=solve(n,grouped)
     assert gfree.individual_seconds==pytest.approx(free.individual_seconds)
     assert distance(gfree.point,free.point)<1e-5
+
+
+@pytest.mark.parametrize('mode',['walking','taxi','car'])
+def test_distinct_nearby_snaps_reuse_real_routes_with_bounded_gap(mode):
+    a,b=xy(0),xy(200)
+    n=compile_network(osm([a,b],[((1,2),{'maxspeed':'36'})]))
+    sources=tuple(replace(src(n,xy(x,y),mode if i<2 else 'walking',10.),group=0 if i<2 else None) for i,(x,y) in enumerate(((20,1),(23,-1),(180,0))))
+    exact=solve(n,sources);grouped=solve(n,sources,group_tolerance=10.)
+    assert grouped and grouped.group_lower is not None
+    assert grouped.group_lower<=exact.seconds+1e-7<=grouped.seconds+1e-6
+    assert grouped.seconds-grouped.group_lower<=10.
+    assert grouped.settled_phase1<exact.settled_phase1
+    for s,r in zip(sources,grouped.routes):
+        assert distance(r.steps[0][1],s.point)<1e-5
+        assert distance(r.steps[-1][2],grouped.point)<1e-5
+        assert all(distance(a[2],b[1])<1e-5 for a,b in zip(r.steps,r.steps[1:]))
+        if s.mode!='car':assert r.seconds>=s.roots[0].seconds-1e-6
+
+
+def test_grouping_does_not_cross_disconnected_walk_components():
+    a,b,c,d=xy(0),xy(200),xy(0,3),xy(200,3)
+    n=compile_network(osm([a,b,c,d],[((1,2),{'highway':'footway'}),((3,4),{'highway':'footway'})]))
+    sources=[replace(src(n,a,'walking',1.),group=0),replace(src(n,c,'walking',1.),group=0),src(n,b,'walking',1.)]
+    assert solve(n,sources,group_tolerance=10.) is None
+
+
+def test_stationary_target_walk_scenarios_share_nine_reverse_fields():
+    a,b=xy(0),xy(200);n=compile_network(osm([a,b],[((1,2),{})]));g=ConnectorGuard(n)
+    sources=[src(n,xy(20),'walking'),src(n,xy(40),'walking')]
+    target=prepare_target(n,g,b,10.);r=solve(n,sources,target)
+    out=estimate(n,g,Coverage(frozenset({point_tile(a)})),sources,[2.,2.],target,r,radius=10,car_recovery=0,target_accuracy=5.)
+    assert out['uncertainty_status']=='estimated',out
+    assert out['uncertainty_solves']==9 and out['uncertainty_scenarios']==57
+
+
+def test_network_potential_reused_across_source_and_traffic_cuts(monkeypatch):
+    from custom_components.meetup import solver
+    points=[xy(i*10) for i in range(601)]
+    n=compile_network(osm(points,[(tuple(range(1,602)),{'maxspeed':'36'})]))
+    target=prepare_target(n,ConnectorGuard(n),points[-1],1.)
+    original=solver.fixed_potential;calls=[]
+    def traced(*args,**kw):calls.append(1);return original(*args,**kw)
+    monkeypatch.setattr(solver,'fixed_potential',traced)
+    for x,view in ((5.,None),(7.,TrafficCostView(n.car,{10:Observation('vector',1,1,1,((.2,.3,2,2,2),))}))):
+        source=src(n,xy(x),'car',1.)
+        r=solve(n,[source],target,cost_views=[view],use_potential=True)
+        reference=solve(n,[source],target,cost_views=[view],use_potential=False)
+        assert r and reference and r.seconds==pytest.approx(reference.seconds)
+    assert len(calls)==1
+
+
+def test_map_span_reference_survives_gradual_approach(tmp_path):
+    from custom_components.meetup.tile_grid import destination
+    k=point_tile(xy(0));s,w,n,e=tile_bbox(k);a=((s+n)/2,(w+e)/2)
+    disk=TileDisk(tmp_path);engine=SearchEngine(TileProvider(disk),PreparedDisk(tmp_path))
+    # Stub only acquisition, so the actual early window-compaction branch runs.
+    keys={(k[0]+y,k[1]+x) for y in range(-2,3) for x in range(-2,3)}
+    engine.records={j:TileRecord(j,(),time.time(),'test') for j in keys};engine.map_span=30000.
+    engine.activate=lambda *a:(_ for _ in ()).throw(InterruptedError())
+    for span in (25000,20000,15000,11000,9000):
+        b=destination(a,90,span)
+        try:engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),[False,False],cache_only=True,max_area=4000.)
+        except InterruptedError:pass
+        if span>10000:assert engine.map_span==30000.
+    assert engine.map_span<10000. and len(engine.records)<len(keys)

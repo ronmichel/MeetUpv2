@@ -148,7 +148,7 @@ class Matcher:
     """Match only arcs on a requested witness; reject parallel ambiguity."""
     def __init__(self,network,zoom=13,strategy='vector',cache_mib=16):
         self.network=network;self.required=OrderedDict();self.zoom=zoom;self.indices=OrderedDict();self.strategy=strategy
-        self.limit=max(0,int(cache_mib*1024*1024));self.size=0;self.observations=OrderedDict();self.generation=0
+        self.limit=max(0,int(cache_mib*1024*1024));self.size=0;self.observations=OrderedDict()
     @classmethod
     def shared(cls,network,client):
         key=(getattr(client,'zoom',13),getattr(client,'strategy','vector'),getattr(client,'geometry_cache_mib',16))
@@ -161,17 +161,17 @@ class Matcher:
         # geometry cache is disabled or cannot fit this payload.
         local=getattr(run,'_meetup_indices',None)
         if local is None:local={};run._meetup_indices=local
-        identity=(self,key)
+        identity=key
         cached=local.get(identity)
         if cached is not None and cached[0] is features:return cached
         cached=self.indices.pop(key,None)
         if cached is not None:
             if cached[0] is features:self.indices[key]=cached;local[identity]=cached;return cached
             self.size-=cached[3]
-        index=_SegmentIndex(features);self.generation+=1
+        index=_SegmentIndex(features)
         # Conservative accounting for rows, coordinates and cell references.
         size=1024+256*len(index.rows)+256*len(index.cells)+40*sum(map(len,index.cells.values()))
-        cached=(features,index,self.generation,size);local[identity]=cached
+        cached=(features,index,object(),size);local[identity]=cached
         if size<=self.limit//2:
             self.indices[key]=cached;self.size+=size
             while self.size>self.limit//2:

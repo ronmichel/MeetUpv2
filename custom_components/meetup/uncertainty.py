@@ -101,7 +101,7 @@ def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_
                 return memo
             memo=batch(target,roots)
             center=max(memo[i,p] for i,p in enumerate(points))
-            if abs(center-result.seconds)>1e-5:return unavailable('nominal_mismatch')
+            if result.group_lower is None and abs(center-result.seconds)>1e-5:return unavailable('nominal_mismatch')
             shifted={}
             if moving_target:
                 needed={}
@@ -119,10 +119,10 @@ def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_
             optimal=at
         else:
             goal=exact_target(network,guard,result.point,check);center=evaluate(sources,goal,views).seconds
-            if abs(center-result.seconds)>1e-5:return unavailable('nominal_mismatch')
+            if result.group_lower is None and abs(center-result.seconds)>1e-5:return unavailable('nominal_mismatch')
             for q in cases:
                 check();srcs=tuple(roots[i,p] for i,p in enumerate(q))
-                if q==points:opt=result;fixed=center
+                if q==points:opt=result if result.group_lower is None else evaluate(tuple(replace(s,group=None) for s in sources),None,views);fixed=center
                 else:opt=evaluate(srcs,None,views);fixed=evaluate(srcs,goal,views).seconds
                 optimal.append(opt.seconds);at.append(fixed);displacement=max(displacement,distance(result.point,opt.point))
         check()

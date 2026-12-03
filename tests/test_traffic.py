@@ -433,3 +433,23 @@ def test_cancelled_reload_cannot_replace_live_registration(tmp_path):
         TrafficClient.shared('key',tmp_path,entry_id='one',vector_limit=2,cancel=cancelled)
     assert live.account.clients['one'] is live and live.account.limits[0]==1
     assert not live._closed
+
+
+@pytest.mark.parametrize('cache_mib',[0,0.0001])
+def test_large_or_disabled_matcher_reuses_index_within_run(monkeypatch,cache_mib):
+    from custom_components.meetup.traffic import matching
+    a,b,c=xy(0),xy(100),xy(200)
+    n=compile_network(osm([a,b,c],[((1,2,3),{'oneway':'yes'})]))
+    matcher=Matcher(n,cache_mib=cache_mib);run=FakeRun()
+    features=(Feature((a,b,c),'residential',None,None,False,False),)
+    keys=set().union(*(matcher.tiles(i) for i in range(len(n.car.arc_edge))))
+    for k in keys:run.snapshot['vector',k]=features
+    original=matching._SegmentIndex;calls=[]
+    def traced(f):calls.append(f);return original(f)
+    monkeypatch.setattr(matching,'_SegmentIndex',traced)
+    for _ in range(3):
+        for i in range(len(n.car.arc_edge)):matcher.observe(i,run)
+    assert len(calls)==len(keys) and not matcher.indices
+    other=Matcher(n,cache_mib=0)
+    other.observe(0,run)
+    assert len(calls)==len(keys)
