@@ -9,8 +9,8 @@ from .connector import ConnectorGuard
 from .snapping import make_source,safe_walk,walking_component,SnapError
 from .zone_approach import prepare_target
 from .solver import solve
-from .bounds import OpenIndex,proof
-from .traffic.scheduler import evaluate
+from .bounds import OpenIndex,proof,outside_for_result
+from .traffic.scheduler import evaluate,TrafficSession
 from .uncertainty import estimate,unavailable
 from .proximity import classify
 from .presentation import publish
@@ -108,7 +108,9 @@ class SearchEngine:
             elif k in seeds and old is None:missing.append(k)
         if missing:return dict(status='waiting_for_osm_tiles',route_available=False,search_pending=True,missing_tiles=len(missing),reason=reason)
         remaining=max(0,max_extensions)
-        optional_stop=False;pending=True;result=None;meta={};sources=();target=None
+        enabled=tuple(flags[i] and positions[i].mode in ('car','taxi') for i in mobile)
+        session=TrafficSession(self.client.begin()) if any(enabled) and self.client is not None else None
+        optional_stop=False;pending=True;result=None;meta={};sources=();target=None;traffic=None;views=None;blocked=False
         while True:
             if cancel:cancel()
             coverage=Coverage(frozenset(self.records));self.activate(cancel)
@@ -134,12 +136,41 @@ class SearchEngine:
                 rank=meta.get('frontier_scores',{}).get(k,min(tile_distance(p.point,k) for p in positions))
                 candidates.append((0 if repair else 1 if snap else 2,rank,k))
             candidates.sort();mandatory=bool(candidates and candidates[0][0]<2) or not meta.get('snap_covered',False)
-            if result and not mandatory and meta.get('conditional_map_within_tolerance'):
+            static_ready=bool(result and not mandatory and meta.get('conditional_map_within_tolerance'))
+            terminal=not candidates or remaining<=0 or blocked
+            traffic=None;views=None
+            if session is not None and result and (static_ready or terminal):
+                traffic=evaluate(self.network,sources,target,enabled,self.client,static=result,tolerance=tolerance,
+                    session=session,cache_only=cache_only,cancel=cancel)
+                result=traffic.nominal;views=traffic.nominal_views
+                witness=traffic.upper or traffic.nominal
+                # Static costs are monotone lower costs. Re-evaluate the
+                # outside horizon against the actual traffic witness, not
+                # the cheaper pre-traffic incumbent.
+                if witness:
+                    dynamic=proof(self.network,self.open_index,sources,target,witness,coverage,tuple(domains[i] for i in mobile),tolerance,cancel)
+                    meta.update(dynamic)
+                    outside=outside_for_result(meta,witness)
+                    outside_ok=meta.get('snap_covered') and meta.get('graph_outside_complete') and outside>=witness.seconds-tolerance-1e-8
+                else:outside_ok=False
+                certified=False
+                if traffic.lower and traffic.upper and outside_ok:
+                    lo=min(traffic.lower.seconds,outside_for_result(meta,traffic.lower))
+                    meta['conditional_lower_seconds']=lo;meta['conditional_gap_seconds']=max(0.,traffic.upper.seconds-lo)
+                    certified=meta['conditional_gap_seconds']<=tolerance+1e-8 and not traffic.incomplete
+                else:meta['conditional_gap_seconds']=None
+                meta.update(conditional_map_within_tolerance=certified,within_tolerance=certified,optimality_gap_seconds=None,
+                    proof_scope=('conditional_stable_snap_traffic_restriction_model' if self.network.issues else 'conditional_stable_snap_traffic') if certified else 'physical_lower_only')
+                if result and not mandatory and outside_ok:
+                    pending=False;reason='traffic_map_bound';break
+                if static_ready and result and not traffic.incomplete and traffic.reason=='unobserved_or_ambiguous_path':
+                    pending=False;optional_stop=True;reason='traffic_map_deferred';break
+            elif static_ready:
                 pending=False;reason='conditional_map_bound';break
             if not candidates:
                 pending=False;optional_stop=not bool(meta.get('conditional_map_within_tolerance'));reason=reason or 'area_limit_or_no_frontier';break
-            if remaining<=0:
-                reason=reason or 'map_step_limit';break
+            if remaining<=0 or blocked:
+                reason=reason or ('osm_unavailable' if blocked else 'map_step_limit');break
             # Load a ranked frontier batch before rebuilding the CSR once.
             loaded=0;area=coverage.area
             for priority,_,k in candidates:
@@ -152,11 +183,13 @@ class SearchEngine:
                 if r is None:continue
                 self.records[k]=r;area+=tile_area(k);loaded+=1
             if not loaded:
-                reason=reason or 'osm_unavailable';break
+                reason=reason or 'osm_unavailable';blocked=True;continue
             reason=None
         coverage=Coverage(frozenset(self.records))
         common=dict(map_cache_expired=any(time()-r.fetched>self.provider.ttl for r in self.records.values()),search_pending=pending,search_area_km2=coverage.area,loaded_tiles=len(self.records),clean=self.network.clean,map_issues=self.network.issues,map_deferred=optional_stop,map_reason=reason)
-        if result is None:return dict(status='no_common_path' if not pending else 'waiting_for_osm_tiles',route_available=False,**common)
+        if result is None:
+            if traffic is not None:return dict(status='traffic_route_unavailable',traffic_reason=traffic.reason,route_available=False,**common)
+            return dict(status='search_area_exhausted' if optional_stop else 'no_common_path' if not pending else 'waiting_for_osm_tiles',route_available=False,**common)
         held=False
         modes=tuple(p.mode for p in positions)
         if target is None and not any(flags) and tolerance>0 and self.previous_point is not None and self.previous_modes==modes and distance(self.previous_point,result.point)>1e-5:
@@ -168,31 +201,10 @@ class SearchEngine:
                     meta['conditional_gap_seconds']=max(0.,candidate.seconds-meta['conditional_lower_seconds'])
                     meta['optimality_gap_seconds']=max(0.,candidate.seconds-meta['lower_bound_seconds'])
             except SnapError:pass
-        static=result;traffic=None;views=None
-        enabled=tuple(flags[i] and positions[i].mode in ('car','taxi') for i in mobile)
-        if any(enabled):
-            if self.client is not None:
-                traffic=evaluate(self.network,sources,target,enabled,self.client,static=static,tolerance=tolerance,
-                    before_fetch=lambda:bool(meta.get('snap_covered') or not pending or reason not in (None,'map_step_limit')),cache_only=cache_only,cancel=cancel)
-                if traffic.nominal is None:
-                    return dict(status='traffic_route_unavailable',traffic_reason=traffic.reason,route_available=False,**common)
-                result=traffic.nominal;views=traffic.nominal_views
-                # The physical lower is still valid under monotone costs;
-                # static conditional evidence is not a dynamic certificate.
-                outside=inf if meta.get('outside_infinite') else meta.get('outside_lower_seconds') or 0.
-                certified=False
-                if traffic.lower and traffic.upper and meta.get('snap_covered') and meta.get('graph_outside_complete'):
-                    lo=min(traffic.lower.seconds,outside);gap=max(0.,traffic.upper.seconds-lo)
-                    meta['conditional_lower_seconds']=lo;meta['conditional_gap_seconds']=gap
-                    certified=gap<=tolerance+1e-8 and not traffic.incomplete
-                else:meta['conditional_gap_seconds']=None
-                meta['conditional_map_within_tolerance']=certified;meta['within_tolerance']=certified
-                meta['proof_scope']=('conditional_stable_snap_traffic_restriction_model' if self.network.issues else 'conditional_stable_snap_traffic') if certified else 'physical_lower_only'
-                meta['optimality_gap_seconds']=None
-            elif any(f and r.arcs for f,r in zip(enabled,static.routes)):
-                from types import SimpleNamespace
-                meta['within_tolerance']=False;meta['conditional_map_within_tolerance']=False;meta['proof_scope']='physical_lower_only'
-                traffic=SimpleNamespace(nominal=static,lower=static,upper=None,incomplete=any(f and r.arcs for f,r in zip(enabled,static.routes)),reason='no_api_key',requests=0)
+        if session is None and any(enabled) and any(f and r.arcs for f,r in zip(enabled,result.routes)):
+            from types import SimpleNamespace
+            meta['within_tolerance']=False;meta['conditional_map_within_tolerance']=False;meta['proof_scope']='physical_lower_only'
+            traffic=SimpleNamespace(nominal=result,lower=result,upper=None,incomplete=True,reason='no_api_key',requests=0)
         self.previous_point=result.point;self.previous_modes=modes
         data=publish(result,positions,mobile,meta,traffic)
         data['held_previous_point']=held
