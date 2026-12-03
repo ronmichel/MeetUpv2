@@ -215,3 +215,41 @@ def test_taxi_no_free_snap_through_wall_when_only_road_nearby():
     n=compile_network(osm([a,b,p,q],[((1,2),{'foot':'no'}),((3,4),{'highway':'','barrier':'wall'})]))
     with pytest.raises(SnapError):
         src(n,xy(20,8),radius=15)
+
+
+def test_fixed_taxi_does_not_reverse_flood_remote_walk_graph(monkeypatch):
+    from custom_components.meetup.zone_approach import TargetSnap
+    # Long drive, short mapped walk at the end. Taxi must not request
+    # a reverse walking distance at any encountered start/stop.
+    points=[xy(i*100) for i in range(101)]+[xy(10000,100)]
+    n=compile_network(osm(points,[(tuple(range(1,102)),{'maxspeed':'36'}),((101,102),{'highway':'footway'})]))
+    target=prepare_target(n,ConnectorGuard(n),points[-1],1.)
+    def forbidden(*args):raise AssertionError('remote reverse walking flood')
+    monkeypatch.setattr(TargetSnap,'ensure',forbidden)
+    r=solve(n,[src(n,points[0],'taxi',1.)],target,use_potential=False)
+    assert r and r.seconds==pytest.approx(1000+100/1.4,abs=.01)
+    assert r.routes[0].steps[-1][0]=='walk'
+
+
+def test_target_direct_radius_near_and_remote_footway():
+    # A nearby walk anchor must not admit a 90 m unmapped shortcut.
+    p=xy(0);a,b=xy(-100,5),xy(100,5);c,d=xy(-100,90),xy(100,90)
+    n=compile_network(osm([a,b,c,d],[((1,2),{'highway':'footway'}),((3,4),{'foot':'no'})]))
+    t=prepare_target(n,ConnectorGuard(n),p,100.)
+    assert t.walk and not t.parking_cuts
+    # If the walk anchor is outside max_snap, a closer guarded stop
+    # must remain admissible, even beyond max_snap.
+    a,b=xy(-100,250),xy(100,250);c,d=xy(-100,150),xy(100,150)
+    n=compile_network(osm([a,b,c,d],[((1,2),{'highway':'footway'}),((3,4),{'foot':'no'})]))
+    t=prepare_target(n,ConnectorGuard(n),p,100.,zone=True,recovery=500.)
+    assert t.walk[0].meters==pytest.approx(250.,abs=.01)
+    assert t.parking_cuts[0].meters==pytest.approx(150.,abs=.01)
+
+
+def test_connected_parking_aisle_is_valid_strict_car_target():
+    a,b,c=xy(0),xy(200),xy(200,40)
+    n=compile_network(osm([a,b,c],[((1,2),{'maxspeed':'36'}),((2,3),{'highway':'service','service':'parking_aisle','maxspeed':'10'})]))
+    t=prepare_target(n,ConnectorGuard(n),c,1.)
+    r=solve(n,[src(n,a,'car',1.)],t)
+    assert r and r.seconds==pytest.approx(20+40/(10/3.6),abs=.01)
+    assert sum(step[3] for step in r.routes[0].steps if step[0]=='walk')<.001

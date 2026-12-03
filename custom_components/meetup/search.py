@@ -63,7 +63,7 @@ class SearchEngine:
                     changed[i]=replace(src,roots=roots,recovered=True)
             if tuple(changed)!=sources:
                 sources=tuple(changed)
-                result=solve(self.network,sources,target,cancel=cancel)
+                result=solve(self.network,sources,target,cancel=cancel,coverage=coverage)
         row=(sources,target,result);self.static_memo=(key,row);return row
     def calculate(self,positions,flags,*,radius=100.,car_recovery=500.,target_recovery=500.,max_area=400.,tolerance=10.,cache_only=False,cancel=None,max_extensions=3,source_ids=()):
         if cancel:cancel()
@@ -141,14 +141,26 @@ class SearchEngine:
             if session is not None and result and (static_ready or terminal):
                 traffic=evaluate(self.network,sources,target,enabled,self.client,static=result,tolerance=tolerance,
                     session=session,cache_only=cache_only,cancel=cancel,coverage=coverage)
-                if traffic.nominal is None:
-                    recovered,changed=recover_blocked(self.network,sources,target,enabled,tuple(positions[i].accuracy for i in mobile),car_recovery,traffic,session,self.client,previous,cancel,cache_only=cache_only)
-                    if changed:
-                        alternative=solve(self.network,recovered,target,cancel=cancel,coverage=coverage)
+                if traffic.nominal is None or any(f and s.mode=='car' and not r.arcs for f,s,r in zip(enabled,sources,traffic.nominal.routes)):
+                    evidence_count=len(session.run.snapshot)
+                    recovered,changed=recover_blocked(self.network,sources,target,enabled,tuple(positions[i].accuracy for i in mobile),car_recovery,traffic,session,self.client,previous,cancel,cache_only=cache_only,near_radius=radius)
+                    # No Cartesian recovery search. Compare the single
+                    # candidate per affected source against its own ETA.
+                    accepted=[];baseline=result
+                    # If the joint result is absent, apply all independently
+                    # confirmed corrections once. Otherwise try each alone.
+                    trials=(changed,) if changed and traffic.nominal is None else tuple((i,) for i in changed)
+                    for trial in trials:
+                        candidate=tuple(recovered[i] if i in trial else src for i,src in enumerate(sources))
+                        alternative=solve(self.network,candidate,target,cancel=cancel,coverage=coverage)
                         if alternative:
-                            retry=evaluate(self.network,recovered,target,enabled,self.client,static=alternative,tolerance=tolerance,session=session,cache_only=cache_only,cancel=cancel)
-                            if retry.nominal:
-                                sources,traffic=recovered,retry;recovered_traffic=tuple(mobile[i] for i in changed)
+                            retry=evaluate(self.network,candidate,target,enabled,self.client,static=alternative,tolerance=tolerance,session=session,cache_only=cache_only,cancel=cancel,coverage=coverage)
+                            if retry.nominal and (traffic.nominal is None or all(retry.nominal.individual_seconds[i]<traffic.nominal.individual_seconds[i]-1e-8 for i in trial)):
+                                sources,traffic,baseline=candidate,retry,alternative;accepted.extend(mobile[i] for i in trial)
+                                evidence_count=len(session.run.snapshot)
+                    if len(session.run.snapshot)!=evidence_count:
+                        traffic=evaluate(self.network,sources,target,enabled,self.client,static=baseline,tolerance=tolerance,session=session,cache_only=cache_only,cancel=cancel,coverage=coverage)
+                    recovered_traffic=tuple(accepted)
                 result=traffic.nominal;views=traffic.nominal_views
                 witness=traffic.upper or traffic.nominal
                 # Re-evaluate the optimistic outside horizon against the
