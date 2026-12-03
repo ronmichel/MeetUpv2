@@ -26,6 +26,7 @@ class TrafficSession:
     attempted:set=field(default_factory=set)
     exhausted:set=field(default_factory=set)
     preferred:set=field(default_factory=set)
+    prefetched:bool=False
     started:float|None=None
     failure:str|None=None
 
@@ -76,6 +77,29 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
                     for key in keys:
                         if run.get(kind,key) is None and (kind,key) not in session.attempted:weights[kind,key]=max(weights.get((kind,key),0.),route.seconds)
         return weights
+    def acquire(needed):
+        for kind,k in sorted(needed,key=lambda k:(k[1] not in session.preferred,-needed[k],k))[:min(3,max_requests-run.requests)]:
+            if cancel:cancel()
+            try:
+                remaining=time_budget-(monotonic()-start)
+                if remaining<=0:raise FetchDeferred('time_limit')
+                session.attempted.add((kind,k))
+                client.fetch(run,kind,k,timeout=min(8.,remaining),cache_only=cache_only)
+                if run.get(kind,k) is None:raise FetchDeferred('no_tile_progress')
+                for a in list(observations):
+                    if kind=='raster' or k in matcher.tiles(a):observations[a]=matcher.observe(a,run)
+            except FetchDeferred as exc:
+                session.failure=str(exc)
+                if session.failure=='request_budget':session.exhausted.add(kind)
+                return session.failure
+        return None
+    # Refresh expired previous-witness tiles only if the new static
+    # witness also needs them. Use the same session, request and time cap.
+    warm_failure=None
+    if not session.prefetched and session.preferred and not cache_only and run.requests<max_requests and monotonic()-start<time_budget and before_fetch():
+        session.prefetched=True
+        warm={k:v for k,v in needs(static).items() if k[1] in session.preferred}
+        if warm:warm_failure=acquire(warm)
     # Evaluate observations lazily only for actual lower/nominal witnesses.
     while True:
         if cancel:cancel()
@@ -93,21 +117,11 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
             continue
         if upper is not None and upper.seconds-lower.seconds<=tolerance+1e-8:reason='local_within_tolerance';break
         if not needed:reason=session.failure or 'unobserved_or_ambiguous_path';break
+        if warm_failure and warm_failure!='request_budget':reason=warm_failure;break
         if run.requests>=max_requests or monotonic()-start>=time_budget:reason='refresh_limit';break
         if not before_fetch():reason='osm_first';break
-        try:
-            for kind,k in sorted(needed,key=lambda k:(k[1] not in session.preferred,-needed[k],k))[:min(3,max_requests-run.requests)]:
-                remaining=time_budget-(monotonic()-start)
-                if remaining<=0:raise FetchDeferred('time_limit')
-                session.attempted.add((kind,k))
-                client.fetch(run,kind,k,timeout=min(8.,remaining),cache_only=cache_only)
-                if run.get(kind,k) is None:raise FetchDeferred('no_tile_progress')
-                for a in list(observations):
-                    if kind=='raster' or k in matcher.tiles(a):observations[a]=matcher.observe(a,run)
-        except FetchDeferred as exc:
-            reason=session.failure=str(exc)
-            if reason=='request_budget':session.exhausted.add(kind);continue
-            break
+        reason=acquire(needed)
+        if reason and reason!='request_budget':break
     # Recompute after the final pinned acquisition, even if a later tile
     # hit quota. No replacing an expired tile in this Run.
     for a in list(observations):observations[a]=matcher.observe(a,run)
