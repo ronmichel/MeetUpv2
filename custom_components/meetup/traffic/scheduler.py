@@ -156,13 +156,13 @@ def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,sessi
     for i,(src,flag,acc) in enumerate(zip(sources,flags,accuracy)):
         if cancel:cancel()
         if not flag or src.mode!='car' or not acc or acc<=0 or recovery<=0:continue
-        root=src.roots[0]
-        if _start_evidence(network,root,matcher,session.run,probe)!='blocked':continue
         # Keep a genuine local zero-drive egress; a distant all-walk
         # result is a fallback, not evidence that recovery is unnecessary.
         if traffic.nominal is not None:
             route=traffic.nominal.routes[i]
             if route.arcs or target is not None and route.seconds*src.walking_mps<=near_radius:continue
+        root=src.roots[0]
+        if _start_evidence(network,root,matcher,session.run,probe)!='blocked':continue
         component=c.gps_components[c.edge_u[root.edge]]
         prior=previous[i] if previous else None
         candidates=sorted(network.car_index.radius(src.point,min(acc,recovery),cancel),
