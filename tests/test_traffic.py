@@ -183,7 +183,7 @@ def test_pinned_traffic_closure_reopens_geographic_search(tmp_path):
 def test_confirmed_blocked_start_recovery_respects_accuracy():
     from custom_components.meetup.traffic.scheduler import TrafficSession,recover_blocked
     a,b,c,d=xy(0),xy(100),xy(0,20),xy(100,20)
-    n=compile_network(osm([a,b,c,d],[((1,2),{'oneway':'yes'}),((3,4),{'oneway':'yes'}),((2,4),{'oneway':'yes'})]))
+    n=compile_network(osm([a,b,c,d],[((1,2),{'oneway':'yes','foot':'no'}),((3,4),{'oneway':'yes'}),((2,4),{'oneway':'yes','foot':'no'})]))
     s=src(n,a,'car',1.)
     # Force the normal exact snap for this evidence test.
     from dataclasses import replace
@@ -199,3 +199,14 @@ def test_confirmed_blocked_start_recovery_respects_accuracy():
     assert changed==(0,) and recovered[0].roots[0].edge==1
     assert recovered[0].roots[0].seconds==0 and recovered[0].recovered
     assert recover_blocked(n,[s],target,[True],[10.],50.,traffic,session,client)[1]==()
+
+
+def test_upper_does_not_park_early_when_target_arrival_is_unknown():
+    a,b,c=xy(0),xy(100),xy(200)
+    n=compile_network(osm([a,b,c],[((1,2,3),{'oneway':'yes','maxspeed':'36'})]))
+    sources=[src(n,a,'car',1.)];target=prepare_target(n,ConnectorGuard(n),c,5.)
+    nominal=solve(n,sources,target,cost_views=[TrafficCostView(n.car,{},'nominal')])
+    from dataclasses import replace
+    reference=tuple(replace(p,nodes=(node,)) for p,node in zip(nominal.parkings,nominal.parked_nodes))
+    upper=TrafficCostView(n.car,{0:Observation('unmonitored',1,1,1)},'upper')
+    assert solve(n,sources,target,cost_views=[upper],parking_reference=reference) is None

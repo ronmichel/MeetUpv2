@@ -144,12 +144,12 @@ class TargetSnap:
         elif isfinite(direct) and direct>0:
             yield ('walk',self.overlay.point('car',node),self.target.point,direct,None)
 
-    def _reachable(self,arrivals,departures,view,coverage,limit=500):
+    def _reachable(self,arrivals,departures,view,coverage,trapped,limit=500):
         """True / False / unknown; exhaustion is a proof only in a sealed pocket."""
         o=self.overlay;seen=set();stack=list(arrivals);frontier=set()
         while stack:
             a=stack.pop()
-            if a in seen:continue
+            if a in seen or a in trapped:continue
             if a in departures:return True,()
             if len(seen)>=limit:return None,()
             seen.add(a)
@@ -158,6 +158,7 @@ class TargetSnap:
                 p=o.point('car',n)
                 if coverage is None or not strictly_covered(p,coverage.keys):frontier.add(p)
             stack.extend(b for b in o.reverse_turns(a) if b not in seen and isfinite(o.arc_cost(b,view)))
+        trapped.update(seen)
         return False,tuple(sorted(frontier))
 
     def select(self,source,view=None,coverage=None,*,reachable=None):
@@ -181,7 +182,7 @@ class TargetSnap:
             d=min((x[0] for x in choices),default=inf)
             return Parking(tuple(n for cost,n in choices if isfinite(cost) and cost<=d+TIE_METERS),d,
                            tuple(o.point('walk',n) for cost,n in self.order if cost<=d+TIE_METERS))
-        best=inf;nodes=set();checked=[];frontier=set();unknown=False;visited=set();j=k=0
+        best=inf;nodes=set();checked=[];frontier=set();unknown=False;visited=set();trapped=set();j=k=0
         def consider(d,n):
             nonlocal best,unknown
             if n in visited or d>best+TIE_METERS:return
@@ -191,7 +192,7 @@ class TargetSnap:
             root_stop=n in roots and any(o.stop(a) for a in (*o.car_in(n),*o.car_out(n)))
             if root_stop:ok=True;outside=()
             elif reachable is not None:ok=any(a in reachable for a in arrivals);outside=()
-            elif arrivals:ok,outside=self._reachable(arrivals,departures,view,coverage)
+            elif arrivals:ok,outside=self._reachable(arrivals,departures,view,coverage,trapped)
             else:ok=False;outside=()
             frontier.update(outside)
             if ok is False:return
@@ -224,12 +225,13 @@ class TargetSnap:
                     if coverage is None or not strictly_covered(q,coverage.keys):frontier.add(q)
         return Parking(tuple(sorted(nodes)),best,tuple(checked),unknown,tuple(sorted(frontier)))
 
-    def sealed(self,parking,coverage):
-        if self.target.air_fallback:return False
-        d=max((a.meters for a in self.target.walk+self.target.parking_cuts),default=0.)
+    @staticmethod
+    def sealed(target,parking,coverage):
+        if target.air_fallback:return False
+        d=max((a.meters for a in target.walk+target.parking_cuts),default=0.)
         # Only the selected anchor radius and actual checked reverse prefix
         # matter, not the total driving time or the entire walking graph.
-        return (coverage.clearance(self.target.point)>max(self.target.radius,d)+SAFETY
+        return (coverage.clearance(target.point)>max(target.radius,d)+SAFETY
                 and all(strictly_covered(p,coverage.keys) for p in parking.checked_walk)
                 and all(strictly_covered(p,coverage.keys) for p in parking.frontier))
 

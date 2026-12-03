@@ -120,7 +120,9 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
     target_frontier=()
     target_sealed=True
     if fixed:
-        target_sealed=not target.air_fallback and coverage.clearance(target.point)>max(target.radius,max((a.meters for a in target.walk+target.parking_cuts),default=0.))+SAFETY
+        from .zone_approach import TargetSnap,Parking
+        parkings=tuple(p for p in result.parkings if p) or (Parking((),0.,()),)
+        target_sealed=all(TargetSnap.sealed(target,p,coverage) for p in parkings)
         points={p for parking in result.parkings if parking for p in parking.checked_walk+parking.frontier}
         target_frontier=tuple(sorted(p for p in points if not strictly_covered(p,coverage.keys)))
         target_sealed=target_sealed and not target_frontier

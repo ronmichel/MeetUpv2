@@ -173,7 +173,7 @@ class SearchEngine:
                 if recovered_traffic:meta['proof_scope']='traffic_gps_recovery_assumed'
                 if result and not mandatory and outside_ok:
                     pending=False;reason='traffic_map_bound';break
-                if static_ready and result and not traffic.incomplete and traffic.reason=='unobserved_or_ambiguous_path':
+                if static_ready and result and meta.get('target_snap_sealed',True) and not traffic.incomplete and traffic.reason=='unobserved_or_ambiguous_path':
                     pending=False;optional_stop=True;reason='traffic_map_deferred';break
             elif static_ready:
                 pending=False;reason='conditional_map_bound';break
@@ -234,7 +234,7 @@ class SearchEngine:
         if assumed or data['target_air_fallback']:data.update(estimate=True,within_tolerance=False,status='estimate' if not traffic or not traffic.incomplete else data['status'])
         data['traffic_gps_recovery_sources']=list(recovered_traffic)
         data.update(common,car_start_fallback=[i for i,s in zip(mobile,sources) if any(a.fallback for a in s.roots)],snap_recovered=[i for i,s in zip(mobile,sources) if s.recovered],target_recovered=bool(target and target.recovered))
-        if recovered_traffic:data.update(unavailable('position_assumption_uncertain'))
+        if recovered_traffic or assumed:data.update(unavailable('position_assumption_uncertain'))
         elif pending or not meta.get('snap_covered') or not self.network.clean:data.update(unavailable('map_incomplete'))
         else:data.update(estimate(self.network,self.guard,coverage,sources,tuple(positions[i].accuracy for i in mobile),target,result,radius=radius,car_recovery=car_recovery,cost_views=views,cancel=cancel))
         return data
