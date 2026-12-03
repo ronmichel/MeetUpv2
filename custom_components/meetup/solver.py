@@ -335,12 +335,12 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         for src in sources:
             if (src.mode=='car' or src.mode=='taxi' and use_potential is True) and src.walking_mps not in potentials:
                 key=(target,src.walking_mps)
-                cache=getattr(overlay,'_potentials',None)
-                if cache is None or cache[0]!=target:cache=(target,{});overlay._potentials=cache
-                if key not in cache[1]:
-                    if len(cache[1])>=4:cache[1].pop(next(iter(cache[1])))
-                    cache[1][key]=fixed_potential(overlay,target,src.walking_mps,cancel=cancel)
-                potentials[src.walking_mps]=cache[1][key]
+                cache=getattr(network,'_potentials',None)
+                if cache is None:cache={};network._potentials=cache
+                if key not in cache:
+                    if len(cache)>=4:cache.pop(next(iter(cache)))
+                    cache[key]=fixed_potential(TransferOverlay(network,target.attachments),target,src.walking_mps,cancel=cancel)
+                potentials[src.walking_mps]=cache[key]
     balls=[]
     for src in sources:
         center=src.roots[0].point
@@ -354,7 +354,8 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         if fixed:
             h=distance(p,target.point)/v*(1-1e-9)
             potential=potentials.get(sources[i].walking_mps)
-            if potential is not None:h=max(h,potential('car',overlay.arc(n)[2]) if layer==RIDE else potential('walk',n))
+            kind,node=('car',overlay.arc(n)[2]) if layer==RIDE else ('walk',n)
+            if potential is not None and node<len(overlay.graph(kind).osm_id):h=max(h,potential(kind,node))
             return t+h
         f=t
         for j,(center,r,start) in enumerate(balls):

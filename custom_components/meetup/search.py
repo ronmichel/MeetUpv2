@@ -28,11 +28,11 @@ def tile_distance(p,key):
 class SearchEngine:
     def __init__(self,provider,prepared,traffic_client=None):
         self.provider=provider;self.prepared=prepared;self.client=traffic_client
-        self.records={};self._invalidate_graph_memos();self.last_together=False;self.previous_point=None;self.previous_modes=None;self.previous_vehicle={};self.previous_span=None;self.near_groups=();self.group_sources=();self.witness_tiles=set()
+        self.records={};self._invalidate_graph_memos();self.last_together=False;self.previous_point=None;self.previous_modes=None;self.previous_vehicle={};self.map_span=None;self.near_groups=();self.group_sources=();self.witness_tiles=set()
     def _invalidate_graph_memos(self):
         self.key=None;self.network=None;self.guard=None;self.open_index=None;self.static_memo=None;self.proof_memo=None
     def clear(self):
-        self.records.clear();self.provider.disk.protect(());self._invalidate_graph_memos();self.previous_point=None;self.previous_modes=None;self.previous_vehicle.clear();self.previous_span=None;self.near_groups=();self.witness_tiles.clear();self.provider.disk.clear();self.prepared.clear()
+        self.records.clear();self.provider.disk.protect(());self._invalidate_graph_memos();self.previous_point=None;self.previous_modes=None;self.previous_vehicle.clear();self.map_span=None;self.near_groups=();self.witness_tiles.clear();self.provider.disk.clear();self.prepared.clear()
     def activate(self,cancel=None):
         self.provider.disk.protect(self.records)
         key=records_key(self.records)
@@ -92,15 +92,16 @@ class SearchEngine:
         if any(abs(p.point[0])>85.05112878 for p in positions):return dict(status='unsupported_geography',route_available=False)
         seeds={point_tile(p.point) for p in positions};max_area=max(max_area,sum(map(tile_area,seeds)))
         span=max(distance(a.point,b.point) for a in positions for b in positions)
-        if self.previous_span and span<self.previous_span/3 and len(self.records)>8:
+        if self.map_span and span<self.map_span/3 and len(self.records)>8:
             # Keep source tiles and their immediate neighborhood; the normal
             # frontier proof still decides which more distant tiles are needed.
             keep=seeds|Coverage(frozenset(seeds)).frontier()
-            self.records={k:r for k,r in self.records.items() if k in keep};self._invalidate_graph_memos()
-        self.previous_span=span
+            self.records={k:r for k,r in self.records.items() if k in keep};self._invalidate_graph_memos();self.map_span=span
         if self.records and not any(k in self.records or k in Coverage(frozenset(self.records)).frontier() for k in seeds):
-            self.records={};self._invalidate_graph_memos()
-        if Coverage(frozenset(self.records)).area>max_area:self.records={};self._invalidate_graph_memos()
+            self.records={};self._invalidate_graph_memos();self.map_span=None
+        if Coverage(frozenset(self.records)).area>max_area:self.records={};self._invalidate_graph_memos();self.map_span=None
+        if self.map_span is None or not self.records:self.map_span=span
+        initial_keys=set(self.records)
         # Cold local acquisition can warm a small straight corridor in one
         # batch; it is only a hint, never a search boundary or PBF policy.
         warm=set()
@@ -136,6 +137,7 @@ class SearchEngine:
                 self.records.pop(k,None)
                 if k in seeds:missing.append(k)
         self.provider.disk.protect(seeds|set(self.records))
+        if set(self.records)-initial_keys:self.map_span=max(self.map_span,span)
         if missing:return dict(status='waiting_for_osm_tiles',route_available=False,search_pending=True,missing_tiles=len(missing),reason=reason)
         remaining=max(0,max_extensions);repair_budget=2
         previous=tuple(self.previous_vehicle.get(source_ids[i]) for i in mobile) if len(source_ids)==len(positions) else ()
@@ -271,7 +273,7 @@ class SearchEngine:
                 try:r=self.provider.get(k,cache_only=cache_only,cancel=cancel)
                 except (OSError,ValueError) as e:r=None;reason=str(e)
                 if r is None:continue
-                self.records[k]=r;self.provider.disk.protect(self.records);area+=tile_area(k);loaded+=1
+                self.records[k]=r;self.provider.disk.protect(self.records);area+=tile_area(k);loaded+=1;self.map_span=max(self.map_span,span)
             if not loaded:
                 reason=reason or 'osm_unavailable';blocked=True;continue
             reason=None

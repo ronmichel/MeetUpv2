@@ -65,54 +65,56 @@ def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_
                 if clear<=max(r,roots[i,p].free_radius)+SAFETY and coverage.clearance(p)<=max(r,roots[i,p].free_radius)+SAFETY:return unavailable('incomplete_scenarios')
         check();views=tuple(cost_views or (None,)*len(sources));at=[];optimal=[];displacement=0.
         if target is not None:
-            memo={}
-            # All pure walkers share one directed reverse field and one
-            # sparse union of their perturbed start cuts.
-            walkers=[(k,s) for k,s in roots.items() if s.mode=='walking']
-            if walkers:
-                from .csr_overlay import TransferOverlay
-                from .zone_approach import TargetSnap
-                overlay=TransferOverlay(network,target.attachments+tuple(a for _,s in walkers for a in s.roots))
-                field=TargetSnap(overlay,target,check);calls+=1
-                for k,s in walkers:
-                    t=min(a.seconds+field.walk_time(overlay.node(a),s.walking_mps) for a in s.roots)
-                    if not isfinite(t):raise SnapError('incomplete_scenarios')
-                    memo[k]=t
-            groups={}
-            for (i,p),s in roots.items():
-                if s.mode=='car':groups.setdefault((s.walking_mps,id(views[i])),[]).append(((i,p),s))
-            for group in groups.values():
-                check();i=group[0][0][0]
-                times=fixed_car_batch(network,tuple(s for _,s in group),target,views[i],check);calls+=1
-                for (k,_),t in zip(group,times):
-                    if not isfinite(t):raise SnapError('incomplete_scenarios')
-                    memo[k]=t
-            taxis=[(k,s) for k,s in roots.items() if s.mode=='taxi']
-            if taxis:
-                from .zone_approach import TargetSnap
-                overlay=make_overlay(network,tuple(s for _,s in taxis),target,tuple(views[k[0]] for k,_ in taxis))
-                field=TargetSnap(overlay,target,check)
-                for k,s in taxis:
-                    memo[k]=evaluate((s,),target,(views[k[0]],),(overlay,field)).seconds
-            for (i,p),s in roots.items():
-                if (i,p) not in memo:memo[i,p]=evaluate((s,),target,(views[i],)).seconds
+            def batch(goal,items):
+                nonlocal calls
+                memo={}
+                # All pure walkers share one directed reverse field and one
+                # sparse union of their perturbed start cuts.
+                walkers=[(k,s) for k,s in items.items() if s.mode=='walking']
+                if walkers:
+                    from .csr_overlay import TransferOverlay
+                    from .zone_approach import TargetSnap
+                    overlay=TransferOverlay(network,goal.attachments+tuple(a for _,s in walkers for a in s.roots))
+                    field=TargetSnap(overlay,goal,check);calls+=1
+                    for k,s in walkers:
+                        t=min(a.seconds+field.walk_time(overlay.node(a),s.walking_mps) for a in s.roots)
+                        if not isfinite(t):raise SnapError('incomplete_scenarios')
+                        memo[k]=t
+                groups={}
+                for (i,p),s in items.items():
+                    if s.mode=='car':groups.setdefault((s.walking_mps,id(views[i])),[]).append(((i,p),s))
+                for group in groups.values():
+                    check();i=group[0][0][0]
+                    times=fixed_car_batch(network,tuple(s for _,s in group),goal,views[i],check);calls+=1
+                    for (k,_),t in zip(group,times):
+                        if not isfinite(t):raise SnapError('incomplete_scenarios')
+                        memo[k]=t
+                taxis=[(k,s) for k,s in items.items() if s.mode=='taxi']
+                if taxis:
+                    from .zone_approach import TargetSnap
+                    overlay=make_overlay(network,tuple(s for _,s in taxis),goal,tuple(views[k[0]] for k,_ in taxis))
+                    field=TargetSnap(overlay,goal,check)
+                    for k,s in taxis:
+                        memo[k]=evaluate((s,),goal,(views[k[0]],),(overlay,field)).seconds
+                for (i,p),s in items.items():
+                    if (i,p) not in memo:memo[i,p]=evaluate((s,),goal,(views[i],)).seconds
+                return memo
+            memo=batch(target,roots)
             center=max(memo[i,p] for i,p in enumerate(points))
             if abs(center-result.seconds)>1e-5:return unavailable('nominal_mismatch')
             shifted={}
             if moving_target:
+                needed={}
                 for q in cases:
-                    check();p=q[-1]
-                    if p==target.point:continue
-                    if p not in shifted:
-                        goal=prepare_target(network,guard,p,radius,cancel=check)
-                        if goal.air_fallback or coverage.clearance(p)<=goal.radius+SAFETY:raise SnapError('incomplete_scenarios')
-                        shifted[p]=(goal,{})
-                    goal,values=shifted[p]
-                    for i,sp in enumerate(q[:-1]):
-                        if (i,sp) not in values:values[i,sp]=evaluate((roots[i,sp],),goal,(views[i],)).seconds
+                    if q[-1]!=target.point:
+                        needed.setdefault(q[-1],{}).update({(i,p):roots[i,p] for i,p in enumerate(q[:-1])})
+                for p,items in needed.items():
+                    check();goal=prepare_target(network,guard,p,radius,cancel=check)
+                    if goal.air_fallback or coverage.clearance(p)<=goal.radius+SAFETY:raise SnapError('incomplete_scenarios')
+                    shifted[p]=batch(goal,items)
                     displacement=max(displacement,distance(target.point,p))
             for q in cases:
-                values=shifted[q[-1]][1] if moving_target and q[-1]!=target.point else memo
+                values=shifted[q[-1]] if moving_target and q[-1]!=target.point else memo
                 at.append(max(values[i,p] for i,p in enumerate(q[:len(sources)])))
             optimal=at
         else:

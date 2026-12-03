@@ -156,15 +156,22 @@ class Matcher:
         if cached is None or cached[0]!=key:
             cached=(key,cls(network,*key));network._traffic_matcher=cached
         return cached[1]
-    def _index(self,key,features):
+    def _index(self,key,features,run):
+        # The pinned run owns temporary indices, even if the persistent
+        # geometry cache is disabled or cannot fit this payload.
+        local=getattr(run,'_meetup_indices',None)
+        if local is None:local={};run._meetup_indices=local
+        identity=(self,key)
+        cached=local.get(identity)
+        if cached is not None and cached[0] is features:return cached
         cached=self.indices.pop(key,None)
         if cached is not None:
-            if cached[0] is features:self.indices[key]=cached;return cached
+            if cached[0] is features:self.indices[key]=cached;local[identity]=cached;return cached
             self.size-=cached[3]
         index=_SegmentIndex(features);self.generation+=1
         # Conservative accounting for rows, coordinates and cell references.
         size=1024+256*len(index.rows)+256*len(index.cells)+40*sum(map(len,index.cells.values()))
-        cached=(features,index,self.generation,size)
+        cached=(features,index,self.generation,size);local[identity]=cached
         if size<=self.limit//2:
             self.indices[key]=cached;self.size+=size
             while self.size>self.limit//2:
@@ -204,7 +211,7 @@ class Matcher:
         if not any(p is not None for p in payload):
             if self.strategy=='raster':return raster_estimate(self.network,arc,run,self.zoom)
             return green_observation(self.network,arc,run,self.zoom) or Observation('unknown')
-        entries=[self._index(k,f) if f is not None else None for k,f in zip(required,payload)]
+        entries=[self._index(k,f,run) if f is not None else None for k,f in zip(required,payload)]
         signature=(arc,tuple(e[2] if e else 0 for e in entries))
         cached=self.observations.pop(signature,None)
         if cached is not None:self.observations[signature]=cached;return cached

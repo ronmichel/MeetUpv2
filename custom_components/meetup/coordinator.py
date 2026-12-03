@@ -136,6 +136,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
             stationary=self._last_input is not None and not self.changed(self._last_input,snap)
             pause=not self.settings.get('traffic_refresh_stationary',False)
             completed=stationary and self.data and self.data.get('route_available') and not self.data.get('search_pending')
+            if completed and any(f and p.mode in ('car','taxi') for p,f in zip(*snap)):
+                completed=not self.data.get('traffic_data_incomplete') and self.data.get('traffic_reason') not in ('refresh_limit','time_limit','backoff','http_429','fetch_error','osm_first','cache_only','no_tile_progress','traffic_validation_limit','request_budget','budget_ledger_error','download_budget','auth_disabled','no_api_key','http_401','http_403')
             if stationary:snap=self._last_input
             if completed and (pause or not any(snap[1])):
                 current=not self.data.get('map_cache_expired')
