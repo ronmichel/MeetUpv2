@@ -72,7 +72,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 default='/media/meetup' if Path('/media').is_dir() else self.hass.config.path('meetup_cache')
                 directory=resolve(self.settings.get('pbf_index_dir') or default)
                 name=sha256((str(path.resolve())+'\0'+str(coverage.resolve() if coverage else '')).encode()).hexdigest()[:16]
-                pbf=PBFIndex(path,directory/f'pbf-{name}.sqlite',coverage)
+                pbf=PBFIndex(path,directory/f'pbf-{name}.sqlite',coverage);pbf.start()
             except (OSError,ValueError):_LOGGER.warning('Local PBF unavailable; using Overpass fallback')
         endpoints=[self.settings.get('overpass_url') or 'https://overpass-api.de/api/interpreter']
         fallback=self.settings.get('overpass_fallbacks','auto')

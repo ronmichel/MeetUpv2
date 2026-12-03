@@ -36,10 +36,12 @@ class TileDisk:
         self.root=Path(root)/CACHE_SCHEMA;self.max_bytes=int(max_mib*1024*1024)
         self.lock,self.active=self._shared.setdefault(str(self.root.resolve()),(RLock(),WeakKeyDictionary()))
     def protect(self,keys):
-        with self.lock:self.active[self]=frozenset(keys)
+        with self.lock:
+            keys=frozenset(keys);removed=self.active.get(self,frozenset())-keys;self.active[self]=keys
+            if removed:self.prune()
     def prune(self,extra=()):
         with self.lock:
-            protected=set(extra).union(*self.active.values())
+            protected=set(extra).union(*self.active.values());limit=min([self.max_bytes]+[disk.max_bytes for disk in self.active])
             paths=[];total=0
             for path in self.root.glob('*.json.gz'):
                 try:
@@ -48,7 +50,7 @@ class TileDisk:
                     if key not in protected:paths.append((st.st_mtime_ns,path,st.st_size))
                 except (OSError,ValueError):continue
             for _,path,size in sorted(paths):
-                if total<=self.max_bytes:break
+                if total<=limit:break
                 try:path.unlink();total-=size
                 except OSError:pass
     def path(self,key):return self.root/f'{key[0]}_{key[1]}.json.gz'

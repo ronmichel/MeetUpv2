@@ -158,3 +158,52 @@ def test_stale_pbf_disk_tile_cannot_be_used_after_version_change(tmp_path):
     key=point_tile(xy(0));disk=TileDisk(tmp_path)
     disk.write(TileRecord(key,(),time.time(),'pbf','old'))
     assert TileProvider(disk,pbf=Pending()).get(key,cache_only=True) is None
+
+
+def test_overpass_429_does_not_consume_download_budget_before_fallback(tmp_path,monkeypatch):
+    from custom_components.meetup import overpass
+    from urllib.error import HTTPError
+    from io import BytesIO
+    urls=['https://first.example/api','https://second.example/api']
+    seen=[]
+    class Response(BytesIO):
+        pass
+    def open_(req,**kw):
+        seen.append(req.full_url)
+        if req.full_url==urls[0]:raise HTTPError(req.full_url,429,'busy',{'Retry-After':'120'},BytesIO())
+        return Response(b'{"elements":[]}')
+    monkeypatch.setattr(overpass,'urlopen',open_)
+    budget=Budget(tmp_path/'budget.json',2,100)
+    pool=overpass.OverpassPool(urls,budget)
+    assert pool.tile((0,0,1,1))==[] and seen==urls
+    rows=json.loads(budget.path.read_text())
+    assert len(rows)==2 and sum(x[1] for x in rows)==len(b'{"elements":[]}')
+
+
+def test_conflicting_tiles_are_repaired_with_cooldown(tmp_path):
+    from custom_components.meetup.search import SearchEngine
+    from custom_components.meetup.proximity import Position
+    from custom_components.meetup.tile_grid import destination
+    k=point_tile(xy(0));s,w,n,e=tile_bbox(k);boundary=((s+n)/2,e)
+    a=destination(boundary,270,100);b=destination(boundary,90,100);j=point_tile(b)
+    correct=osm([a,b],[((1,2),{'maxspeed':'36'})]);bad=osm([a,b],[((1,2),{'maxspeed':'10'})])
+    disk=TileDisk(tmp_path)
+    disk.write(TileRecord(k,tuple(correct),time.time(),'pbf','fixture'))
+    disk.write(TileRecord(j,tuple(bad),time.time(),'overpass'))
+    class Local:
+        version='fixture'
+        def covers(self,bbox):return True
+        def ready(self):return True
+        def tile(self,bbox,**kw):return correct
+    class Remote:
+        calls=0
+        def tile(self,bbox,**kw):
+            self.calls+=1;return correct
+    remote=Remote()
+    engine=SearchEngine(TileProvider(disk,remote,Local()),PreparedDisk(tmp_path))
+    # Seed both records to model a conflict in already active tiles.
+    engine.records={k:disk.read(k),j:disk.read(j)}
+    r=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),[False,False],radius=1.,max_extensions=0)
+    assert r['route_available'] and r['clean'] and remote.calls==2
+    assert all(x.source_version=='conflict-repair' for x in engine.records.values())
+    assert engine.provider.repair(k) is None and remote.calls==2

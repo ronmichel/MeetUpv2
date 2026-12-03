@@ -77,10 +77,11 @@ class OverpassPool:
             if cancel:cancel()
             with self.budget.lock:
                 if self._state().get(sha256(endpoint.encode()).hexdigest(),[0,0])[0]>time.time():continue
-            reservation=self.budget.reserve(self.max_response);count=reservation[1]
+            reservation=self.budget.reserve(self.max_response);count=0
             try:
                 req=Request(endpoint,data=urlencode({'data':query}).encode(),headers={'User-Agent':'MeetUpv2/0.1','Accept':'application/json'})
                 with urlopen(req,timeout=self.timeout+5) as r:
+                    count=reservation[1] # unknown partial read is charged conservatively
                     raw=r.read(reservation[1]+1);count=len(raw)
                 if count>reservation[1]:raise FetchDeferred('download_budget')
                 body=json.loads(raw)
@@ -88,7 +89,7 @@ class OverpassPool:
                 if cancel:cancel()
                 self._mark(endpoint);return body['elements']
             except HTTPError as exc:
-                self._mark(endpoint,retry_after((exc.headers or {}).get('Retry-After')));errors.append('http')
+                self._mark(endpoint,retry_after((exc.headers or {}).get('Retry-After')));errors.append('http');exc.close()
             except (OSError,ValueError) as exc:
                 self._mark(endpoint,30);errors.append(type(exc).__name__)
             finally:self.budget.settle(reservation,count)

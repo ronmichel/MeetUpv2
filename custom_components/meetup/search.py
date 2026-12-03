@@ -217,7 +217,7 @@ class SearchEngine:
                 reason=reason or 'osm_unavailable';blocked=True;continue
             reason=None
         coverage=Coverage(frozenset(self.records))
-        common=dict(map_cache_expired=any(time()-r.fetched>self.provider.ttl for r in self.records.values()),search_pending=pending,search_area_km2=coverage.area,loaded_tiles=len(self.records),clean=self.network.clean,map_issues=self.network.issues,map_deferred=optional_stop,map_reason=reason,traffic_map_deferred=reason=='traffic_map_deferred')
+        common=dict(map_cache_expired=any(r.source!='pbf' and time()-r.fetched>self.provider.ttl for r in self.records.values()),search_pending=pending,search_area_km2=coverage.area,loaded_tiles=len(self.records),clean=self.network.clean,map_issues=self.network.issues,map_deferred=optional_stop,map_reason=reason,traffic_map_deferred=reason=='traffic_map_deferred')
         if result is None:
             if traffic is not None:return dict(status='traffic_route_unavailable',traffic_reason=traffic.reason,route_available=False,**common)
             return dict(status='search_area_exhausted' if optional_stop else 'no_common_path' if not pending else 'waiting_for_osm_tiles',route_available=False,**common)

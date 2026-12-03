@@ -129,7 +129,7 @@ class TrafficClient:
             with self.lock:
                 if exc.code in (401,403):account.disabled=True
                 account.backoff=monotonic()+retry_after((exc.headers or {}).get('Retry-After'),300 if exc.code==429 else 60)
-            raise FetchDeferred('http_'+str(exc.code)) from None
+            exc.close();raise FetchDeferred('http_'+str(exc.code)) from None
         except FetchDeferred:raise
         except (ValueError,TypeError,IndexError):raise FetchDeferred('invalid_traffic_payload') from None
         except OSError:raise FetchDeferred('fetch_error') from None

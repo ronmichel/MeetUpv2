@@ -204,7 +204,7 @@ class PBFIndex:
         if self._cancel.is_set():raise InterruptedError('PBF indexing cancelled')
     def start(self):
         """One background build per index, independent of routing cancellation."""
-        if self._cancel.is_set():return
+        if self._cancel.is_set() or self.ready():return
         key=str(self.index.resolve())
         with self._lock:
             if key in self._building or monotonic()<self._retry.get(key,0):return
