@@ -147,7 +147,7 @@ class Matcher:
         c=self.network.car;a,b=c.point(c.arc_u[arc]),c.point(c.arc_v[arc]);road=ROADS[c.arc_road[arc]]
         required=sorted(self.tiles(arc));payload=[run.get('vector',k) for k in required];full=all(p is not None for p in payload)
         if not any(p is not None for p in payload):return green_observation(self.network,arc,run,self.zoom) or Observation('unknown')
-        hits=[];ambiguous=False;base=c.arc_len[arc]/c.arc_base_time[arc]*3.6
+        hits=[];uncertain=False;ambiguous=False;base=c.arc_len[arc]/c.arc_base_time[arc]*3.6
         from ..tile_grid import distance
         for key,features in zip(required,payload):
             if features is None:continue
@@ -162,7 +162,7 @@ class Matcher:
                 # A tiny endpoint overlap of a much longer closure may be
                 # junction spill. Do not invent a closure or certify it open.
                 if f.closed and (l<=1e-8 or r>=1-1e-8) and (r-l)*c.arc_len[arc]<2. and distance(p,q)>10.:
-                    ambiguous=True;continue
+                    uncertain=True;continue
                 # Reject geometrically indistinguishable parallel ways.
                 for e,_,_,d in self.network.car_index.radius(middle,12.):
                     if e==c.arc_edge[arc]:continue
@@ -175,12 +175,13 @@ class Matcher:
                 else:ambiguous=True;continue
                 hits.append((l,r,rate))
         if ambiguous:return Observation('ambiguous')
-        if not hits:return Observation('unmonitored',1,1,1) if full else Observation('unknown')
+        if not hits:return Observation('ambiguous') if uncertain else Observation('unmonitored',1,1,1) if full else Observation('unknown')
         cuts=sorted({0.,1.}|{x for l,r,_ in hits for x in (l,r)});pieces=[];has_gap=False
         for l,r in zip(cuts,cuts[1:]):
             rates={v for a,b,v in hits if a<=l and b>=r}
             if not rates:has_gap=True;continue
             rate=max(rates);pieces.append((l,r,rate,rate,rate))
+        full=full and not uncertain
         return Observation('vector_fallback' if full and has_gap else 'vector' if full else 'partial_vector',1,1,1 if full else inf,tuple(pieces))
 
 

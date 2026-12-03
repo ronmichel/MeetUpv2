@@ -99,3 +99,14 @@ def test_sparse_traffic_view_preserves_unknown_and_disabled():
     assert not upper.complete([1])
     disabled=TrafficCostView(c,{},'upper',enabled=False)
     assert disabled.costs==c.arc_base_time and disabled.complete([1])
+
+def test_endpoint_spill_does_not_discard_real_closure():
+    a,b=xy(0),xy(100)
+    n=compile_network(osm([a,b],[((1,2),{'oneway':'yes'})]))
+    matcher=Matcher(n);run=FakeRun()
+    spill=Feature((xy(-50),xy(1)),'residential',None,None,True,True)
+    real=Feature((xy(40),xy(60)),'residential',None,None,True,True)
+    for k in matcher.tiles(0):run.snapshot['vector',k]=(spill,real)
+    o=matcher.observe(0,run)
+    assert not o.known
+    assert TrafficCostView(n.car,{0:o}).cost(0)==inf

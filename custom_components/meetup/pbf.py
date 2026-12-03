@@ -265,10 +265,11 @@ class PBFIndex:
             os.replace(name,self.index)
         finally:
             if os.path.exists(name):os.unlink(name)
-    def tile(self,bbox,cancel=None):
+    def tile(self,bbox,cancel=None,*,build=True):
         if not self.covers(bbox):raise ValueError('outside PBF coverage')
         try:
-            self.build(cancel)
+            if build:self.build(cancel)
+            elif not self.ready():raise ValueError('PBF index pending')
             s,w,n,e=bbox
             with sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro',uri=True) as db:
                 db.execute('create temp table selected(id integer primary key)')

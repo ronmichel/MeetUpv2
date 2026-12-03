@@ -64,7 +64,10 @@ def outside_graph_lower(network,index,sources,target,*,result=None,max_visits=50
             edges=row(g.incidence_offsets,g.incidence_edges,n) if kind=='walk' else (g.arc_edge[a] for a in (*g.outgoing(n),*row(g.node_in_offsets,g.node_in_arcs,n)))
             for e in edges:
                 visits+=1
-                if visits>max_visits:return 0.,False
+                if visits>max_visits:
+                    if result is None:return 0.,False
+                    from .solver import first_exit_lower
+                    return first_exit_lower(network,index,sources,target,result.seconds,max_visits=max_visits,cancel=cancel),True
                 if (kind,e) in seen:continue
                 seen.add((kind,e));u,v=g.endpoints(e)
                 if u not in open_set or v not in open_set:continue
