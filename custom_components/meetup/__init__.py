@@ -4,6 +4,15 @@ DOMAIN='meetup'
 PLATFORMS=('sensor','select','number','switch','device_tracker')
 
 
+def _config_schema(config):
+    """Config-entry-only setup; keep routing imports usable without HA."""
+    from homeassistant.helpers import config_validation as cv
+    return cv.config_entry_only_config_schema(DOMAIN)(config)
+
+
+CONFIG_SCHEMA = _config_schema
+
+
 async def async_setup(hass,config):
     import voluptuous as vol
     from homeassistant.config_entries import ConfigEntryState

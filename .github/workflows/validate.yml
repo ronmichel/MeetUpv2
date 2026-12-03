@@ -26,17 +26,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: home-assistant/actions/hassfest@master
+      - name: Run Hassfest and reject integration warnings
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$GITHUB_WORKSPACE:/github/workspace" ghcr.io/home-assistant/hassfest 2>&1 | tee "$RUNNER_TEMP/hassfest.log"
+          if grep -Eq '\[WARNING\]|\[ERROR\]' "$RUNNER_TEMP/hassfest.log"; then
+            echo "::error::Hassfest reported integration warnings or errors"
+            exit 1
+          fi
 
-  # One-time first development release, only after all validation jobs pass.
-  release-initial:
+  # One-time v0.1.1 release, only after all validation jobs pass.
+  release-v011:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [offline, hassfest]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     concurrency:
-      group: meetup-initial-release
+      group: meetup-release-v011
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v7.0.1
@@ -45,23 +52,23 @@ jobs:
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.13'
-      - name: Publish first development release with review bundle
+      - name: Publish regular release with review bundle
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: v0.1.0
+          RELEASE_TAG: v0.1.1
         run: |
           set -euo pipefail
           version="$(python3 -c 'import json; print(json.load(open("custom_components/meetup/manifest.json"))["version"])')"
           if [[ "v$version" != "$RELEASE_TAG" ]]; then
-            echo "Initial-release version no longer current."
+            echo "Release version no longer current."
             exit 0
           fi
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Initial release already exists; leaving it unchanged."
+            echo "Release already exists; leaving it unchanged."
             exit 0
           fi
           python3 scripts/review_bundle.py
           shopt -s nullglob
           files=(dist/*.txt)
           (( ${#files[@]} > 0 ))
-          gh release create "$RELEASE_TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "MeetUpv2 v0.1.0 — Development preview" --prerelease --notes-file RELEASE_NOTES_0.1.0.md
+          gh release create "$RELEASE_TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "MeetUpv2 v0.1.1" --latest --notes-file RELEASE_NOTES_0.1.1.md
