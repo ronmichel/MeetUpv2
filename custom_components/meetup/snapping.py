@@ -14,6 +14,7 @@ class Attachment:
     meters:float
     seconds:float
     fallback:bool=False
+    assumed_vehicle:bool=False
 
 
 @dataclass(frozen=True,slots=True)
@@ -63,9 +64,17 @@ def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,walk
     if mode not in ('walking','taxi'):raise ValueError('invalid mobile mode')
     foot=safe_walk(network,guard,p,radius,cancel)
     direct=safe_stops(network,guard,p,min(radius,25.),cancel)[:1] if mode=='taxi' else []
-    roots=([foot[walk_choice]] if walk_choice<len(foot) else [])+direct
+    paid=([foot[walk_choice]] if walk_choice<len(foot) else [])+direct
+    roots=tuple(replace(a,seconds=a.meters/walking_mps) for a in paid)
+    if mode=='taxi':
+        try:vehicle=strict_car(network,p,radius,radius,cancel=cancel,previous=previous)
+        except SnapError:vehicle=None
+        if vehicle is not None:
+            a=replace(vehicle.roots[0],assumed_vehicle=True)
+            roots+= (a,)
+            return Source(p,mode,walking_mps,roots,radius,vehicle.competitor_components,walk_choice>0)
     if roots:
-        return Source(p,mode,walking_mps,tuple(replace(a,seconds=a.meters/walking_mps) for a in roots),recovered=walk_choice>0)
+        return Source(p,mode,walking_mps,roots,recovered=walk_choice>0)
     if mode=='taxi' and not foot and not direct:
         stops=safe_stops(network,guard,p,radius+car_recovery,cancel)
         if stops:
