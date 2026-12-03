@@ -21,6 +21,7 @@ def schema(defaults=None):
         opt('tomtom_key',''):selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
         opt('overpass_requests',100):vol.All(vol.Coerce(int),vol.Range(min=1,max=10000)),
         opt('overpass_bytes',100000000):vol.All(vol.Coerce(int),vol.Range(min=1,max=10000000000)),
+        opt('traffic_zoom',13):vol.All(vol.Coerce(int),vol.Range(min=10,max=18)),
         opt('traffic_strategy','vector'):vol.In(('vector','hybrid','raster_first')),
         opt('traffic_requests',10000):vol.All(vol.Coerce(int),vol.Range(min=1,max=1000000)),
     })

@@ -36,7 +36,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             except (OSError,ValueError):_LOGGER.warning('Local PBF unavailable; using Overpass fallback')
         pool=OverpassPool(tuple(self.settings.get('overpass_urls') or ('https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter')),
             Budget(root/'overpass-budget.json',int(self.settings.get('overpass_requests',100)),int(self.settings.get('overpass_bytes',100_000_000))))
-        client=TrafficClient(self.settings['tomtom_key'],Budget(root/'traffic-budget.json',int(self.settings.get('traffic_requests',10000)),int(self.settings.get('traffic_bytes',1_000_000_000)),period=30*86400),strategy=self.settings.get('traffic_strategy','vector')) if self.settings.get('tomtom_key') else None
+        client=TrafficClient(self.settings['tomtom_key'],Budget(root/'traffic-budget.json',int(self.settings.get('traffic_requests',10000)),int(self.settings.get('traffic_bytes',1_000_000_000)),period=30*86400),strategy=self.settings.get('traffic_strategy','vector'),zoom=int(self.settings.get('traffic_zoom',13))) if self.settings.get('tomtom_key') else None
         return SearchEngine(TileProvider(TileDisk(root),pool,pbf),PreparedDisk(entry_root),client)
     def snapshot(self):
         positions=[]

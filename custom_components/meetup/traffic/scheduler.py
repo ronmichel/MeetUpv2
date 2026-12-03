@@ -21,7 +21,7 @@ class TrafficResult:
 
 def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_fetch=lambda:True,cache_only=False,cancel=None,max_requests=9,time_budget=5.):
     if len(flags)!=len(sources):raise ValueError('traffic/source dimension')
-    run=client.begin();matcher=Matcher(network);observations={};reason='optimality_unproven';start=monotonic();lower=nominal=upper=None
+    run=client.begin();matcher=Matcher(network,getattr(client,'zoom',13));observations={};reason='optimality_unproven';start=monotonic();lower=nominal=upper=None
     def views(kind):
         view=TrafficCostView(network.car,observations,kind)
         return tuple(view if f else None for f in flags)
@@ -47,10 +47,11 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
                         if run.get(kind,key) is None:weights[kind,key]=max(weights.get((kind,key),0.),route.seconds)
         return weights
     # Evaluate observations lazily only for actual lower/nominal witnesses.
-    for _ in range(max_requests+2):
+    while True:
         if cancel:cancel()
+        if lower is not None and monotonic()-start>=time_budget:reason='refresh_limit';break
         for a in {a for f,r in zip(flags,(lower or static).routes) if f for a in r.arcs} if lower or static else ():
-            observations[a]=matcher.observe(a,run)
+            if a not in observations:observations[a]=matcher.observe(a,run)
         lower,nominal,upper,nominal_views=solve_views()
         if lower is None:reason='traffic_no_route';break
         needed=needs(lower)
@@ -69,6 +70,9 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
                 remaining=time_budget-(monotonic()-start)
                 if remaining<=0:raise FetchDeferred('time_limit')
                 client.fetch(run,kind,k,timeout=min(8.,remaining),cache_only=cache_only)
+                if run.get(kind,k) is None:raise FetchDeferred('no_tile_progress')
+                for a in list(observations):
+                    if kind=='raster' or k in matcher.tiles(a):observations[a]=matcher.observe(a,run)
         except FetchDeferred as exc:reason=str(exc);break
     # Recompute after the final pinned acquisition, even if a later tile
     # hit quota. No replacing an expired tile in this Run.
