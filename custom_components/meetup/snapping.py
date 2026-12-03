@@ -40,7 +40,7 @@ def safe_stops(network,guard,p,radius,cancel=None):
                    if any(network.car.arc_flags[a]&STOP for a in network.car.arcs(e)) and guard.permits(p,q)),key=lambda a:(a.meters,a.edge,a.fraction))
 
 
-def strict_car(network,p,radius,wide,*,fallback=False,cancel=None):
+def strict_car(network,p,radius,wide,*,fallback=False,cancel=None,previous=None):
     car=network.car
     candidates=[]
     for e,f,q,d in network.car_index.radius(p,wide,cancel):
@@ -50,16 +50,16 @@ def strict_car(network,p,radius,wide,*,fallback=False,cancel=None):
     if not candidates:raise SnapError('no_public_vehicle_snap')
     # Compare discovered public network lengths within the bounded domain,
     # not distance to the destination or size of the PBF file.
-    c,d,e,f,q=min(candidates,key=lambda x:(-car.component_lengths[x[0]],x[1],x[2],x[3]))
+    c,d,e,f,q=min(candidates,key=lambda x:(-car.component_lengths[x[0]],round(x[1],2) if previous is not None else x[1],distance(x[4],previous) if previous is not None else 0.,x[1],x[2],x[3]))
     competitors=tuple(sorted({x[0] for x in candidates if x[0]!=c}))
     return Source(p,'car',0.,(Attachment('car',e,f,q,d,0.,fallback),),wide if d>radius else radius,competitors,d>radius)
 
 
-def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,walk_choice=0,cancel=None):
+def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,walk_choice=0,cancel=None,previous=None):
     from dataclasses import replace
     if not 1/3.6<=walking_mps<=12/3.6:raise ValueError('walking speed outside 1–12 km/h')
     if radius<0 or car_recovery<0:raise ValueError('negative snap radius')
-    if mode=='car':return replace(strict_car(network,p,radius,radius+car_recovery,cancel=cancel),walking_mps=walking_mps)
+    if mode=='car':return replace(strict_car(network,p,radius,radius+car_recovery,cancel=cancel,previous=previous),walking_mps=walking_mps)
     if mode not in ('walking','taxi'):raise ValueError('invalid mobile mode')
     foot=safe_walk(network,guard,p,radius,cancel)
     direct=safe_stops(network,guard,p,min(radius,25.),cancel)[:1] if mode=='taxi' else []

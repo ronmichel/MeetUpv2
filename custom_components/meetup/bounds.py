@@ -130,7 +130,8 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
         outside_by_source=tuple(map(max,zip(geo_min,graph))) if sealed else zero
         outside=min(outside_by_source)
         conditional=min(U,max(air,max(min(t,o) for t,o in zip(result.individual_seconds,outside_by_source)))) if sealed else min(U,air)
-        scores={k:min(v) for k,v in geo.items()}
+        critical=[i for i,t in enumerate(result.individual_seconds) if t>=U-tolerance-1e-8]
+        scores={k:min(v[i] for i in critical) for k,v in geo.items()}
         graph_value=min(graph)
     else:
         outside_by_source=None

@@ -141,6 +141,23 @@ class Matcher:
         if arc not in self.required:
             c=self.network.car;self.required[arc]=segment_tiles(c.point(c.arc_u[arc]),c.point(c.arc_v[arc]),zoom=self.zoom)
         return self.required[arc]
+    def _adjacent_closure(self,arc,feature,l,r):
+        """Suppress only proven junction spill from the same feature."""
+        from ..csr_graph import ROADS,row
+        c=self.network.car
+        nodes=[]
+        if l<=1e-8:nodes.append(c.arc_u[arc])
+        if r>=1-1e-8:nodes.append(c.arc_v[arc])
+        for n in nodes:
+            for other in (*c.outgoing(n),*row(c.node_in_offsets,c.node_in_arcs,n)):
+                if c.arc_edge[other]==c.arc_edge[arc] or not compatible(feature,ROADS[c.arc_road[other]]):continue
+                a,b=c.point(c.arc_u[other]),c.point(c.arc_v[other])
+                for p,q in zip(feature.points,feature.points[1:]):
+                    hit=_overlap(a,b,p,q)
+                    if hit and (hit[1]-hit[0])*c.arc_len[other]>=3. and (c.arc_u[other]==n and hit[0]<=1e-8 or c.arc_v[other]==n and hit[1]>=1-1e-8):
+                        return True
+        return False
+
     def observe(self,arc,run):
         from ..csr_graph import ROADS
         from ..tile_grid import interpolate
@@ -161,8 +178,9 @@ class Matcher:
                 l,r,error=overlap;middle=interpolate(a,b,(l+r)/2)
                 # A tiny endpoint overlap of a much longer closure may be
                 # junction spill. Do not invent a closure or certify it open.
-                if f.closed and (l<=1e-8 or r>=1-1e-8) and (r-l)*c.arc_len[arc]<2. and distance(p,q)>10.:
-                    uncertain=True;continue
+                if f.closed and (l<=1e-8 or r>=1-1e-8) and (r-l)*c.arc_len[arc]<3. and distance(p,q)>10.:
+                    if not self._adjacent_closure(arc,f,l,r):uncertain=True
+                    continue
                 # Reject geometrically indistinguishable parallel ways.
                 for e,_,_,d in self.network.car_index.radius(middle,12.):
                     if e==c.arc_edge[arc]:continue

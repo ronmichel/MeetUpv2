@@ -1,5 +1,5 @@
 """Shared lazy lower/nominal/upper witness scheduler for Car and Taxi."""
-from dataclasses import dataclass,field
+from dataclasses import dataclass,field,replace
 from math import inf
 from time import monotonic
 from .matching import Matcher,TrafficCostView,raster_candidate
@@ -107,3 +107,51 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         nominal=None;reason='traffic_validation_limit'
     incomplete=bool(nominal and any(f and not view.complete(r.arcs) for f,view,r in zip(flags,nominal_views,nominal.routes)))
     return TrafficResult(nominal,lower,upper,observations,nominal_views,incomplete,reason,run.requests)
+
+
+def _start_evidence(network,root,matcher,run):
+    """Only direct, complete vector evidence can prove a blocked/open start."""
+    from ..csr_graph import FWD
+    c=network.car
+    if root.fraction<=0. or root.fraction>=1.:
+        n=c.edge_u[root.edge] if root.fraction<=0. else c.edge_v[root.edge]
+        departures=tuple((a,0.) for a in c.outgoing(n))
+    else:
+        departures=tuple((a,root.fraction if c.arc_flags[a]&FWD else 1-root.fraction) for a in c.arcs(root.edge))
+    states=[]
+    for a,f in departures:
+        o=matcher.observe(a,run)
+        rate=next((v for l,r,_,v,_ in o.pieces if l<=f<r),None)
+        if o.state=='closed':rate=inf
+        if o.state not in ('vector','vector_fallback','closed') or rate is None:states.append('unknown')
+        else:states.append('blocked' if rate==inf else 'open')
+    return 'open' if 'open' in states else 'blocked' if states and all(x=='blocked' for x in states) else 'unknown'
+
+
+def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,session,client,previous=(),cancel=None):
+    """A single conditional public-road GPS correction; never charge a walk."""
+    from ..csr_graph import GPS
+    from ..snapping import Attachment
+    from ..tile_grid import distance
+    matcher=Matcher(network,getattr(client,'zoom',13));out=list(sources);changed=[]
+    c=network.car
+    for i,(src,flag,acc) in enumerate(zip(sources,flags,accuracy)):
+        if cancel:cancel()
+        if not flag or src.mode!='car' or not acc or acc<=0 or recovery<=0:continue
+        root=src.roots[0]
+        if _start_evidence(network,root,matcher,session.run)!='blocked':continue
+        # The original zero-drive pedestrian egress remains preferable.
+        if target is not None:
+            zero=solve(network,[src],target,cost_views=[traffic.nominal_views[i]],cancel=cancel)
+            if zero is not None and not zero.routes[0].arcs:continue
+        component=c.gps_components[c.edge_u[root.edge]]
+        prior=previous[i] if previous else None
+        candidates=sorted(network.car_index.radius(src.point,min(acc,recovery),cancel),
+            key=lambda x:(round(x[3],2) if prior is not None else x[3],distance(x[2],prior) if prior is not None else 0.,x[3],x[0],x[1]))
+        for e,f,p,d in candidates:
+            if c.gps_components[c.edge_u[e]]!=component or not any(c.arc_flags[a]&GPS for a in c.arcs(e)):continue
+            a=Attachment('car',e,f,p,d,0.,True)
+            if _start_evidence(network,a,matcher,session.run)!='open':continue
+            out[i]=replace(src,roots=(a,),free_radius=max(src.free_radius,min(acc,recovery)),recovered=True)
+            changed.append(i);break
+    return tuple(out),tuple(changed)

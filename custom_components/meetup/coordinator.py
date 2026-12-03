@@ -90,12 +90,12 @@ class MeetingCoordinator(DataUpdateCoordinator):
     async def _async_update_data(self):
         snap=self.snapshot()
         if snap is None:return dict(status='waiting_for_gps',route_available=False)
-        generation=self._generation;self._event=Event();event=self._event
+        generation=self._generation;source_ids=self.slots;self._event=Event();event=self._event
         def check():
             if event.is_set():raise SearchSuperseded
         if self._engine is None:self._engine=await self.hass.async_add_executor_job(self._build)
         def calculate(snapshot,cache_only):
-            with self._engine_lock:return self._engine.calculate(*snapshot,radius=float(self.settings.get('max_snap',100)),car_recovery=float(self.settings.get('car_gps_recovery_m',500)),target_recovery=float(self.settings.get('target_recovery_m',500)),max_area=float(self.settings.get('max_area',400)),tolerance=float(self.settings.get('optimization_tolerance',10)),cache_only=cache_only,cancel=check)
+            with self._engine_lock:return self._engine.calculate(*snapshot,radius=float(self.settings.get('max_snap',100)),car_recovery=float(self.settings.get('car_gps_recovery_m',500)),target_recovery=float(self.settings.get('target_recovery_m',500)),max_area=float(self.settings.get('max_area',400)),tolerance=float(self.settings.get('optimization_tolerance',10)),cache_only=cache_only,cancel=check,source_ids=source_ids)
         def changed(a,b):
             return b is None or a[1]!=b[1] or any(x.mode!=y.mode or x.walking_mps!=y.walking_mps or x.accuracy!=y.accuracy or distance(x.point,y.point)>float(self.settings.get('movement_m',5)) for x,y in zip(a[0],b[0]))
         try:
