@@ -1,0 +1,35 @@
+"""Conservative guard for real, paid off-network walking connectors."""
+from .csr_graph import SpatialIndex
+from .tile_grid import cross,dot,vector,coord,distance,interpolate,unit
+
+
+def intersects(a,b,c,d):
+    """Minor great-circle segments. Collinear contact is conservatively blocked."""
+    av,bv,cv,dv=map(vector,(a,b,c,d))
+    n,m=cross(av,bv),cross(cv,dv);v=cross(n,m)
+    def contains(p,x,y):
+        return distance(x,p)+distance(p,y)<=distance(x,y)+1e-4
+    if dot(v,v)<1e-32:
+        return any(contains(p,x,y) for p,x,y in ((a,c,d),(b,c,d),(c,a,b),(d,a,b)))
+    v=unit(v)
+    for w in (v,tuple(-x for x in v)):
+        p=coord(w)
+        if contains(p,a,b) and contains(p,c,d):return True
+    return False
+
+
+class _ObstacleGraph:
+    def __init__(self,segments):
+        self.segments=segments;self.edge_len=tuple(distance(a,b) for a,b in segments)
+    def endpoints(self,e):return 2*e,2*e+1
+    def point(self,n):return self.segments[n//2][n%2]
+
+
+class ConnectorGuard:
+    def __init__(self,network):
+        self.segments=network.obstacles;self.index=SpatialIndex(_ObstacleGraph(self.segments))
+    def permits(self,a,b):
+        length=distance(a,b)
+        if length<=1e-7:return True
+        mid=interpolate(a,b,.5)
+        return not any(intersects(a,b,*self.segments[e]) for e,*_ in self.index.radius(mid,length/2+1e-4))

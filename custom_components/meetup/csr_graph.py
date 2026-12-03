@@ -1,0 +1,281 @@
+"""Dense integer topology, OSM compilation and spatial index."""
+from array import array
+from dataclasses import dataclass
+from math import isfinite
+from .tile_grid import CAR_CAP,R,distance,interpolate,project,vector
+
+FWD,BWD,STOP,GPS=1,2,4,8
+ROADS=('motorway','motorway_link','trunk','trunk_link','primary','primary_link','secondary','secondary_link','tertiary','tertiary_link','unclassified','residential','living_street','service','track','road')
+SPEEDS=(120,60,100,60,80,50,70,50,60,40,50,30,7,20,15,30)
+FOOT=set(ROADS)-{'motorway','motorway_link','trunk','trunk_link'}|{'footway','path','pedestrian','steps','cycleway','bridleway'}
+DENIED={'no','private','customers','permit','destination','delivery','agricultural','forestry'}
+BARRIERS={'wall','fence','hedge','guard_rail','retaining_wall','jersey_barrier'}
+
+def csr(n,rows):
+    """Counting-sort adjacency; stable within each row."""
+    counts=array('I',[0])*(n+1)
+    for u,_ in rows:counts[u+1]+=1
+    for i in range(n):counts[i+1]+=counts[i]
+    pos=array('I',counts[:-1]);values=array('I',[0])*len(rows)
+    for u,v in rows:values[pos[u]]=v;pos[u]+=1
+    return counts,values
+
+def row(offsets,values,n):
+    for i in range(offsets[n],offsets[n+1]):yield values[i]
+
+def accessible(tags,mode):
+    keys=('foot','access') if mode=='walk' else ('motorcar','motor_vehicle','vehicle','access')
+    return next((tags[k] for k in keys if k in tags),'yes') not in DENIED
+
+def speed(tags,forward):
+    base=SPEEDS[ROADS.index(tags['highway'])]
+    s=tags.get('maxspeed:'+('forward' if forward else 'backward'),tags.get('maxspeed','')).lower().strip()
+    try:
+        v=float(s.removesuffix(' mph').strip())*(1.609344 if s.endswith(' mph') else 1.)
+        if isfinite(v) and v>0:base=min(160.,v)
+    except ValueError:pass
+    return min(CAR_CAP,base/3.6)
+
+def directions(t,walking=False):
+    v=t.get('oneway:foot','no') if walking else t.get('oneway','yes' if t.get('junction')=='roundabout' or t.get('highway')=='motorway' else 'no')
+    return BWD if v=='-1' else FWD if v in ('yes','1','true') else FWD|BWD
+
+@dataclass
+class WalkCSR:
+    osm_id:array
+    lat:array
+    lon:array
+    edge_u:array
+    edge_v:array
+    edge_len:array
+    edge_flags:array
+    edge_way:array
+    adj_offsets:array
+    adj_edges:array
+    rev_offsets:array
+    rev_edges:array
+    incidence_offsets:array
+    incidence_edges:array
+    def point(self,n):return self.lat[n],self.lon[n]
+    def endpoints(self,e):return self.edge_u[e],self.edge_v[e]
+    def outgoing(self,n,reverse=False):
+        for e in row(self.rev_offsets if reverse else self.adj_offsets,self.rev_edges if reverse else self.adj_edges,n):
+            u,v=self.endpoints(e);yield v if u==n else u,e,self.edge_len[e]
+
+@dataclass
+class CarCSR:
+    osm_id:array
+    lat:array
+    lon:array
+    edge_u:array
+    edge_v:array
+    edge_len:array
+    edge_way:array
+    arc_edge:array
+    arc_u:array
+    arc_v:array
+    arc_len:array
+    arc_base_time:array
+    arc_road:array
+    arc_flags:array
+    turn_offsets:array
+    turn_targets:array
+    turn_rev_offsets:array
+    turn_rev_targets:array
+    node_out_offsets:array
+    node_out_arcs:array
+    node_in_offsets:array
+    node_in_arcs:array
+    edge_arc_offsets:array
+    edge_arcs:array
+    gps_components:array
+    component_lengths:array
+    main_component_id:int
+    def point(self,n):return self.lat[n],self.lon[n]
+    def endpoints(self,e):return self.edge_u[e],self.edge_v[e]
+    def outgoing(self,n):return row(self.node_out_offsets,self.node_out_arcs,n)
+    def turns(self,a):return row(self.turn_offsets,self.turn_targets,a)
+    def reverse_turns(self,a):return row(self.turn_rev_offsets,self.turn_rev_targets,a)
+    def arcs(self,e):return row(self.edge_arc_offsets,self.edge_arcs,e)
+
+class SpatialIndex:
+    """Flat BVH arrays; the complete index is included in binary snapshots."""
+    ARRAY_NAMES=('lo','hi','left','right','offset','count','edges')
+    def __init__(self,graph):
+        from .tile_grid import unit
+        self.graph=graph;self.lo=array('d');self.hi=array('d');self.left=array('i');self.right=array('i')
+        self.offset=array('I');self.count=array('I');self.edges=array('I');boxes=[]
+        for e,length in enumerate(graph.edge_len):
+            u,v=graph.endpoints(e);a,b=vector(graph.point(u)),vector(graph.point(v));m=unit(tuple(x+y for x,y in zip(a,b)));r=length/(2*R)+1e-12
+            if not any(m):raise ValueError('antipodal road segment')
+            boxes.append((tuple(x-r for x in m),tuple(x+r for x in m),e))
+        # Sort once in a spatially local Morton order instead of recursively
+        # resorting every level. The boxes still enclose full spherical arcs.
+        if boxes:
+            low=tuple(min(x[0][i] for x in boxes) for i in range(3));high=tuple(max(x[1][i] for x in boxes) for i in range(3))
+            scale=tuple(1023/max(1e-15,b-a) for a,b in zip(low,high))
+            def spread(n):
+                n=(n|(n<<16))&0x030000ff;n=(n|(n<<8))&0x0300f00f;n=(n|(n<<4))&0x030c30c3;return (n|(n<<2))&0x09249249
+            def morton(x):
+                a,b,c=(spread(max(0,min(1023,int(((l+h)/2-z)*f)))) for l,h,z,f in zip(x[0],x[1],low,scale))
+                return a|(b<<1)|(c<<2)
+            boxes.sort(key=morton)
+        def build(l,r):
+            if l==r:return -1
+            node=len(self.left);self.left.append(-1);self.right.append(-1);self.offset.append(0);self.count.append(0);self.lo.extend((0.,0.,0.));self.hi.extend((0.,0.,0.))
+            if r-l<=12:
+                self.offset[node]=len(self.edges);self.count[node]=r-l
+                self.edges.extend(boxes[i][2] for i in range(l,r))
+                lo=tuple(min(boxes[j][0][i] for j in range(l,r)) for i in range(3));hi=tuple(max(boxes[j][1][i] for j in range(l,r)) for i in range(3))
+            else:
+                mid=(l+r)//2;a=build(l,mid);b=build(mid,r);self.left[node]=a;self.right[node]=b
+                lo=tuple(min(self.lo[a*3+i],self.lo[b*3+i]) for i in range(3));hi=tuple(max(self.hi[a*3+i],self.hi[b*3+i]) for i in range(3))
+            self.lo[node*3:node*3+3]=array('d',lo);self.hi[node*3:node*3+3]=array('d',hi)
+            return node
+        self.root=build(0,len(boxes))
+    @classmethod
+    def restore(cls,graph,values):
+        obj=cls.__new__(cls);obj.graph=graph
+        for k in cls.ARRAY_NAMES:setattr(obj,k,values[k])
+        obj.root=values['root'];n=len(obj.left)
+        if len(obj.lo)!=3*n or len(obj.hi)!=3*n or any(len(a)!=n for a in (obj.right,obj.offset,obj.count)) or obj.root!=(0 if n else -1) or len(obj.edges)!=len(graph.edge_len):raise ValueError('bad spatial index')
+        if any(e>=len(graph.edge_len) for e in obj.edges):raise ValueError('bad spatial edge')
+        for i in range(n):
+            a,b=obj.left[i],obj.right[i]
+            if a<0:
+                if b!=-1 or obj.offset[i]+obj.count[i]>len(obj.edges):raise ValueError('bad spatial leaf')
+            elif not i<a<n or not i<b<n:raise ValueError('bad spatial child')
+        return obj
+    def radius(self,p,r,cancel=None):
+        v=vector(p);r2=(r/R+1e-12)**2;stack=[self.root];visits=0
+        while stack:
+            node=stack.pop();visits+=1
+            if cancel and visits%64==0:cancel()
+            if node<0:continue
+            j=node*3
+            if sum(max(0.,self.lo[j+i]-x,x-self.hi[j+i])**2 for i,x in enumerate(v))>r2:continue
+            if self.left[node]>=0:stack.extend((self.left[node],self.right[node]));continue
+            for i in range(self.offset[node],self.offset[node]+self.count[node]):
+                e=self.edges[i];u,w=self.graph.endpoints(e);f,q,d=project(p,self.graph.point(u),self.graph.point(w))
+                if d<=r+1e-7:yield e,f,q,d
+
+
+@dataclass
+class CSRNetwork:
+    walk:WalkCSR
+    car:CarCSR
+    walk_to_car_node:array
+    car_to_walk_node:array
+    car_to_walk_edge:array
+    car_to_walk_same_dir:array
+    clean:bool
+    issues:tuple
+    obstacles:tuple
+    walk_index:SpatialIndex|None=None
+    car_index:SpatialIndex|None=None
+    def __post_init__(self):
+        if self.walk_index is None:self.walk_index=SpatialIndex(self.walk)
+        if self.car_index is None:
+            if len(self.car.edge_len)==len(self.walk.edge_len) and all(e==w for e,w in enumerate(self.car_to_walk_edge)):
+                # Identical physical edge order: share immutable box arrays.
+                self.car_index=SpatialIndex.__new__(SpatialIndex);self.car_index.graph=self.car;self.car_index.root=self.walk_index.root
+                for k in SpatialIndex.ARRAY_NAMES:setattr(self.car_index,k,getattr(self.walk_index,k))
+            else:self.car_index=SpatialIndex(self.car)
+        from collections import defaultdict
+        self.walk_to_car_edges=defaultdict(list)
+        for e,w in enumerate(self.car_to_walk_edge):
+            if w>=0:self.walk_to_car_edges[w].append(e)
+
+def compile_network(elements):
+    """Compile complete OSM ways; unsupported restrictions fail closed locally."""
+    nodes={};ways={};relations={};issues=[]
+    for x in elements:
+        kind=x.get('type')
+        if kind in ('node','way','relation'):
+            x={k:x[k] for k in ('type','id','lat','lon','nodes','members') if k in x}|{'tags':x.get('tags',{})}
+        table={'node':nodes,'way':ways,'relation':relations}.get(kind)
+        if table is None:continue
+        k=x['id']
+        if k in table and table[k]!=x:issues.append('conflicting_'+x['type']);continue
+        table[k]=x
+    def graph_data(mode):
+        ids=array('q');lat=array('d');lon=array('d');u=array('I');v=array('I');length=array('d');flags=array('B');way=array('q');tags=[];lookup={};synthetic=-1
+        def add(n):
+            nonlocal synthetic
+            nt=nodes[n].get('tags',{});barrier=nt.get('barrier')
+            closed=bool(barrier and barrier not in ('entrance','cattle_grid') and nt.get('foot' if mode=='walk' else 'motor_vehicle') not in ('yes','designated'))
+            if not closed and n in lookup:return lookup[n]
+            j=len(ids);ids.append(synthetic if closed else n);lat.append(nodes[n]['lat']);lon.append(nodes[n]['lon'])
+            if closed:synthetic-=1
+            else:lookup[n]=j
+            return j
+        for wid,w in sorted(ways.items()):
+            t=w.get('tags',{});road=t.get('highway');ns=w.get('nodes',[])
+            if road not in (FOOT if mode=='walk' else ROADS) or not accessible(t,mode):continue
+            if mode=='walk' and (t.get('motorroad')=='yes' or road in ('motorway','motorway_link')):continue
+            if t.get('area')=='yes':issues.append('unsupported_area');continue
+            if any(n not in nodes for n in ns):issues.append('missing_node');continue
+            for a,b in zip(ns,ns[1:]):
+                if a==b:continue
+                pa=(nodes[a]['lat'],nodes[a]['lon']);pb=(nodes[b]['lat'],nodes[b]['lon']);l=distance(pa,pb)
+                if l<=1e-8:continue
+                u.append(add(a));v.append(add(b));length.append(l);flags.append(directions(t,mode=='walk'));way.append(wid);tags.append(t)
+        return ids,lat,lon,u,v,length,flags,way,tags
+    wi,wl,wo,wu,wv,wd,wf,ww,wt=graph_data('walk')
+    adj=[(n,e) for e,(u,v,f) in enumerate(zip(wu,wv,wf)) for n,bit in ((u,FWD),(v,BWD)) if f&bit]
+    rev=[(n,e) for e,(u,v,f) in enumerate(zip(wu,wv,wf)) for n,bit in ((v,FWD),(u,BWD)) if f&bit]
+    inc=[(n,e) for e,(u,v) in enumerate(zip(wu,wv)) for n in (u,v)]
+    walk=WalkCSR(wi,wl,wo,wu,wv,wd,wf,ww,*csr(len(wi),adj),*csr(len(wi),rev),*csr(len(wi),inc))
+    ci,cl,co,cu,cv,cd,cf,cw,ct=graph_data('car')
+    ae=array('I');au=array('I');av=array('I');al=array('d');at=array('d');ar=array('B');af=array('B')
+    for e,(u,v,d,f,t) in enumerate(zip(cu,cv,cd,cf,ct)):
+        road=t['highway'];stop=road not in ('motorway','motorway_link','trunk','trunk_link') and t.get('junction')!='roundabout' and t.get('stopping')!='no' and not any(t.get(k) in ('no_stopping','no_stopping_zone') for k in ('parking:both','parking:left','parking:right','parking:condition:both'))
+        gps=t.get('service') not in ('driveway','parking_aisle','drive-through') and t.get('access') not in DENIED
+        for forward in (True,False):
+            if not f&(FWD if forward else BWD):continue
+            ae.append(e);au.append(u if forward else v);av.append(v if forward else u);al.append(d);at.append(d/speed(t,forward));ar.append(ROADS.index(road));af.append((FWD if forward else 0)|(STOP if stop else 0)|(GPS if gps else 0))
+    oo,oa=csr(len(ci),[(u,a) for a,u in enumerate(au)]);io,ia=csr(len(ci),[(v,a) for a,v in enumerate(av)]);eo,ea=csr(len(cu),[(e,a) for a,e in enumerate(ae)])
+    rules={};blocked=set()
+    for rel in relations.values():
+        t=rel.get('tags',{});kind=t.get('restriction:motorcar',t.get('restriction',''))
+        if t.get('type')!='restriction' or 'motorcar' in t.get('except','').split(';'):continue
+        members=rel.get('members',[]);fr=[m['ref'] for m in members if m.get('role')=='from' and m.get('type')=='way'];to=[m['ref'] for m in members if m.get('role')=='to' and m.get('type')=='way'];via=[m for m in members if m.get('role')=='via']
+        if len(fr)!=1 or len(to)!=1 or len(via)!=1 or via[0].get('type')!='node' or not kind.startswith(('no_','only_')) or 'restriction:conditional' in t:
+            issues.append('unsupported_restriction');blocked.update(fr);continue
+        rules.setdefault((fr[0],via[0]['ref']),[]).append((kind,to[0]))
+    turns=[]
+    for a,n in enumerate(av):
+        fw=cw[ae[a]]
+        if fw in blocked:continue
+        for b in row(oo,oa,n):
+            tw=cw[ae[b]];u_turn=ae[a]==ae[b] and au[a]==av[b];ok=True
+            for kind,to in rules.get((fw,ci[n]),()):
+                match=tw==to and (not kind.endswith('_u_turn') or u_turn) and (not kind.endswith('_straight_on') or not u_turn)
+                if (kind.startswith('only_') and not match) or (kind.startswith('no_') and match):ok=False;break
+            if ok:turns.append((a,b))
+    parent=list(range(len(ci)))
+    def root(n):
+        while parent[n]!=n:parent[n]=parent[parent[n]];n=parent[n]
+        return n
+    public={ae[a] for a,f in enumerate(af) if f&GPS}
+    for e in public:
+        a,b=root(cu[e]),root(cv[e]);parent[max(a,b)]=min(a,b)
+    totals={}
+    for e in sorted(public):
+        r=root(cu[e]);totals[r]=totals.get(r,0.)+cd[e]
+    ordered=sorted(totals,key=lambda r:(-totals[r],r));rank={r:i for i,r in enumerate(ordered)}
+    car=CarCSR(ci,cl,co,cu,cv,cd,cw,ae,au,av,al,at,ar,af,*csr(len(ae),turns),*csr(len(ae),[(b,a) for a,b in turns]),oo,oa,io,ia,eo,ea,array('i',(rank.get(root(i),-1) for i in range(len(ci)))),array('d',(totals[r] for r in ordered)),0 if ordered else -1)
+    wmap={n:i for i,n in enumerate(wi) if n>=0};cmap={n:i for i,n in enumerate(ci) if n>=0}
+    w2c=array('i',(cmap.get(n,-1) for n in wi));c2w=array('i',(wmap.get(n,-1) for n in ci))
+    shared={(ww[e],min(u,v),max(u,v)):e for e,(u,v) in enumerate(zip(wu,wv))}
+    c2e=array('i');same=array('B')
+    for e,(u,v) in enumerate(zip(cu,cv)):
+        a,b=c2w[u],c2w[v];j=shared.get((cw[e],min(a,b),max(a,b)),-1) if min(a,b)>=0 else -1
+        c2e.append(j);same.append(int(j>=0 and wu[j]==a))
+    obstacles=[]
+    for w in ways.values():
+        t=w.get('tags',{});ns=w.get('nodes',[])
+        if t.get('barrier') in BARRIERS or t.get('highway') in ('motorway','motorway_link') or t.get('motorroad')=='yes':
+            for a,b in zip(ns,ns[1:]):
+                if a in nodes and b in nodes:obstacles.append(((nodes[a]['lat'],nodes[a]['lon']),(nodes[b]['lat'],nodes[b]['lon'])))
+    return CSRNetwork(walk,car,w2c,c2w,c2e,same,not issues,tuple(sorted(set(issues))),tuple(obstacles))

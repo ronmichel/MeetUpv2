@@ -1,0 +1,462 @@
+"""Two-phase minimax on dense CSR states, with continuous edge terminals.
+
+Phase 1 never expands a walking-egress state. Phase 2 starts only from
+recorded legal stops. The optional ECEF grid is a conservative superset;
+if it is expensive to construct, the exact finite-model search continues
+without it. No arbitrary pruning of short traffic intervals.
+"""
+from array import array
+from collections import defaultdict
+from dataclasses import dataclass
+from heapq import heappop,heappush
+from itertools import combinations,product
+from math import floor,inf,isfinite,sqrt
+from .tile_grid import CAR_CAP,R,distance,interpolate,vector
+from .csr_overlay import TransferOverlay
+from .ride_adapter import CarTaxiAdapter
+from .zone_approach import ZoneApproach
+
+EPS=1e-8
+ACCESS,RIDE,EGRESS=0,1,2
+
+
+@dataclass(frozen=True,slots=True)
+class Route:
+    seconds:float
+    steps:tuple
+    @property
+    def meters(self):return sum(s[3] for s in self.steps if s[0]!='gps')
+    @property
+    def arcs(self):return tuple(s[4] for s in self.steps if s[4] is not None)
+    @property
+    def geojson(self):
+        features=[]
+        for mode,a,b,_,_ in self.steps:
+            if a==b:continue
+            start,end=[a[1],a[0]],[b[1],b[0]]
+            if features and features[-1]['properties']['mode']==mode and features[-1]['geometry']['coordinates'][-1]==start:
+                features[-1]['geometry']['coordinates'].append(end)
+            else:features.append({'type':'Feature','properties':{'mode':mode},'geometry':{'type':'LineString','coordinates':[start,end]}})
+        return {'type':'FeatureCollection','features':features}
+
+
+@dataclass(frozen=True,slots=True)
+class Result:
+    point:tuple
+    routes:tuple
+    settled_phase1:int
+    settled_phase2:int
+    grid_cells:int|None
+    phase1_cutoff:float
+    phase2_cutoff:float
+    @property
+    def seconds(self):return max(r.seconds for r in self.routes)
+    @property
+    def individual_seconds(self):return tuple(r.seconds for r in self.routes)
+
+
+@dataclass(frozen=True,slots=True)
+class Ref:
+    state:int
+    tail:tuple=()
+
+
+@dataclass(frozen=True,slots=True)
+class Line:
+    intercept:float
+    slope:float
+    ref:Ref
+    start:tuple
+    end:tuple
+    meters:float
+    forward:bool
+    mode:str
+    arc:int|None
+    def at(self,f):return self.intercept+self.slope*f
+    def witness(self,f):
+        k=f if self.forward else 1-f
+        if k<=0:return self.ref
+        step=(self.mode,self.start,interpolate(self.start,self.end,k),self.meters*k,self.arc)
+        return Ref(self.ref.state,self.ref.tail+(step,))
+
+
+def minimax_fractions(lines):
+    """All lower-envelope changes and cross-source minimax breakpoints."""
+    all_lines=[x for group in lines for x in group];fs={0.,1.}
+    for a,b in combinations(all_lines,2):
+        if a.slope==b.slope:continue
+        f=(b.intercept-a.intercept)/(a.slope-b.slope)
+        if 0<f<1:fs.add(f)
+    return sorted(fs)
+
+
+class Labels:
+    def __init__(self,w,a):
+        self.w=w;self.a=a;self.times=array('d',[inf])*(2*w+a)
+        self.prev={};self.terminal={};self.pieces=defaultdict(list);self.alight={};self.access_settled=set()
+    def state(self,layer,n):return n if layer==ACCESS else self.w+n if layer==RIDE else self.w+self.a+n
+    def decode(self,s):return (ACCESS,s) if s<self.w else (RIDE,s-self.w) if s<self.w+self.a else (EGRESS,s-self.w-self.a)
+    def trace(self,ref):
+        parts=[ref.tail];s=ref.state
+        while s>=0:
+            p=self.prev[s];parts.append(p.tail);s=p.state
+        return tuple(step for part in reversed(parts) for step in part)
+    def record(self,key,t,ref):
+        old=self.terminal.get(key)
+        if old is None or t<old[0]:self.terminal[key]=(t,ref)
+    def add_line(self,key,line):
+        lines=self.pieces[key]
+        # Same slope means globally dominated; retain the cheaper real path.
+        for i,old in enumerate(lines):
+            if old.slope==line.slope:
+                if line.intercept<old.intercept:lines[i]=line
+                return
+        lines.append(line)
+
+
+def _grid(overlay,labels,sources,U,*,cell=250.,budget=60000,cancel=None):
+    """Conservative chord-space reachability intersection for all participants.
+
+    Cover the ENTIRE spherical segment with a midpoint ball, then dilate
+    possible Taxi alighting positions by the remaining walking horizon.
+    No endpoint-only rasterization or latitude-dependent scaling.
+    """
+    if not isfinite(U):return None,None
+    domains=[];work=0
+    def add(out,p,r):
+        nonlocal work
+        x=tuple(v*R for v in vector(p));r+=1e-3
+        ranges=[range(floor((v-r)/cell),floor((v+r)/cell)+1) for v in x]
+        count=len(ranges[0])*len(ranges[1])*len(ranges[2]);work+=count
+        if work>budget:return False
+        out.update(product(*ranges));return True
+    for lab,src in zip(labels,sources):
+        out=set()
+        for (kind,n),(t,_) in lab.terminal.items():
+            if t<=U+EPS and not add(out,overlay.point(kind,n),0.):return None,None
+        for key,lines in lab.pieces.items():
+            a,b=overlay.point_on(key,0.),overlay.point_on(key,1.)
+            t=min(min(l.at(0),l.at(1)) for l in lines)
+            if t>U+EPS:continue
+            reach=src.walking_mps*max(0.,U-t+EPS) if src.mode=='taxi' and any(l.mode=='car' for l in lines) else 0.
+            if not add(out,interpolate(a,b,.5),distance(a,b)/2+reach):return None,None
+            if cancel and work%128==0:cancel()
+        for n,(t,_) in lab.alight.items():
+            if t<=U+EPS and not add(out,overlay.point('walk',n),src.walking_mps*max(0.,U-t+EPS)):return None,None
+        domains.append(out)
+    cells=set.intersection(*domains)
+    if not cells:return None,None # fail open if the known upper cannot be represented
+    # A single bounding box is deliberately weaker than many components,
+    # but has O(1) distance per state and still encloses every candidate.
+    lo=tuple(min(c[i] for c in cells)*cell for i in range(3));hi=tuple((max(c[i] for c in cells)+1)*cell for i in range(3))
+    def meters(p):
+        x=tuple(v*R for v in vector(p))
+        return max(0.,sqrt(sum(max(0.,l-v,v-r)**2 for v,l,r in zip(x,lo,hi)))-1e-3)
+    return meters,len(cells)
+
+
+def fixed_potential(overlay,target,speed,*,limit=100000,cancel=None):
+    """Relaxed undirected union of both profiles; permits unlimited switches.
+
+    All real routes are included, turn and stop constraints are relaxed,
+    traffic uses monotone base costs. The unsettled frontier is a valid
+    constant potential beyond the truncated reverse search.
+    """
+    w=overlay.node_count('walk');n=w+overlay.node_count('car')
+    values=array('d',[inf])*n;done=bytearray(n);heap=[];settled=0
+    def offer(s,t):
+        if t<values[s]:values[s]=t;heappush(heap,(t,s))
+    for a in target.walk:offer(overlay.node(a),a.meters/speed*(1-1e-9))
+    for a in target.exact_car:offer(w+overlay.node(a),0.)
+    while heap and settled<limit:
+        t,s=heappop(heap)
+        if t!=values[s]:continue
+        done[s]=1;settled+=1
+        if cancel and settled%128==0:cancel()
+        if s<w:
+            other=overlay.other('walk',s)
+            if other>=0:offer(w+other,t)
+            for reverse in (False,True):
+                for v,_,length,_,_ in overlay.walk_edges(s,reverse):offer(v,t+length/speed*(1-1e-9))
+        else:
+            u=s-w;other=overlay.other('car',u)
+            if other>=0:offer(other,t)
+            for a in overlay.car_out(u):offer(w+overlay.arc(a)[2],t+overlay.arc_cost(a)*(1-1e-9))
+            for a in overlay.car_in(u):offer(w+overlay.arc(a)[1],t+overlay.arc_cost(a)*(1-1e-9))
+    cutoff=heap[0][0] if heap else inf
+    def get(kind,node):
+        s=node if kind=='walk' else w+node
+        return values[s] if done[s] else cutoff
+    return get
+
+
+def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=True,geometric=True,use_potential=None):
+    """Exact on the compiled finite transfer topology; no geographic claim."""
+    if not sources:raise ValueError('no mobile sources')
+    if cancel:cancel()
+    sources=tuple(sources);fixed=target is not None
+    if not 1<=len(sources)<=4:raise ValueError('one to four mobile sources required')
+    views=tuple(cost_views or (None,)*len(sources))
+    if len(views)!=len(sources):raise ValueError('traffic/source dimension')
+    # Split once at the union of traffic interval boundaries for all sources.
+    from types import SimpleNamespace
+    boundaries=defaultdict(list)
+    for view in views:
+        if view:
+            for a,pieces in view.pieces.items():boundaries[a].extend(pieces)
+    overlay=TransferOverlay(network,tuple(a for s in sources for a in s.roots)+(target.attachments if fixed else ()),SimpleNamespace(pieces=boundaries) if boundaries else None)
+    # The synthetic view above was used only for cuts, never for costs.
+    overlay.cost_view=None
+    adapters=[CarTaxiAdapter(overlay,v) for v in views]
+    labels=[Labels(overlay.node_count('walk'),overlay.arc_count) for _ in sources]
+    approach=ZoneApproach(overlay,target,cancel) if fixed else None
+    caps=[s.walking_mps if s.mode=='walking' else CAR_CAP for s in sources]
+    potentials={}
+    if fixed and geometric and len(network.car.arc_edge)>=1000 and (use_potential is True or use_potential is None and max(distance(s.point,target.point) for s in sources)>=1500.):
+        for src in sources:
+            if src.mode!='walking' and src.walking_mps not in potentials:
+                potentials[src.walking_mps]=fixed_potential(overlay,target,src.walking_mps,cancel=cancel)
+    balls=[]
+    for src in sources:
+        center=src.roots[0].point
+        balls.append((center,max(distance(center,a.point) for a in src.roots),min(a.seconds for a in src.roots)))
+    best=None;U=inf;fixed_best=[None]*len(sources);heap=[];settled=[0,0];box_distance=None
+    coarse=[{} for _ in sources];probed=set();probes=0;allow_probe=not fixed and any(s.mode=='taxi' for s in sources)
+
+    def priority(i,layer,n,p,t):
+        if not geometric:return t
+        v=sources[i].walking_mps if layer==EGRESS else caps[i]
+        if fixed:
+            h=distance(p,target.point)/v*(1-1e-9)
+            potential=potentials.get(sources[i].walking_mps)
+            if potential is not None:h=max(h,potential('car',overlay.arc(n)[2]) if layer==RIDE else potential('walk',n))
+            return t+h
+        f=t
+        for j,(center,r,start) in enumerate(balls):
+            if j!=i:f=max(f,(v*t+caps[j]*start+max(0.,distance(p,center)-r)*(1-1e-9))/(v+caps[j]))
+        if layer==EGRESS and box_distance:f=max(f,t+box_distance(p)/v)
+        return f
+
+    def horizon(i):return fixed_best[i][0] if fixed and fixed_best[i] is not None else U
+
+    def better(t,rows,p):
+        nonlocal best,U
+        score=(t,sum(x[0] for x in rows),p)
+        if best is None or t<U-EPS or abs(t-U)<=EPS and score[1:]<best[0][1:]:
+            best=(score,tuple(rows));U=t
+
+    def bridge(key,limit):
+        """A bounded real reverse foot witness, never a pruning proof."""
+        if key[0]!='walk':return
+        for i,src in enumerate(sources):
+            if src.mode=='car' and key not in labels[i].terminal:return
+        goal=key[1];dist={goal:0.};next_step={};queue=[(0.,goal)];rows=[None]*len(sources);visited=0
+        for i,src in enumerate(sources):
+            if src.mode=='car':rows[i]=labels[i].terminal[key]
+        while queue and visited<limit:
+            d,n=heappop(queue)
+            if d!=dist[n]:continue
+            visited+=1
+            if cancel and visited%64==0:cancel()
+            for i,(src,lab) in enumerate(zip(sources,labels)):
+                if src.mode=='car':continue
+                options=[]
+                if n in lab.access_settled:options.append((lab.times[lab.state(ACCESS,n)],Ref(lab.state(ACCESS,n))))
+                if n in lab.alight:options.append(lab.alight[n])
+                if not options:continue
+                t,ref=min(options,key=lambda x:x[0]);total=t+d/src.walking_mps
+                if rows[i] is not None and total>=rows[i][0]:continue
+                tail=[];u=n
+                while u!=goal:
+                    v,length=next_step[u];tail.append(('walk',overlay.point('walk',u),overlay.point('walk',v),length,None));u=v
+                rows[i]=(total,Ref(ref.state,ref.tail+tuple(tail)))
+            if all(x is not None for x in rows):
+                better(max(x[0] for x in rows),rows,overlay.point('walk',goal));return
+            for v,_,length,_,_ in overlay.walk_edges(n,reverse=True):
+                nd=d+length
+                if nd<dist.get(v,inf):dist[v]=nd;next_step[v]=(n,length);heappush(queue,(nd,v))
+
+    def coarse_probe(i,key,t):
+        nonlocal probes
+        if not allow_probe or isfinite(U) or probes>=8:return
+        p=overlay.point(*key);cell=tuple(floor(v*R/500.) for v in vector(p))
+        old=coarse[i].get(cell)
+        if old is None or t<old[0]:coarse[i][cell]=(t,key)
+        if cell in probed or not all(cell in x for x in coarse):return
+        candidates=sorted((x[cell] for x in coarse),reverse=True)
+        # Car must meet at a common legal stop; otherwise choose a real
+        # reached walking support of the slowest coarse participant.
+        for _,k in candidates:
+            if k[0]=='walk' and all(s.mode!='car' or k in labels[j].terminal for j,s in enumerate(sources)):
+                probes+=1;probed.add(cell);bridge(k,600);break
+
+    def terminal(i,kind,n,t,ref):
+        lab=labels[i];key=overlay.terminal(kind,n)
+        if fixed:
+            s=sources[i]
+            extra=approach.walk_time(n,s.walking_mps) if kind=='walk' else approach.car_time(n,s.walking_mps,s.mode=='car')
+            if not isfinite(extra):return
+            total=t+extra
+            if fixed_best[i] is None or total<fixed_best[i][0]-EPS:
+                wn=n if kind=='walk' else overlay.other('car',n)
+                tail=tuple(approach.walk_path(wn)) if wn>=0 and extra>0 else ()
+                fixed_best[i]=(total,Ref(ref.state,ref.tail+tail))
+            return
+        lab.record(key,t,ref)
+        if all(key in x.terminal for x in labels):
+            rows=tuple(x.terminal[key] for x in labels);better(max(x[0] for x in rows),rows,overlay.point(*key))
+        coarse_probe(i,key,t)
+
+    def offer(i,layer,n,t,ref):
+        if not isfinite(t) or t>horizon(i)+EPS:return
+        lab=labels[i];state=lab.state(layer,n)
+        if t>=lab.times[state]:return
+        p=adapters[i].coord_of(n) if layer==RIDE else overlay.point('walk',n)
+        f=priority(i,layer,n,p,t)
+        if not isfinite(f) or f>horizon(i)+EPS:return
+        lab.times[state]=t;lab.prev[state]=ref;heappush(heap,(f,i,state,t))
+
+    def piece(i,kind,e,l,r,t,cost,ref,p,q,length,arc=None):
+        if fixed or not isfinite(cost) or t>U+EPS:return
+        key,forward=overlay.piece_key(kind,e,l,r)
+        labels[i].add_line(key,Line(t if forward else t+cost,cost if forward else -cost,ref,p,q,length,forward,kind,arc))
+
+    def stop(i,n,t,ref):
+        if not fixed and sources[i].mode=='taxi':
+            w=overlay.other('car',n);old=labels[i].alight.get(w)
+            if w>=0 and (old is None or t<old[0]):labels[i].alight[w]=(t,ref)
+        terminal(i,'car',n,t,ref)
+
+    def drive(i,a,t,ref,has_driven=False):
+        adapter=adapters[i];cost=adapter.cost(a)
+        if not isfinite(cost):return
+        orig,u,v,l,r,_,_=overlay.arc(a)
+        if overlay.stop(a):
+            if has_driven:stop(i,u,t,ref)
+            step=adapter.leg(a);piece(i,'car',network.car.arc_edge[orig],l,r,t,cost,ref,step[1],step[2],step[3],orig)
+        offer(i,RIDE,a,t+cost,Ref(ref.state,ref.tail+(adapter.leg(a),)))
+
+    for i,src in enumerate(sources):
+        for a in src.roots:
+            n=overlay.node(a);connector=('gps' if src.mode=='car' or a.fallback else 'walk',src.point,a.point,a.meters,None)
+            ref=Ref(-1,(connector,) if a.meters>0 else ())
+            if a.graph=='walk':
+                if fixed:terminal(i,'walk',n,a.seconds,ref)
+                if not fixed or src.mode!='walking':offer(i,ACCESS,n,a.seconds,ref)
+            else:
+                strict=src.mode=='car' or a.fallback
+                # A physically reached stoppable position is a real
+                # terminal. It is not a zero-distance ride state.
+                if any(network.car.arc_flags[x]&4 for x in network.car.arcs(a.edge)):
+                    terminal(i,'car',n,a.seconds,ref)
+                for arc in adapters[i].depart(n,strict):drive(i,arc,a.seconds,ref)
+
+    def search(phase):
+        while heap:
+            f,i,state,t=heappop(heap);lab=labels[i]
+            if t!=lab.times[state]:continue
+            if f>horizon(i)+EPS:
+                if not fixed:return f
+                continue
+            layer,n=lab.decode(state);src=sources[i];ref=Ref(state)
+            if layer==EGRESS and t>=lab.times[lab.state(ACCESS,n)]:continue
+            settled[phase]+=1
+            if cancel and settled[phase]%128==0:cancel()
+            if layer==RIDE:
+                if overlay.stop(n):stop(i,overlay.arc(n)[2],t,ref)
+                for a in overlay.turns(n):drive(i,a,t,ref,True)
+            else:
+                if layer==ACCESS:lab.access_settled.add(n)
+                terminal(i,'walk',n,t,ref)
+                for v,e,d,l,r in overlay.walk_edges(n):
+                    cost=d/src.walking_mps;p,q=overlay.point('walk',n),overlay.point('walk',v)
+                    piece(i,'walk',e,l,r,t,cost,ref,p,q,d)
+                    offer(i,layer,v,t+cost,Ref(state,(('walk',p,q,d,None),)))
+                if layer==ACCESS and src.mode=='taxi':
+                    c=overlay.other('walk',n)
+                    if c>=0:
+                        for a in adapters[i].depart(c):drive(i,a,t,ref)
+        return inf
+
+    def continuous():
+        if fixed:return
+        common=set.intersection(*(set(l.pieces) for l in labels))
+        for count,key in enumerate(sorted(common)):
+            if cancel and count%128==0:cancel()
+            lines=[l.pieces[key] for l in labels]
+            if max(min(min(x.at(0),x.at(1)) for x in group) for group in lines)>U+EPS:continue
+            for f in minimax_fractions(lines):
+                chosen=[min(group,key=lambda l:l.at(f)) for group in lines]
+                times=[l.at(f) for l in chosen];t=max(times)
+                if t<=U+EPS:better(t,tuple((x,l.witness(f)) for x,l in zip(times,chosen)),overlay.point_on(key,f))
+
+    cutoff1=search(0);continuous();cutoff2=inf;cells=None
+    if allow_probe and not isfinite(U):
+        common=set.intersection(*(set(c) for c in coarse))
+        if common:
+            cell=min(common,key=lambda c:(max(x[c][0] for x in coarse),c))
+            for _,key in sorted((x[cell] for x in coarse),reverse=True):
+                if key[0]=='walk':bridge(key,2000)
+                if isfinite(U):break
+    if not fixed and any(src.mode=='taxi' for src in sources):
+        if use_grid:box_distance,cells=_grid(overlay,labels,sources,U,cancel=cancel)
+        heap.clear()
+        for i,lab in enumerate(labels):
+            if sources[i].mode!='taxi':continue
+            for n,(t,ref) in lab.alight.items():
+                if t<lab.times[lab.state(ACCESS,n)]:offer(i,EGRESS,n,t,ref)
+        cutoff2=search(1);continuous()
+    if cancel:cancel()
+    if fixed:
+        if any(x is None for x in fixed_best):return None
+        point=target.point;rows=tuple(fixed_best)
+    else:
+        if best is None:return None
+        point=best[0][2];rows=best[1]
+    routes=tuple(Route(t,lab.trace(ref)) for lab,(t,ref) in zip(labels,rows))
+    return Result(point,routes,settled[0],settled[1],cells,cutoff1,cutoff2)
+
+
+def fixed_car_batch(network,sources,target,view=None,cancel=None):
+    """One exact reverse line-graph search for a homogeneous Car speed group.
+
+    Shared cuts include all queried GPS projections and traffic boundaries.
+    No turn test or tuple hash in the reverse relaxation loop.
+    """
+    if not sources:return ()
+    speed=sources[0].walking_mps
+    if any(s.mode!='car' or s.walking_mps!=speed for s in sources):raise ValueError('incompatible Car batch')
+    overlay=TransferOverlay(network,target.attachments+tuple(a for s in sources for a in s.roots),view)
+    approach=ZoneApproach(overlay,target,cancel);car=network.car
+    values=array('d',[inf])*overlay.arc_count;heap=[]
+    def offer(a,t):
+        if t<values[a]:values[a]=t;heappush(heap,(t,a))
+    nodes=set(approach.exact)
+    for attach in target.parking_cuts:
+        e=attach.edge
+        nodes.update(n for _,n in overlay.splits['car'].get(e,()))
+    for n in nodes:
+        t=approach.car_time(n,speed,True)
+        if not isfinite(t):continue
+        for a in overlay.car_in(n):
+            if overlay.stop(a) or any(overlay.stop(b) and isfinite(overlay.arc_cost(b)) for b in overlay.turns(a)):offer(a,t)
+    settled=0
+    while heap:
+        t,a=heappop(heap)
+        if t!=values[a]:continue
+        settled+=1
+        if cancel and settled%128==0:cancel()
+        cost=overlay.arc_cost(a)
+        if not isfinite(cost):continue
+        for b in overlay.reverse_turns(a):offer(b,t+cost)
+    out=[]
+    for s in sources:
+        best=inf
+        for root in s.roots:
+            n=overlay.node(root)
+            if any(car.arc_flags[a]&4 for a in car.arcs(root.edge)):
+                best=min(best,root.seconds+approach.car_time(n,speed,True))
+            for a in overlay.car_out(n):best=min(best,root.seconds+overlay.arc_cost(a)+values[a])
+        out.append(best)
+    if cancel:cancel()
+    return tuple(out)

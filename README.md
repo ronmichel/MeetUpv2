@@ -1,0 +1,44 @@
+# MeetUp v2 — clean-slate development
+
+A new Home Assistant integration for two to four coordinate sources and a continuous minimax meeting on an OSM network. This repository is independent of MeetUp v0.6.x: no old modules, migrations, legacy cache readers, or combinatorial Taxi mode-replacement ledgers. **Development version, not a production release.**
+
+## Routing semantics
+
+* Walking: one nearest safe paid walking projection. A closed disconnected walking component may be replaced by a deterministic next safe component.
+* Strict Car: already in a vehicle. Select the nearest public projection in the longest locally discovered component within the configured comparison radius; GPS correction costs zero seconds.
+* Taxi: one unified search with the nearest safe walking projection **and** direct guarded `can_stop` boarding projections within `max_snap`. Every real connector is paid at the person's walking speed. Zero-distance boarding is zero seconds. No free Car hypothesis when either paid start domain exists. Only if both are empty may Taxi use one explicitly marked strict-Car fallback.
+* Taxi has at most one ride. Phase 1 explores Access and Ride, records legal alighting states, and finds real node/continuous edge upper witnesses. Phase 2 searches walking egress using a conservative 250 m ECEF cell intersection and walking-speed lower bounds. A bounded reverse-foot bridge helps find an initial upper witness. The grid may be bypassed if its work budget is exceeded; it does not exclude feasible paths.
+* A stationary person or zone is an exact target. Car target parking uses directed mapped walking egress rather than an uncharged relocation. Nearby accurate stationary sources merge; incompatible ones return `stationary_conflict`.
+* GPS uncertainty uses the deterministic ring/pair/all-source sample set and one cooperative 0.5 s deadline. No partial uncertainty numbers and no cross-refresh uncertainty checkpoints. Fixed Walking and Car batches share reverse searches; Taxi uses at most nine positions per source for an exact fixed goal.
+
+## Module boundaries
+
+The 22 routing/data/traffic modules are separate from HA setup, configuration, entities, and thin HA platform entry points. Runtime dependencies are the Python standard library and Home Assistant itself.
+
+| Area | Modules |
+| --- | --- |
+| Acquisition and snapshots | `tile_grid`, `tiles`, `pbf`, `overpass`, `prepared` |
+| Network and geometry | `csr_graph`, `csr_overlay`, `connector`, `snapping`, `zone_approach` |
+| Routing and scheduling | `ride_adapter`, `solver`, `bounds`, `search` |
+| Traffic | `traffic/client`, `traffic/mvt`, `traffic/png`, `traffic/matching`, `traffic/scheduler` |
+| Sensitivity and presentation | `uncertainty`, `proximity`, `presentation` |
+| HA adapter | `coordinator`, `config_flow`, `entities`, platform loaders |
+
+CSR arrays contain dense walking adjacency, directed car arcs, forward/reverse legal turns, and cross mappings. Sparse split overlays keep original arrays unchanged and preserve representable traffic closure boundaries (no arbitrary epsilon merging). `prepared-v2` includes flat BVH arrays, so restoring a snapshot does not rebuild the spatial tree. Raw z13 tiles are stored under `xyz13-v2`. The optional PBF SQLite index only accelerates acquisition; routing never inspects PBF availability, index size, or region.
+
+## Configuration and installation
+
+For development testing only, install `custom_components/meetup` in a clean HA installation, or add this repository as a custom HACS integration once an installable release is available. The integration uses domain `meetup`, so it must **not** be installed alongside the old MeetUp integration. Remove the old integration first if testing a clean setup; no migration is provided. Configure two to four `person`, `device_tracker`, or `zone` entities. Zone mode is always stationary. Optional PBF and coverage paths must be accessible inside HA. The TomTom key is optional and is never part of a URL or diagnostic log.
+
+The stable slot entities include mode/source selectors, walking speed, traffic switch, individual times, departure delays, source and meeting trackers, path length in km and mode-specific GeoJSON attributes. Timestamp sensors are disabled by default. Storage lives in `config/meetupv2/`.
+
+## Tests
+
+```sh
+python -m pip install pytest  # development only
+python -m compileall -q custom_components/meetup
+python -m pytest -q
+python scripts/benchmark.py --side 225 --spacing 36
+```
+
+Initial local Python 3.13 validation: 50 tests passed, including 24 seeded pruned/unpruned comparisons, paid direct boarding across separately mapped walkways, guarded connectors, strict fallback, turn restrictions, continuous terminals, partial closures, fixed reverse batches, binary PBF and CSR snapshot fixtures, MVT/PNG decoding, traffic fallback, scope-safe map stop, and sensitivity timeout. No live TomTom/Overpass requests were made. See `VALIDATION.md` for measured performance and remaining work.

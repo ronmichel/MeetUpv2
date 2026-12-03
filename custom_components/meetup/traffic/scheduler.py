@@ -1,0 +1,78 @@
+"""Shared lazy lower/nominal/upper witness scheduler for Car and Taxi."""
+from dataclasses import dataclass
+from math import inf
+from time import monotonic
+from .matching import Matcher,TrafficCostView,raster_candidate
+from ..overpass import FetchDeferred
+from ..solver import solve
+
+
+@dataclass(frozen=True)
+class TrafficResult:
+    nominal:object
+    lower:object
+    upper:object
+    observations:dict
+    nominal_views:tuple
+    incomplete:bool
+    reason:str
+    requests:int
+
+
+def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_fetch=lambda:True,cache_only=False,cancel=None,max_requests=9,time_budget=5.):
+    if len(flags)!=len(sources):raise ValueError('traffic/source dimension')
+    run=client.begin();matcher=Matcher(network);observations={};reason='optimality_unproven';start=monotonic();lower=nominal=upper=None
+    def views(kind):
+        view=TrafficCostView(network.car,observations,kind)
+        return tuple(view if f else None for f in flags)
+    def same_costs(a,b):
+        return all(x is y or x is not None and y is not None and x.costs==y.costs and x.pieces==y.pieces for x,y in zip(a,b))
+    def solve_views():
+        lv,nv,uv=views('lower'),views('nominal'),views('upper')
+        def static_usable(vs):
+            return all(not f or all(v.cost(a)==network.car.arc_base_time[a] and not v.pieces.get(a) for a in r.arcs) for f,v,r in zip(flags,vs,static.routes))
+        lo=static if static_usable(lv) else solve(network,sources,target,cost_views=lv,cancel=cancel)
+        nom=lo if same_costs(lv,nv) else static if static_usable(nv) else solve(network,sources,target,cost_views=nv,cancel=cancel)
+        up=lo if same_costs(lv,uv) else nom if same_costs(nv,uv) else static if static_usable(uv) else solve(network,sources,target,cost_views=uv,cancel=cancel)
+        return lo,nom,up,nv
+    def needs(result):
+        weights={}
+        if result:
+            for f,route in zip(flags,result.routes):
+                if not f:continue
+                for a in set(route.arcs):
+                    keys=matcher.tiles(a)
+                    kind='raster' if getattr(client,'strategy','vector') in ('raster_first','hybrid') and raster_candidate(network,a) and not any(run.get('vector',k) is not None for k in keys) and any(run.get('raster',k) is None for k in keys) else 'vector'
+                    for key in keys:
+                        if run.get(kind,key) is None:weights[kind,key]=max(weights.get((kind,key),0.),route.seconds)
+        return weights
+    # Evaluate observations lazily only for actual lower/nominal witnesses.
+    for _ in range(max_requests+2):
+        if cancel:cancel()
+        for a in {a for f,r in zip(flags,(lower or static).routes) if f for a in r.arcs} if lower or static else ():
+            observations[a]=matcher.observe(a,run)
+        lower,nominal,upper,nominal_views=solve_views()
+        if lower is None:reason='traffic_no_route';break
+        needed=needs(lower)
+        for k,v in needs(nominal).items():needed[k]=max(needed.get(k,0.),v)
+        new_arcs={a for result in (lower,nominal) if result for f,r in zip(flags,result.routes) if f for a in r.arcs if a not in observations}
+        if new_arcs:
+            for a in new_arcs:observations[a]=matcher.observe(a,run)
+            continue
+        if upper is not None and upper.seconds-lower.seconds<=tolerance+1e-8:reason='local_within_tolerance';break
+        if not needed:reason='unobserved_or_ambiguous_path';break
+        if run.requests>=max_requests or monotonic()-start>=time_budget:reason='refresh_limit';break
+        if not before_fetch():reason='osm_first';break
+        try:
+            only_green=bool(observations) and all(o.known for o in observations.values()) and any(o.state=='raster_green' for o in observations.values())
+            for kind,k in sorted(needed,key=lambda k:(-needed[k],k))[:min(1 if only_green else 3,max_requests-run.requests)]:
+                remaining=time_budget-(monotonic()-start)
+                if remaining<=0:raise FetchDeferred('time_limit')
+                client.fetch(run,kind,k,timeout=min(8.,remaining),cache_only=cache_only)
+        except FetchDeferred as exc:reason=str(exc);break
+    # Recompute after the final pinned acquisition, even if a later tile
+    # hit quota. No replacing an expired tile in this Run.
+    for a in list(observations):observations[a]=matcher.observe(a,run)
+    lower,nominal,upper,nominal_views=solve_views()
+    incomplete=bool(nominal and any(f and not view.complete(r.arcs) for f,view,r in zip(flags,nominal_views,nominal.routes)))
+    return TrafficResult(nominal,lower,upper,observations,nominal_views,incomplete,reason,run.requests)

@@ -1,0 +1,75 @@
+import struct,zlib
+from math import inf
+import pytest
+from custom_components.meetup.csr_graph import compile_network
+from custom_components.meetup.connector import ConnectorGuard
+from custom_components.meetup.zone_approach import prepare_target
+from custom_components.meetup.solver import solve
+from custom_components.meetup.traffic.mvt import Feature,decode as mvt_decode
+from custom_components.meetup.traffic.png import decode as png_decode
+from custom_components.meetup.traffic.matching import Matcher,TrafficCostView,Observation
+from custom_components.meetup.traffic.scheduler import evaluate
+from custom_components.meetup.overpass import FetchDeferred
+from test_core import xy,osm,src
+from test_storage import field,pack,zz
+
+
+class FakeRun:
+    def __init__(self):self.snapshot={};self.requests=0
+    def get(self,kind,key):return self.snapshot.get((kind,key))
+
+
+class FakeClient:
+    strategy='vector'
+    def __init__(self,features=(),error=None):self.features=features;self.error=error;self.run=FakeRun()
+    def begin(self):return self.run
+    def fetch(self,run,kind,key,**kwargs):
+        if self.error:raise FetchDeferred(self.error)
+        run.requests+=1;run.snapshot[kind,key]=self.features;return self.features
+
+
+def test_vector_mapped_slowdown_and_unknown_separate():
+    a,b=xy(0),xy(100);n=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]));s=[src(n,a,'car')];t=prepare_target(n,ConnectorGuard(n),b,1.)
+    static=solve(n,s,t);assert static.seconds==pytest.approx(10,abs=1e-5)
+    feature=Feature((a,b),'residential',.5,18.,False,False)
+    r=evaluate(n,s,t,[True],FakeClient((feature,)),static=static,tolerance=.01)
+    assert r.nominal.seconds==pytest.approx(20.,abs=1e-5)
+    assert r.upper.seconds==pytest.approx(r.nominal.seconds)
+    assert r.lower.seconds==pytest.approx(r.nominal.seconds)
+    assert not r.incomplete and r.reason=='local_within_tolerance'
+    missing=evaluate(n,s,t,[True],FakeClient(error='no_api_key'),static=static)
+    assert missing.nominal.seconds==static.seconds and missing.upper is None
+    assert missing.incomplete and missing.reason=='no_api_key'
+
+
+def test_evaluated_unmonitored_is_not_incomplete():
+    a,b=xy(0),xy(100);n=compile_network(osm([a,b],[((1,2),{})]));s=[src(n,a,'car')];t=prepare_target(n,ConnectorGuard(n),b,1.);static=solve(n,s,t)
+    r=evaluate(n,s,t,[True],FakeClient(),static=static)
+    assert not r.incomplete and r.upper.seconds==static.seconds
+    assert any(o.state=='unmonitored' for o in r.observations.values())
+
+
+def test_directional_matching_no_opposite_closure():
+    a,b=xy(0),xy(100);n=compile_network(osm([a,b],[((1,2),{})]));matcher=Matcher(n);run=FakeRun();feature=Feature((a,b),'residential',None,None,True,True)
+    for key in matcher.tiles(0)|matcher.tiles(1):run.snapshot['vector',key]=(feature,)
+    first=matcher.observe(0,run);second=matcher.observe(1,run)
+    assert TrafficCostView(n.car,{0:first},'nominal').cost(0)==inf
+    assert second.state=='unmonitored'
+
+
+def test_mvt_actual_protobuf_and_wrong_layer():
+    feature=field(3,2)+field(2,pack([0,0,1,1]))+field(4,pack([9,zz(10),zz(20),10,zz(100),zz(0)]))
+    layer=field(1,b'Traffic flow')+field(2,feature)+field(3,b'road_category')+field(3,b'road_closure')+field(4,field(1,b'residential'))+field(4,field(7,1))+field(5,4096)+field(15,2)
+    result=mvt_decode(field(3,layer),(13,4353,2847));assert len(result)==1 and result[0].closed and len(result[0].points)==2
+    with pytest.raises(ValueError):mvt_decode(field(3,field(1,b'not flow')),(13,4353,2847))
+
+
+def chunk(k,v):return struct.pack('>I',len(v))+k+v+struct.pack('>I',zlib.crc32(k+v)&0xffffffff)
+
+
+@pytest.mark.parametrize('color,pixel,rgba',[(0,b'\x08',b'\x08\x08\x08\xff'),(4,b'\x08\x09',b'\x08\x08\x08\x09'),(2,b'\x2a\xe5\x7b',b'\x2a\xe5\x7b\xff'),(6,b'\x2a\xe5\x7b\xff',b'\x2a\xe5\x7b\xff')])
+def test_png_types(color,pixel,rgba):
+    raw=(b'\0'+pixel*256)*256
+    blob=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',256,256,8,color,0,0,0))+chunk(b'IDAT',zlib.compress(raw))+chunk(b'IEND',b'')
+    size,out=png_decode(blob);assert size==256 and out==rgba*(256*256)
+    with pytest.raises(ValueError):png_decode(blob[:-1]+bytes([blob[-1]^1]))

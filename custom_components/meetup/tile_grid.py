@@ -1,0 +1,102 @@
+"""Spherical geometry and z13 tiles, independent of the map provider."""
+from dataclasses import dataclass
+from math import asin, atan, atan2, cos, degrees, floor, hypot, pi, radians, sin, sinh, sqrt, tan, log, ceil, inf
+
+R=6371008.8
+N=8192
+SAFETY=2.0
+CACHE_SCHEMA='xyz13-v2'
+CAR_CAP=160/3.6
+
+def vector(p):
+    a,b=map(radians,p)
+    return cos(a)*cos(b),cos(a)*sin(b),sin(a)
+
+def dot(a,b):return sum(x*y for x,y in zip(a,b))
+def cross(a,b):return a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]
+def unit(a):
+    n=sqrt(dot(a,a))
+    return tuple(x/n for x in a) if n else a
+
+def coord(v):return degrees(atan2(v[2],hypot(v[0],v[1]))),degrees(atan2(v[1],v[0]))
+
+def distance(p,q):
+    a,b=radians(p[0]),radians(q[0]);dl=radians(q[1]-p[1])
+    h=sin((b-a)/2)**2+cos(a)*cos(b)*sin(dl/2)**2
+    return 2*R*asin(sqrt(min(1.,max(0.,h))))
+
+def interpolate(p,q,f):
+    if f<=0:return p
+    if f>=1:return q
+    a,b=vector(p),vector(q);angle=distance(p,q)/R
+    if angle<1e-14:return p
+    if abs(sin(angle))<1e-14:raise ValueError('Antipodal road segment')
+    return coord(tuple((sin((1-f)*angle)*x+sin(f*angle)*y)/sin(angle) for x,y in zip(a,b)))
+
+def project(p,a,b):
+    length=distance(a,b)
+    if length<=1e-8:return 0.,a,distance(p,a)
+    av,bv,pv=vector(a),vector(b),vector(p);n=unit(cross(av,bv))
+    v=unit(tuple(x-dot(pv,n)*y for x,y in zip(pv,n)))
+    candidates=[(0.,a,distance(p,a)),(1.,b,distance(p,b))]
+    for w in (v,tuple(-x for x in v)):
+        t=atan2(dot(cross(av,w),n),dot(av,w))
+        if 0<t<length/R:
+            q=coord(w);candidates.append((t*R/length,q,distance(p,q)))
+    return min(candidates,key=lambda x:(x[2],x[0]))
+
+def destination(p,bearing,meters):
+    a,b=map(radians,p);t=radians(bearing);d=meters/R
+    z=asin(max(-1.,min(1.,sin(a)*cos(d)+cos(a)*sin(d)*cos(t))))
+    lon=b+atan2(sin(t)*sin(d)*cos(a),cos(d)-sin(a)*sin(z))
+    return degrees(z),(degrees(lon)+180)%360-180
+
+def point_tile(p):
+    a=max(-85.05112878,min(85.05112878,p[0]));b=(p[1]+180)%360
+    y=floor((1-log(tan(radians(a))+1/cos(radians(a)))/pi)*N/2)
+    return max(0,min(N-1,y)),min(N-1,floor(b/360*N))
+
+def tile_bbox(key):
+    y,x=key
+    def lat(v):return degrees(atan(sinh(pi*(1-2*v/N))))
+    return lat(y+1),x*360/N-180,lat(y),(x+1)*360/N-180
+
+def neighbors(key):
+    y,x=key
+    return tuple((a,b%N) for a,b in ((y-1,x),(y+1,x),(y,x-1),(y,x+1)) if 0<=a<N)
+
+def tile_area(key):
+    s,w,n,e=tile_bbox(key)
+    return R**2*radians(e-w)*(sin(radians(n))-sin(radians(s)))/1e6
+
+@dataclass(frozen=True)
+class Coverage:
+    keys:frozenset
+    def contains(self,p):return point_tile(p) in self.keys
+    @property
+    def area(self):return sum(map(tile_area,self.keys))
+    def frontier(self):return {j for k in self.keys for j in neighbors(k)}-self.keys
+    def sides(self):
+        for y,x in sorted(self.keys):
+            s,w,n,e=tile_bbox((y,x))
+            for k,a,b in (((y-1,x),(n,w),(n,e)),((y+1,x),(s,w),(s,e)),((y,(x-1)%N),(s,w),(n,w)),((y,(x+1)%N),(s,e),(n,e))):
+                if 0<=k[0]<N and k not in self.keys:yield k,a,b
+    def clearance(self,p):
+        if not self.contains(p):return 0.
+        best=inf
+        for y,x in self.keys:
+            s,w,n,e=tile_bbox((y,x))
+            for k,a,b in (((y-1,x),(n,w),(n,e)),((y+1,x),(s,w),(s,e)),((y,(x-1)%N),(s,w),(n,w)),((y,(x+1)%N),(s,e),(n,e))):
+                if k in self.keys:continue
+                length=R*radians(abs(b[1]-a[1]))*cos(radians(a[0])) if a[0]==b[0] else distance(a,b)
+                count=max(1,ceil(length/80));mid=((a[0]+b[0])/2,(a[1]+b[1])/2)
+                if distance(p,mid)-length/2>=best:continue
+                for i in range(count+1):
+                    f=i/count;q=(a[0]+(b[0]-a[0])*f,a[1]+(b[1]-a[1])*f)
+                    best=min(best,distance(p,q)-length/(2*count))
+        return max(0.,best-1e-5)
+
+
+def strictly_covered(p,keys,margin=2e-6):
+    """All cells touching a coordinate's small angular neighborhood."""
+    return all(point_tile((p[0]+a,p[1]+b)) in keys for a in (-margin,margin) for b in (-margin,margin))

@@ -1,0 +1,12 @@
+{
+  "domain": "meetup",
+  "name": "MeetUp v2",
+  "version": "0.1.0",
+  "codeowners": ["@ronmichel"],
+  "config_flow": true,
+  "documentation": "https://github.com/ronmichel/MeetUpv2",
+  "issue_tracker": "https://github.com/ronmichel/MeetUpv2/issues",
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
+  "requirements": []
+}

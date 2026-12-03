@@ -1,0 +1,101 @@
+from math import isclose,inf
+import pytest
+from custom_components.meetup.tile_grid import destination,distance,interpolate,Coverage,point_tile
+from custom_components.meetup.csr_graph import compile_network,STOP
+from custom_components.meetup.connector import ConnectorGuard
+from custom_components.meetup.snapping import make_source
+from custom_components.meetup.zone_approach import prepare_target
+from custom_components.meetup.solver import solve
+from custom_components.meetup.traffic.matching import Observation,TrafficCostView
+from custom_components.meetup.csr_overlay import TransferOverlay
+
+BASE=(48.1,11.3)
+
+def xy(x,y=0):return destination(destination(BASE,90,x),0,y)
+
+def osm(points,ways,rels=()):
+    nodes=[{'type':'node','id':i+1,'lat':p[0],'lon':p[1]} for i,p in enumerate(points)]
+    return nodes+[{'type':'way','id':100+i,'nodes':list(ns),'tags':{'highway':'residential',**t}} for i,(ns,t) in enumerate(ways)]+list(rels)
+
+def src(n,p,mode='taxi',radius=10):return make_source(n,ConnectorGuard(n),p,mode,1.4,radius,500.)
+
+
+def test_walking_continuous_interior_and_fixed():
+    a,b=xy(0),xy(100);n=compile_network(osm([a,b],[((1,2),{})]));g=ConnectorGuard(n)
+    sources=[src(n,a,'walking'),src(n,b,'walking')]
+    r=solve(n,sources);assert r is not None
+    assert r.seconds==pytest.approx(100/2/1.4,abs=1e-5)
+    assert distance(r.point,interpolate(a,b,.5))<1e-5
+    t=prepare_target(n,g,xy(60),5.)
+    fixed=solve(n,[sources[0]],t);assert fixed.point==t.point
+    assert fixed.seconds==pytest.approx(60/1.4,abs=.001)
+
+
+def test_taxi_paid_direct_road_without_shared_walkway():
+    p=xy(0,4);a,b,c,d=xy(0),xy(120),xy(0,9),xy(120,9)
+    n=compile_network(osm([a,b,c,d],[((1,2),{'foot':'no','maxspeed':'36'}),((3,4),{'highway':'footway'})]))
+    s=src(n,p,radius=8)
+    assert {a.graph for a in s.roots}=={'walk','car'}
+    assert s.free_radius==0 and not any(a.fallback for a in s.roots)
+    direct=next(a for a in s.roots if a.graph=='car')
+    assert direct.seconds==pytest.approx(direct.meters/1.4)
+    target=prepare_target(n,ConnectorGuard(n),b,1.)
+    r=solve(n,[s],target);assert r.seconds==pytest.approx(4/1.4+12,abs=.001)
+    assert r.routes[0].steps[0][0]=='walk'
+    assert r.routes[0].steps[-1][0]=='car'
+
+
+def test_guard_rejects_direct_boarding_across_wall():
+    a,b,c,d,p,q=xy(0),xy(100),xy(0,10),xy(100,10),xy(-10,5),xy(110,5)
+    n=compile_network(osm([a,b,c,d,p,q],[((1,2),{'foot':'no'}),((3,4),{'highway':'footway'}),((5,6),{'highway':'','barrier':'wall'})]))
+    s=src(n,xy(20,8),radius=15)
+    assert all(a.graph=='walk' for a in s.roots)
+    assert not any(a.fallback for a in s.roots)
+
+
+def test_fallback_only_if_both_paid_domains_missing():
+    a,b=xy(0),xy(100);n=compile_network(osm([a,b],[((1,2),{'highway':'motorway'})]))
+    s=src(n,a);assert s.roots[0].fallback and s.roots[0].seconds==0
+    assert s.free_radius>0
+
+
+def test_strict_car_main_comparison_and_uncharged():
+    a,b,c,d=xy(0),xy(10),xy(0,40),xy(300,40)
+    n=compile_network(osm([a,b,c,d],[((1,2),{}),((3,4),{})]))
+    s=src(n,a,'car',10)
+    assert s.roots[0].edge==1 and s.roots[0].seconds==0 and s.recovered
+    assert s.competitor_components
+
+
+def test_oneway_and_precompiled_no_turn():
+    a,b,c,d=xy(0),xy(100),xy(200),xy(100,100)
+    rel={'type':'relation','id':1,'tags':{'type':'restriction','restriction':'no_straight_on'},'members':[{'type':'way','role':'from','ref':100},{'type':'node','role':'via','ref':2},{'type':'way','role':'to','ref':101}]}
+    n=compile_network(osm([a,b,c,d],[((1,2),{'oneway':'yes'}),((2,3),{'oneway':'yes'}),((2,4),{})],[rel]))
+    assert all(n.car.edge_way[n.car.arc_edge[x]]!=101 for x in n.car.turns(0))
+    assert len(tuple(n.car.arcs(0)))==1
+
+
+def test_egress_two_phase_and_grid_equivalence():
+    points=[xy(-600),xy(-100),xy(0),xy(100),xy(600),xy(0,500)]
+    n=compile_network(osm(points,[((1,2),{'maxspeed':'36'}),((2,3,4,6),{'highway':'footway'}),((5,4),{'maxspeed':'36'})]))
+    sources=[src(n,points[0]),src(n,points[4])]
+    a=solve(n,sources);b=solve(n,sources,use_grid=False,geometric=False)
+    assert a and b and a.seconds==pytest.approx(b.seconds,abs=1e-7)
+    assert a.settled_phase2>0
+    assert a.seconds<200
+    assert all(any(s[0]=='car' for s in r.steps) for r in a.routes)
+    assert all(r.steps[-1][0]=='walk' for r in a.routes)
+
+
+def test_traffic_views_unknown_unmonitored_and_tiny_closure():
+    a,b=xy(0),xy(100);n=compile_network(osm([a,b],[((1,2),{'oneway':'yes'})]));c=n.car
+    assert TrafficCostView(c,{},'nominal').cost(0)==c.arc_base_time[0]
+    assert TrafficCostView(c,{},'upper').cost(0)==inf
+    o=Observation('unmonitored',1,1,1);assert TrafficCostView(c,{0:o},'upper').complete([0])
+    o=Observation('vector',1,1,1,((.5,.50000000001,inf,inf,inf),))
+    v=TrafficCostView(c,{0:o},'nominal');overlay=TransferOverlay(n,(),v)
+    pieces=overlay.arc_pieces[0]
+    assert len(pieces)==3 and overlay.arc_cost(pieces[1])==inf
+    assert overlay.network.car is c
+    target=prepare_target(n,ConnectorGuard(n),b,1.)
+    r=solve(n,[src(n,a,'car')],target,cost_views=[v]);assert r is None

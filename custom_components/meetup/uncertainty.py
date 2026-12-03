@@ -1,0 +1,103 @@
+"""Deterministic GPS sensitivity with a single cooperative 0.5 s deadline."""
+from dataclasses import replace
+from itertools import combinations
+from math import ceil,isfinite
+from time import monotonic
+from .tile_grid import destination,distance,SAFETY
+from .snapping import make_source,Attachment,SnapError,safe_walk,safe_stops
+from .zone_approach import Target
+from .solver import solve,fixed_car_batch
+
+
+class SensitivityBudgetExceeded(RuntimeError):pass
+
+
+def scenarios(points,accuracy):
+    points=tuple(points);rings=[tuple(destination(p,k*45,a) if a else p for k in range(8)) for p,a in zip(points,accuracy)]
+    yield points
+    for i in range(len(points)):
+        for k in range(8):yield tuple(rings[j][k] if j==i else p for j,p in enumerate(points))
+    for i,j in combinations(range(len(points)),2):
+        for k in range(8):yield tuple(rings[x][k] if x==i else rings[x][(k+4)%8] if x==j else p for x,p in enumerate(points))
+    for k in range(8):yield tuple(r[k] for r in rings)
+
+
+def unavailable(reason):return dict(uncertainty_status=reason,time_uncertainty_seconds=None,optimal_time_uncertainty_seconds=None,meeting_accuracy_m=None)
+
+
+def exact_target(network,guard,p,cancel=None):
+    # The published meeting must remain on the same legal terminal domain.
+    walk=tuple(a for a in safe_walk(network,guard,p,1e-5,cancel) if a.meters<=1e-5)
+    car=tuple(a for a in safe_stops(network,guard,p,1e-5,cancel) if a.meters<=1e-5)
+    if not walk and not car:raise SnapError('meeting_not_exactly_on_graph')
+    return Target(p,0.,walk,car,(),meeting_only=True)
+
+
+def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_recovery,cost_views=None,cancel=None,time_budget=.5,clock=monotonic):
+    if len(accuracy)!=len(sources) or any(a is None or not isfinite(a) or a<0 for a in accuracy):return unavailable('accuracy_unknown')
+    deadline=clock()+time_budget;calls=0
+    def check():
+        if cancel:cancel()
+        if clock()>=deadline:raise SensitivityBudgetExceeded
+    def evaluate(srcs,goal,views):
+        nonlocal calls
+        check();calls+=1;r=solve(network,srcs,goal,cost_views=views,cancel=check,use_potential=False);check()
+        if r is None:raise SnapError('incomplete_scenarios')
+        return r
+    try:
+        points=tuple(s.point for s in sources);cases=tuple(dict.fromkeys(scenarios(points,accuracy)));unique=[set(q[i] for q in cases) for i in range(len(sources))]
+        roots={}
+        for i,coords in enumerate(unique):
+            old=sources[i];r=radius+car_recovery if old.mode=='car' or any(a.fallback for a in old.roots) else radius
+            for p in sorted(coords):
+                check()
+                if coverage.clearance(p)<=r+SAFETY:return unavailable('incomplete_scenarios')
+                if p==old.point:roots[i,p]=old
+                else:roots[i,p]=make_source(network,guard,p,old.mode,old.walking_mps,radius,car_recovery,cancel=check)
+                # A perturbed fallback can require a wider domain than center.
+                if coverage.clearance(p)<=max(r,roots[i,p].free_radius)+SAFETY:return unavailable('incomplete_scenarios')
+        check();views=tuple(cost_views or (None,)*len(sources));at=[];optimal=[];displacement=0.
+        if target is not None:
+            memo={}
+            # All pure walkers share one directed reverse field and one
+            # sparse union of their perturbed start cuts.
+            walkers=[(k,s) for k,s in roots.items() if s.mode=='walking']
+            if walkers:
+                from .csr_overlay import TransferOverlay
+                from .zone_approach import ZoneApproach
+                overlay=TransferOverlay(network,target.attachments+tuple(a for _,s in walkers for a in s.roots))
+                field=ZoneApproach(overlay,target,check);calls+=1
+                for k,s in walkers:
+                    t=min(a.seconds+field.walk_time(overlay.node(a),s.walking_mps) for a in s.roots)
+                    if not isfinite(t):raise SnapError('incomplete_scenarios')
+                    memo[k]=t
+            groups={}
+            for (i,p),s in roots.items():
+                if s.mode=='car':groups.setdefault((s.walking_mps,id(views[i])),[]).append(((i,p),s))
+            for group in groups.values():
+                check();i=group[0][0][0]
+                times=fixed_car_batch(network,tuple(s for _,s in group),target,views[i],check);calls+=1
+                for (k,_),t in zip(group,times):
+                    if not isfinite(t):raise SnapError('incomplete_scenarios')
+                    memo[k]=t
+            for (i,p),s in roots.items():
+                if (i,p) not in memo:memo[i,p]=evaluate((s,),target,(views[i],)).seconds
+            center=max(memo[i,p] for i,p in enumerate(points))
+            if abs(center-result.seconds)>1e-5:return unavailable('nominal_mismatch')
+            for q in cases:at.append(max(memo[i,p] for i,p in enumerate(q)))
+            optimal=at
+        else:
+            goal=exact_target(network,guard,result.point,check);center=evaluate(sources,goal,views).seconds
+            if abs(center-result.seconds)>1e-5:return unavailable('nominal_mismatch')
+            for q in cases:
+                check();srcs=tuple(roots[i,p] for i,p in enumerate(q))
+                if q==points:opt=result;fixed=center
+                else:opt=evaluate(srcs,None,views);fixed=evaluate(srcs,goal,views).seconds
+                optimal.append(opt.seconds);at.append(fixed);displacement=max(displacement,distance(result.point,opt.point))
+        check()
+        return dict(uncertainty_status='estimated',uncertainty_scenarios=len(cases),uncertainty_solves=calls,
+                    time_uncertainty_seconds=ceil(max(abs(t-result.seconds) for t in at)),
+                    optimal_time_uncertainty_seconds=ceil(max(abs(t-result.seconds) for t in optimal)),
+                    meeting_accuracy_m=ceil(displacement),sampled_earliest_seconds=min(at),sampled_latest_seconds=max(at))
+    except SensitivityBudgetExceeded:return unavailable('time_limit')
+    except SnapError:return unavailable('incomplete_scenarios')

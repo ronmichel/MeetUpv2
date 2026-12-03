@@ -1,0 +1,88 @@
+"""Home Assistant lifecycle; a frozen input snapshot crosses the executor boundary."""
+from datetime import timedelta
+from pathlib import Path
+from threading import Event
+from math import isfinite
+import logging
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator,UpdateFailed
+from .tile_grid import distance
+from .proximity import Position
+from .presentation import schedule
+from .tiles import TileDisk,TileProvider
+from .prepared import PreparedDisk
+from .pbf import PBFIndex
+from .overpass import Budget,OverpassPool
+from .traffic.client import TrafficClient
+from .search import SearchEngine
+
+_LOGGER=logging.getLogger(__name__)
+
+
+class SearchSuperseded(RuntimeError):pass
+
+
+class MeetingCoordinator(DataUpdateCoordinator):
+    def __init__(self,hass,entry):
+        self.entry=entry;self.settings={**entry.data,**entry.options};self.slots=tuple(self.settings['sources']);self.count=len(self.slots)
+        self.modes=tuple(self.settings.get('modes',['walking']*self.count));self.speeds=tuple(self.settings.get('speeds',[5.]*self.count));self.traffic=tuple(self.settings.get('traffic',[False]*self.count))
+        self._event=Event();self._engine=None;self._generation=0;self._last_input=None
+        super().__init__(hass,_LOGGER,name='MeetUpv2',update_interval=timedelta(seconds=max(5,int(self.settings.get('refresh_seconds',15)))),config_entry=entry)
+    def cancel(self):self._generation+=1;self._event.set()
+    def _build(self):
+        root=Path(self.hass.config.path('meetupv2'));entry_root=root/self.entry.entry_id
+        pbf=None
+        if self.settings.get('pbf_path') and self.settings.get('pbf_coverage'):
+            try:pbf=PBFIndex(self.settings['pbf_path'],root/'pbf-index.sqlite',self.settings['pbf_coverage'])
+            except (OSError,ValueError):_LOGGER.warning('Local PBF unavailable; using Overpass fallback')
+        pool=OverpassPool(tuple(self.settings.get('overpass_urls') or ('https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter')),
+            Budget(root/'overpass-budget.json',int(self.settings.get('overpass_requests',100)),int(self.settings.get('overpass_bytes',100_000_000))))
+        client=TrafficClient(self.settings['tomtom_key'],Budget(root/'traffic-budget.json',int(self.settings.get('traffic_requests',10000)),int(self.settings.get('traffic_bytes',1_000_000_000)),period=30*86400),strategy=self.settings.get('traffic_strategy','vector')) if self.settings.get('tomtom_key') else None
+        return SearchEngine(TileProvider(TileDisk(root),pool,pbf),PreparedDisk(entry_root),client)
+    def snapshot(self):
+        positions=[]
+        for i,entity in enumerate(self.slots):
+            state=self.hass.states.get(entity)
+            if state is None or state.state in ('unknown','unavailable'):return None
+            a=state.attributes
+            try:p=(float(a['latitude']),float(a['longitude']))
+            except (KeyError,ValueError,TypeError):return None
+            if not all(map(isfinite,p)) or not -90<=p[0]<=90 or not -180<=p[1]<=180:return None
+            zone=entity.startswith('zone.')
+            accuracy=0. if zone else a.get('gps_accuracy')
+            try:accuracy=float(accuracy) if accuracy is not None else None
+            except (ValueError,TypeError):accuracy=None
+            if accuracy is not None and (not isfinite(accuracy) or accuracy<0):accuracy=None
+            mode='stationary' if zone else self.modes[i]
+            positions.append(Position(p,mode,self.speeds[i]/3.6,accuracy,zone))
+        return tuple(positions),tuple(self.traffic)
+    async def _async_update_data(self):
+        snap=self.snapshot()
+        if snap is None:return dict(status='waiting_for_gps',route_available=False)
+        generation=self._generation;self._event=Event();event=self._event
+        def check():
+            if event.is_set():raise SearchSuperseded
+        if self._engine is None:self._engine=await self.hass.async_add_executor_job(self._build)
+        def calculate(snapshot,cache_only):
+            return self._engine.calculate(*snapshot,radius=float(self.settings.get('max_snap',100)),car_recovery=float(self.settings.get('car_gps_recovery_m',500)),target_recovery=float(self.settings.get('target_recovery_m',500)),max_area=float(self.settings.get('max_area',400)),tolerance=float(self.settings.get('optimization_tolerance',10)),cache_only=cache_only,cancel=check)
+        def changed(a,b):
+            return b is None or a[1]!=b[1] or any(x.mode!=y.mode or x.walking_mps!=y.walking_mps or x.accuracy!=y.accuracy or distance(x.point,y.point)>float(self.settings.get('movement_m',5)) for x,y in zip(a[0],b[0]))
+        try:
+            if self._last_input is not None and not changed(self._last_input,snap):snap=self._last_input
+            result=await self.hass.async_add_executor_job(calculate,snap,False);check();latest=self.snapshot()
+            if generation!=self._generation:raise SearchSuperseded
+            if changed(snap,latest):
+                if latest is None:return dict(status='waiting_for_gps',route_available=False)
+                snap=latest;result=await self.hass.async_add_executor_job(calculate,snap,True);check()
+                if generation!=self._generation or changed(snap,self.snapshot()):raise SearchSuperseded
+            self._last_input=snap
+            result['source_points']=[p.point for p in snap[0]];result['travel_modes']=[p.mode for p in snap[0]]
+            result['traffic_enabled']=list(snap[1]);result['gps_accuracy_m']=[p.accuracy for p in snap[0]]
+            return schedule(result,[p.stationary for p in snap[0]],self.data)
+        except SearchSuperseded:return dict(status='gps_changed_recalculating',route_available=False)
+        except (OSError,ValueError) as exc:raise UpdateFailed(type(exc).__name__) from None
+    async def update_slot(self,key,i,value):
+        if not 0<=i<self.count:raise ValueError('invalid slot')
+        self.cancel();opts=dict(self.entry.options);values=list(getattr(self,{'sources':'slots','modes':'modes','speeds':'speeds','traffic':'traffic'}[key]));values[i]=value;opts[key]=values
+        # Reload applies all slot settings atomically. No migration or
+        # mode-specific state-dependent entity identifiers.
+        self.hass.config_entries.async_update_entry(self.entry,options=opts)

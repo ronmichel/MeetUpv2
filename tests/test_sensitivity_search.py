@@ -1,0 +1,80 @@
+from dataclasses import replace
+from math import inf
+import time
+import pytest
+from custom_components.meetup.tile_grid import Coverage,point_tile,tile_bbox,distance
+from custom_components.meetup.csr_graph import compile_network
+from custom_components.meetup.connector import ConnectorGuard
+from custom_components.meetup.zone_approach import prepare_target
+from custom_components.meetup.solver import solve,fixed_car_batch
+from custom_components.meetup.uncertainty import scenarios,estimate
+from custom_components.meetup.traffic.matching import TrafficCostView,Observation
+from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
+from custom_components.meetup.prepared import PreparedDisk
+from custom_components.meetup.search import SearchEngine
+from custom_components.meetup.proximity import Position,classify
+from custom_components.meetup.presentation import schedule
+from test_core import xy,osm,src
+
+
+def test_fixed_car_reverse_batch_matches_forward_with_partial_closure():
+    a,b,c,d=xy(0),xy(100),xy(200),xy(100,50)
+    n=compile_network(osm([a,b,c,d],[((1,2),{'oneway':'yes'}),((2,3),{'oneway':'yes'}),((2,4,3),{})]))
+    target=prepare_target(n,ConnectorGuard(n),c,5.)
+    sources=[src(n,xy(x),'car',1) for x in (0,20,60,90)]
+    view=TrafficCostView(n.car,{1:Observation('vector',1,1,1,((.2,.3,inf,inf,inf),))},'nominal')
+    batch=fixed_car_batch(n,sources,target,view)
+    for s,t in zip(sources,batch):assert t==pytest.approx(solve(n,[s],target,cost_views=[view]).seconds,abs=1e-6)
+
+
+def test_fixed_walk_sensitivity_batch_and_no_partial_timeout():
+    a,b=xy(0),xy(200);n=compile_network(osm([a,b],[((1,2),{})]));g=ConnectorGuard(n);sources=[src(n,xy(20),'walking'),src(n,xy(40),'walking')]
+    target=prepare_target(n,g,b,5.);result=solve(n,sources,target);coverage=Coverage(frozenset({point_tile(a)}))
+    out=estimate(n,g,coverage,sources,[1.,1.],target,result,radius=10,car_recovery=500)
+    assert out['uncertainty_status']=='estimated',out
+    assert out['uncertainty_solves']==1
+    assert out['uncertainty_scenarios']==33
+    assert out['time_uncertainty_seconds']>=1
+    clock=iter((0.,1.))
+    out=estimate(n,g,coverage,sources,[1.,1.],target,result,radius=10,car_recovery=500,clock=lambda:next(clock,1.))
+    assert out['uncertainty_status']=='time_limit' and out['time_uncertainty_seconds'] is None
+    assert out['meeting_accuracy_m'] is None
+
+
+def test_scenario_cardinality_and_proximity():
+    for n,count in ((2,33),(3,57),(4,89)):
+        assert len(set(scenarios(tuple(xy(i*100) for i in range(n)),(5.,)*n)))==count
+    a=Position(xy(0),'walking',1.4,5.);b=Position(xy(12),'taxi',1.4,5.)
+    assert classify([a,b])[0]=='routing';assert classify([a,b],True)[0]=='co_located'
+    assert classify([replace(a,mode='stationary'),replace(b,mode='stationary')])[0]=='stationary_conflict'
+
+
+def test_offline_map_stop_is_stable_and_proximity_needs_no_map(tmp_path):
+    a=xy(0);key=point_tile(a);s,w,n,e=tile_bbox(key);a=((s+n)/2,(w+e)/2)
+    from custom_components.meetup.tile_grid import destination
+    b=destination(a,90,100);raw=osm([a,b],[((1,2),{'maxspeed':'36'})]);disk=TileDisk(tmp_path);disk.write(TileRecord(key,tuple(raw),time.time(),'test'))
+    engine=SearchEngine(TileProvider(disk),PreparedDisk(tmp_path))
+    positions=(Position(a,'taxi',1.4,0.),Position(b,'taxi',1.4,0.))
+    first=engine.calculate(positions,[False,False],radius=5.,car_recovery=0,cache_only=True)
+    assert first['route_available'] and not first['global_certified']
+    assert not first['search_pending'] and first['loaded_tiles']==1
+    second=engine.calculate(positions,[False,False],radius=5.,car_recovery=0,cache_only=True)
+    assert second['travel_seconds']==first['travel_seconds'] and second['loaded_tiles']==1
+    close=engine.calculate([positions[0],replace(positions[1],point=a)],[False,False])
+    assert close['status']=='co_located' and close['travel_seconds']==0
+
+
+def test_departure_threshold():
+    data={'status':'estimate','individual_seconds':[200.,80.,0.],'latitude':48.,'longitude':11.}
+    d=schedule(data,[False,False,True]);assert d['departure_statuses']==['leave_now','wait','stationary'];assert d['departure_delays_seconds']==[0,120.,None]
+    assert d['departure_timestamps'][0] is None and d['departure_timestamps'][1] is not None
+
+
+def test_conditional_model_certification_is_not_global(tmp_path):
+    from custom_components.meetup.bounds import OpenIndex,proof
+    from custom_components.meetup.tile_grid import destination
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);a=((s+n)/2,(w+e)/2);b=destination(a,90,100.)
+    network=compile_network(osm([a,b],[((1,2),{'maxspeed':'36'})]));coverage=Coverage(frozenset({key}));sources=[src(network,a),src(network,b)];r=solve(network,sources)
+    p=proof(network,OpenIndex.build(network,coverage),sources,None,r,coverage,(10.,10.),.01)
+    assert p['within_tolerance'] and p['proof_scope']=='conditional_stable_snap_full_way'
+    assert not p['global_certified']

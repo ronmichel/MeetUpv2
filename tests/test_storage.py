@@ -1,0 +1,79 @@
+import json,struct,zlib,time
+from pathlib import Path
+import pytest
+from custom_components.meetup.csr_graph import compile_network
+from custom_components.meetup.prepared import PreparedDisk,encode,decode
+from custom_components.meetup.tiles import TileDisk,TileRecord,records_key,TileProvider
+from custom_components.meetup.overpass import Budget,FetchDeferred
+from custom_components.meetup.pbf import PBFIndex,covered
+from custom_components.meetup.tile_grid import point_tile,tile_bbox
+from test_core import xy,osm
+
+
+def test_binary_csr_round_trip_and_corruption(tmp_path):
+    a,b=xy(0),xy(100);data=osm([a,b],[((1,2),{'oneway':'yes'})]);key=point_tile(a)
+    record=TileRecord(key,tuple(data),time.time(),'test');records={key:record};network=compile_network(data)
+    disk=PreparedDisk(tmp_path);disk.save(records,network);restored=disk.load(records)
+    assert restored is not None
+    assert restored.walk.edge_len==network.walk.edge_len
+    assert restored.car.arc_base_time==network.car.arc_base_time
+    assert restored.car.turn_rev_targets==network.car.turn_rev_targets
+    assert restored.car_to_walk_edge==network.car_to_walk_edge
+    raw=disk.path.read_bytes();disk.path.write_bytes(raw[:-1]+bytes([raw[-1]^1]));assert disk.load(records) is None
+    disk.save(records,network);assert disk.load({}) is None
+
+
+def test_raw_tile_clean_slate_and_budget(tmp_path):
+    a,b=xy(0),xy(100);key=point_tile(a);record=TileRecord(key,tuple(osm([a,b],[((1,2),{})])),time.time(),'test')
+    d=TileDisk(tmp_path);legacy=tmp_path/'xyz13-safety1';legacy.mkdir();assert d.read(key) is None
+    d.write(record);assert d.read(key)==record;d.clear();assert d.read(key) is None and legacy.exists()
+    budget=Budget(tmp_path/'budget.json',2,100)
+    t=budget.reserve(60);budget.settle(t,30);t=budget.reserve(80);assert t[1]==70;budget.settle(t,20)
+    with pytest.raises(FetchDeferred,match='request_budget'):Budget(tmp_path/'budget.json',2,100).reserve(1)
+
+
+def vi(n):
+    out=bytearray()
+    while n>127:out.append((n&127)|128);n>>=7
+    out.append(n);return bytes(out)
+
+
+def field(n,v):return vi(n*8)+vi(v) if isinstance(v,int) else vi(n*8+2)+vi(len(v))+v
+
+def zz(n):return (n<<1) if n>=0 else (-n<<1)-1
+
+def pack(ns):return b''.join(map(vi,ns))
+
+def blob(kind,payload):
+    body=field(2,len(payload))+field(3,zlib.compress(payload));h=field(1,kind)+field(3,len(body))
+    return struct.pack('>I',len(h))+h+body
+
+
+def test_real_pbf_binary_full_way_and_coverage(tmp_path):
+    a=xy(0);key=point_tile(a);s,w,n,e=tile_bbox(key);p=((s+n)/2,(w+e)/2);q=((s+n)/2,e+.01)
+    lats=[round(x[0]*1e7) for x in (p,q)];lons=[round(x[1]*1e7) for x in (p,q)]
+    dense=field(1,pack([zz(1),zz(1)]))+field(8,pack([zz(lats[0]),zz(lats[1]-lats[0])]))+field(9,pack([zz(lons[0]),zz(lons[1]-lons[0])]))+field(10,b'\0\0')
+    way=field(1,100)+field(2,pack([1]))+field(3,pack([2]))+field(8,pack([zz(1),zz(1)]))
+    stringtable=b''.join(field(1,x) for x in (b'',b'highway',b'residential'))
+    block=field(1,stringtable)+field(2,field(2,dense)+field(3,way))
+    path=tmp_path/'sample.osm.pbf';path.write_bytes(blob(b'OSMHeader',field(4,b'OsmSchema-V0.6')+field(4,b'DenseNodes'))+blob(b'OSMData',block))
+    polygon=[[[w-.1,s-.1],[e+.1,s-.1],[e+.1,n+.1],[w-.1,n+.1],[w-.1,s-.1]]]
+    coverage=tmp_path/'area.geojson';coverage.write_text(json.dumps({'type':'Polygon','coordinates':polygon}))
+    idx=PBFIndex(path,tmp_path/'index.sqlite',coverage);assert idx.covers((s,w,n,e))
+    elements=list(idx.tile((s,w,n,e)));assert {x['id'] for x in elements}=={1,2,100};assert idx.ready()
+    assert any(x['id']==2 and x['lon']>e for x in elements)
+    assert compile_network(elements).clean
+    assert list(idx.tile((s,w,n,e)))==elements
+    hole=(((w+e)/2-.001,(s+n)/2-.001),((w+e)/2+.001,(s+n)/2-.001),((w+e)/2+.001,(s+n)/2+.001),((w+e)/2-.001,(s+n)/2+.001))
+    assert not covered((s,w,n,e),((tuple(map(tuple,polygon[0])),hole),))
+
+
+def test_spatial_snapshot_restores_without_rebuilding_bvh(monkeypatch):
+    from custom_components.meetup.csr_graph import SpatialIndex
+    a,b=xy(0),xy(100);network=compile_network(osm([a,b],[((1,2),{})]));blob=encode(network,b'z'*32)
+    expected=list(network.car_index.radius(a,20.))
+    def forbidden(*args):raise AssertionError('snapshot must contain the compiled BVH')
+    monkeypatch.setattr(SpatialIndex,'__init__',forbidden)
+    loaded=decode(blob,b'z'*32)
+    assert list(loaded.car_index.radius(a,20.))==expected
+    assert loaded.walk_index.lo is loaded.car_index.lo
