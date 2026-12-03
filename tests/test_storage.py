@@ -126,5 +126,35 @@ def test_overpass_retry_after_persists(tmp_path,monkeypatch):
     budget=Budget(tmp_path/'budget.json')
     url='https://example.com/api'
     p=OverpassPool([url],budget);p._mark(url,120)
-    assert OverpassPool([url],budget)._state()[url][0]>=time.time()+119
+    from hashlib import sha256
+    assert OverpassPool([url],budget)._state()[sha256(url.encode()).hexdigest()][0]>=time.time()+119
     with pytest.raises(FetchDeferred,match='overpass_cooldown'):OverpassPool([url],budget).tile((0,0,1,1))
+
+
+def test_pbf_cancel_and_connection_lifecycle(tmp_path,monkeypatch):
+    from custom_components.meetup import pbf
+    import sqlite3
+    path=tmp_path/'sample.pbf';path.write_bytes(blob(b'OSMHeader',field(4,b'OsmSchema-V0.6')))
+    area=tmp_path/'area.poly';area.write_text('area\n1\n0 0\n1 0\n1 1\n0 1\nEND\nEND\n')
+    idx=PBFIndex(path,tmp_path/'index.sqlite',area)
+    connections=[];connect=sqlite3.connect
+    def track(*args,**kw):
+        db=connect(*args,**kw);connections.append(db);return db
+    monkeypatch.setattr(pbf.sqlite3,'connect',track)
+    idx.build();assert idx.ready()
+    list(idx.tile((.2,.2,.3,.3)))
+    for db in connections:
+        with pytest.raises(sqlite3.ProgrammingError):db.execute('select 1')
+    idx.close()
+    with pytest.raises(InterruptedError):idx._check()
+
+
+def test_stale_pbf_disk_tile_cannot_be_used_after_version_change(tmp_path):
+    class Pending:
+        version='new'
+        def covers(self,bbox):return True
+        def ready(self):return False
+        def start(self):pass
+    key=point_tile(xy(0));disk=TileDisk(tmp_path)
+    disk.write(TileRecord(key,(),time.time(),'pbf','old'))
+    assert TileProvider(disk,pbf=Pending()).get(key,cache_only=True) is None

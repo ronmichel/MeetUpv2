@@ -24,6 +24,7 @@ class TrafficSession:
     """One pinned HTTP snapshot and quota across changing graph generations."""
     run:object
     attempted:set=field(default_factory=set)
+    exhausted:set=field(default_factory=set)
     started:float|None=None
     failure:str|None=None
 
@@ -67,6 +68,10 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
                     keys=matcher.tiles(a)
                     raster_first=strategy=='raster_first' or strategy=='hybrid' and ROADS[network.car.arc_road[a]] not in ('motorway','motorway_link','trunk','trunk_link','primary','primary_link')
                     kind='raster' if strategy=='raster' or raster_first and raster_candidate(network,a) and not any(run.get('vector',k) is not None for k in keys) and any(run.get('raster',k) is None for k in keys) else 'vector'
+                    if kind in session.exhausted:
+                        if strategy in ('hybrid','raster_first') and kind=='vector' and raster_candidate(network,a) and 'raster' not in session.exhausted:kind='raster'
+                        elif strategy in ('hybrid','raster_first') and kind=='raster' and 'vector' not in session.exhausted:kind='vector'
+                        else:continue
                     for key in keys:
                         if run.get(kind,key) is None and (kind,key) not in session.attempted:weights[kind,key]=max(weights.get((kind,key),0.),route.seconds)
         return weights
@@ -98,7 +103,10 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
                 if run.get(kind,k) is None:raise FetchDeferred('no_tile_progress')
                 for a in list(observations):
                     if kind=='raster' or k in matcher.tiles(a):observations[a]=matcher.observe(a,run)
-        except FetchDeferred as exc:reason=session.failure=str(exc);break
+        except FetchDeferred as exc:
+            reason=session.failure=str(exc)
+            if reason=='request_budget':session.exhausted.add(kind);continue
+            break
     # Recompute after the final pinned acquisition, even if a later tile
     # hit quota. No replacing an expired tile in this Run.
     for a in list(observations):observations[a]=matcher.observe(a,run)
@@ -153,7 +161,7 @@ def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,sessi
             if cancel:cancel()
             if session.run.get('vector',k) is not None or ('vector',k) in session.attempted:continue
             remaining=time_budget-(monotonic()-session.started) if session.started is not None else time_budget
-            if session.run.requests>=max_requests or remaining<=0 or session.failure:return
+            if session.run.requests>=max_requests or remaining<=0 or 'vector' in session.exhausted or session.failure and session.failure!='request_budget':return
             session.attempted.add(('vector',k))
             try:client.fetch(session.run,'vector',k,timeout=min(8.,remaining),cache_only=cache_only)
             except FetchDeferred as exc:session.failure=str(exc);return

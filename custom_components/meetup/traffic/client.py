@@ -8,9 +8,11 @@ from urllib.request import Request,build_opener,HTTPRedirectHandler
 from urllib.parse import urlencode
 from urllib.error import HTTPError
 from time import monotonic,time
-import re
+from datetime import datetime,timezone,date,timedelta
+import re,json
 from . import mvt,png
-from ..overpass import FetchDeferred,Budget,retry_after
+from ..overpass import FetchDeferred,retry_after
+from ..tiles import atomic_write,canonical
 
 ATTRIBUTES='tags(road_category,road_subcategory,relative_speed,absolute_speed,road_closure,part_of_two_way_road,left_hand_traffic,openlr)'
 
@@ -36,10 +38,28 @@ class Run:
 
 
 class Account:
-    """Shared RAM, authentication, and serialized acquisitions per API key."""
-    def __init__(self,budgets,limits):
-        self.budgets=budgets;self.limits=limits;self.cache={};self.lock=RLock();self.fetch_lock=Lock()
+    """Shared RAM, authentication and bounded daily quota buckets per key."""
+    def __init__(self,ledger,limits):
+        self.ledger=ledger;self.limits=limits;self.cache={};self.lock=RLock();self.fetch_lock=Lock()
         self.disabled=False;self.backoff=0.;self.opener=build_opener(_NoRedirect())
+    def reserve(self,kind):
+        # Called under the account lock before each HTTP attempt. One row
+        # per UTC day (not per request); changing billing day retains usage.
+        try:rows=json.loads(self.ledger.read_text())
+        except FileNotFoundError:rows={}
+        except (OSError,ValueError):raise FetchDeferred('budget_ledger_error') from None
+        try:
+            if not isinstance(rows,dict) or any(not isinstance(v,list) or len(v)!=2 or any(type(n) is not int or n<0 for n in v) for v in rows.values()):raise ValueError
+            today=datetime.fromtimestamp(time(),timezone.utc).date();day=self.limits[2]
+            cutoff=today.replace(day=day)
+            if today<cutoff:cutoff=(today.replace(day=1)-timedelta(days=1)).replace(day=day)
+            rows={k:v for k,v in rows.items() if date.fromisoformat(k)>=today-timedelta(days=62)}
+        except (ValueError,TypeError):raise FetchDeferred('budget_ledger_error') from None
+        i=('vector','raster').index(kind)
+        if sum(v[i] for k,v in rows.items() if date.fromisoformat(k)>=cutoff)>=self.limits[i]:raise FetchDeferred('request_budget')
+        rows.setdefault(today.isoformat(),[0,0])[i]+=1
+        try:atomic_write(self.ledger,canonical(rows))
+        except OSError:raise FetchDeferred('budget_ledger_error') from None
 
 
 class TrafficClient:
@@ -52,8 +72,8 @@ class TrafficClient:
         with cls._lock:
             account=cls._accounts.get(identity)
             if account is None:
-                budgets={k:Budget(directory/f'{account_id}-{k}.json',limit,2**63-1,reset_day=reset_day) for k,limit in zip(('vector','raster'),limits)}
-                account=Account(budgets,limits);cls._accounts[identity]=account
+                if not 1<=reset_day<=28 or min(vector_limit,raster_limit)<0:raise ValueError('invalid traffic budget')
+                account=Account(directory/f'{account_id}.json',limits);cls._accounts[identity]=account
             elif account.limits!=limits:raise ValueError('same TomTom key requires identical monthly budget settings')
             return cls(key,account,**kwargs)
     def __init__(self,key,account,*,cache_limit=512,strategy='vector',zoom=13,ttl=300):
@@ -83,8 +103,8 @@ class TrafficClient:
             if not self.key:raise FetchDeferred('no_api_key')
             if account.disabled:raise FetchDeferred('auth_disabled')
             if monotonic()<account.backoff:raise FetchDeferred('backoff')
-            budget=account.budgets[kind];token=budget.reserve(8*1024*1024);run.requests+=1
-        count=token[1]
+            account.reserve(kind);run.requests+=1
+        limit=8*1024*1024
         try:
             z,x,y=tile;params={'apiVersion':'2'}
             if kind=='vector':params['attributes']=ATTRIBUTES
@@ -93,8 +113,8 @@ class TrafficClient:
             url=f'https://api.tomtom.com/maps/orbis/traffic/flow/{kind}/tile/{z}/{x}/{y}?'+urlencode(params)
             req=Request(url,headers={'TomTom-Api-Key':self.key,'User-Agent':'MeetUpv2/0.1'})
             with account.opener.open(req,timeout=timeout) as response:
-                raw=response.read(token[1]+1);count=len(raw);control=response.headers.get('Cache-Control','').lower();age=response.headers.get('Age','0')
-            if count>token[1]:raise FetchDeferred('download_budget')
+                raw=response.read(limit+1);control=response.headers.get('Cache-Control','').lower();age=response.headers.get('Age','0')
+            if len(raw)>limit:raise FetchDeferred('download_budget')
             if 'no-store' in control or 'no-cache' in control:raise FetchDeferred('cache_not_permitted')
             match=re.search(r'(?:^|[, ])max-age=(\d+)',control);ttl=min(300,int(match[1])) if match else 300
             ttl-=int(age) if age.isdigit() else 0
@@ -108,9 +128,8 @@ class TrafficClient:
         except HTTPError as exc:
             with self.lock:
                 if exc.code in (401,403):account.disabled=True
-                account.backoff=monotonic()+retry_after(exc.headers.get('Retry-After'),300 if exc.code==429 else 60)
+                account.backoff=monotonic()+retry_after((exc.headers or {}).get('Retry-After'),300 if exc.code==429 else 60)
             raise FetchDeferred('http_'+str(exc.code)) from None
         except FetchDeferred:raise
         except (ValueError,TypeError,IndexError):raise FetchDeferred('invalid_traffic_payload') from None
         except OSError:raise FetchDeferred('fetch_error') from None
-        finally:budget.settle(token,count)
