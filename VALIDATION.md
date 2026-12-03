@@ -38,3 +38,12 @@ The initial benchmark above is historical, not a measurement of the new code.
 - HA mode/speed/source/traffic changes preserve the engine; source listeners, recorder exclusions, device metadata, services and German configuration translation are present.
 
 Real regional PBF indexing, live TomTom/Overpass, HA runtime behavior and large-city benchmarks still require verification. The local Git clone was unavailable during this change; CI is the executable regression gate. No production release is implied.
+
+
+## Package 1 — routing correctness
+
+Changes remain within existing modules, with no new runtime dependencies or branch-ledger solver. The final owner decision removes the optional free vehicle hypothesis in normal Taxi routing. All physical connectors are paid; a single strict-car fallback is allowed only if neither walking nor stopping access exists within max_snap. Nearby edges rejected by the connector guard are not grounds for a free snap. Strict-Car dominance is not a requirement.
+
+The regression suite now covers the coupled traffic/map search including an actual synthetic closure and detour through an adjacent OSM tile, one pinned run, distinct-way U-turn restrictions, adjacent closure spill, bounded paid Taxi starts, emergency motorway fallback, wall-blocked sole boarding access, confirmed blocked-start recovery and accuracy limits, a fixed zone drive exceeding 25 minutes, nearest reachable parking despite slower driving, upstream and partial closures, target air fallback, direct foot=no connector, upper-view parking invariance, per-source outside bounds, and unrestricted motorway costs. Prepared graph format is csr-v5; old prepared graphs are rebuilt, not migrated. Raw tiles remain unchanged.
+
+Certificates continue to be conditional on the finite transfer topology, stable attachments, complete-way tile model and supported restrictions. Destination-only access remains a documented approximation. Traffic GPS recovery is explicitly uncertain and does not receive a certificate. Live traffic, regional PBF and Home Assistant runtime tests remain open. Subsequent infrastructure, performance and entity packages are separate changes.

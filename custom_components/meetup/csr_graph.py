@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from math import isfinite
 from .tile_grid import CAR_CAP,R,distance,interpolate,project,vector
 
-FWD,BWD,STOP,GPS=1,2,4,8
+FWD,BWD,STOP,GPS,UNRESTRICTED=1,2,4,8,16
 ROADS=('motorway','motorway_link','trunk','trunk_link','primary','primary_link','secondary','secondary_link','tertiary','tertiary_link','unclassified','residential','living_street','service','track','road')
 SPEEDS=(120,60,100,60,80,50,70,50,60,40,50,30,7,20,15,30)
 FOOT=set(ROADS)-{'motorway','motorway_link','trunk','trunk_link'}|{'footway','path','pedestrian','steps','cycleway','bridleway'}
@@ -30,6 +30,7 @@ def accessible(tags,mode):
 def speed(tags,forward):
     base=SPEEDS[ROADS.index(tags['highway'])]
     s=tags.get('maxspeed:'+('forward' if forward else 'backward'),tags.get('maxspeed','')).lower().strip()
+    if s=='none' and tags['highway']=='motorway':return min(CAR_CAP,120/3.6)
     try:
         v={'de:urban':50.,'de:rural':100.,'walk':7.}.get(s)
         if v is None:v=float(s.removesuffix(' mph').removesuffix(' km/h').removesuffix(' kmh').strip())*(1.609344 if s.endswith(' mph') else 1.)
@@ -175,6 +176,7 @@ class CSRNetwork:
     walk_index:SpatialIndex|None=None
     car_index:SpatialIndex|None=None
     def __post_init__(self):
+        self.car.unrestricted=tuple(i for i,f in enumerate(self.car.arc_flags) if f&UNRESTRICTED)
         if self.walk_index is None:self.walk_index=SpatialIndex(self.walk)
         if self.car_index is None:
             if len(self.car.edge_len)==len(self.walk.edge_len) and all(e==w for e,w in enumerate(self.car_to_walk_edge)):
@@ -219,7 +221,8 @@ def compile_network(elements):
             t=w.get('tags',{});road=t.get('highway');ns=w.get('nodes',[])
             if road not in (FOOT if mode=='walk' else ROADS) or not accessible(t,mode):continue
             if mode=='walk' and (t.get('motorroad')=='yes' or road in ('motorway','motorway_link')):continue
-            if t.get('area')=='yes':continue
+            if t.get('area')=='yes' and not (mode=='walk' and road in ('pedestrian','footway') and len(ns)>=4 and ns[0]==ns[-1]):continue
+            if mode=='car' and next((t[k] for k in ('motorcar','motor_vehicle','vehicle','access') if k in t),'yes')=='destination':issues.append('destination_access_approximated')
             if any(n not in nodes for n in ns):issues.append('missing_node');continue
             for a,b in zip(ns,ns[1:]):
                 if a==b:continue
@@ -239,7 +242,8 @@ def compile_network(elements):
         gps=t.get('service') not in ('driveway','parking_aisle','drive-through') and t.get('access') not in DENIED
         for forward in (True,False):
             if not f&(FWD if forward else BWD):continue
-            ae.append(e);au.append(u if forward else v);av.append(v if forward else u);al.append(d);at.append(d/speed(t,forward));ar.append(ROADS.index(road));af.append((FWD if forward else 0)|(STOP if stop else 0)|(GPS if gps else 0))
+            unrestricted=road=='motorway' and t.get('maxspeed:'+('forward' if forward else 'backward'),t.get('maxspeed','')).lower().strip()=='none'
+            ae.append(e);au.append(u if forward else v);av.append(v if forward else u);al.append(d);at.append(d/speed(t,forward));ar.append(ROADS.index(road));af.append((FWD if forward else 0)|(STOP if stop else 0)|(GPS if gps else 0)|(UNRESTRICTED if unrestricted else 0))
     oo,oa=csr(len(ci),[(u,a) for a,u in enumerate(au)]);io,ia=csr(len(ci),[(v,a) for a,v in enumerate(av)]);eo,ea=csr(len(cu),[(e,a) for a,e in enumerate(ae)])
     rules={};blocked=set()
     for rel in relations.values():
@@ -271,7 +275,7 @@ def compile_network(elements):
         for b in row(oo,oa,n):
             tw=cw[ae[b]];u_turn=ae[a]==ae[b] and au[a]==av[b];ok=True
             for kind,to in rules.get((fw,ci[n]),()):
-                match=tw==to and (not kind.endswith('_u_turn') or u_turn) and (not kind.endswith('_straight_on') or not u_turn)
+                match=tw==to and (fw!=tw or not kind.endswith('_u_turn') or u_turn) and (fw!=tw or not kind.endswith('_straight_on') or not u_turn)
                 if (kind.startswith('only_') and not match) or (kind.startswith('no_') and match):ok=False;break
             if ok:turns.append((a,b))
     parent=list(range(len(ci)))

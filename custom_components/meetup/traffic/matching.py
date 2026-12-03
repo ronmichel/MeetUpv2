@@ -16,10 +16,10 @@ class Observation:
 
     def __post_init__(self):
         if self.state not in KNOWN|{'unknown','partial_vector','raster_unknown','raster_needs_vector','ambiguous','closed'}:raise ValueError('unknown observation state')
-        if not 1<=self.lo<=self.nominal<=self.hi:raise ValueError('invalid traffic interval')
+        if not .75<=self.lo<=self.nominal<=self.hi:raise ValueError('invalid traffic interval')
         last=0.
         for a,b,lo,nom,hi in self.pieces:
-            if not last<=a<b<=1 or not 1<=lo<=nom<=hi:raise ValueError('invalid traffic pieces')
+            if not last<=a<b<=1 or not .75<=lo<=nom<=hi:raise ValueError('invalid traffic pieces')
             last=b
 
     @property
@@ -32,16 +32,25 @@ class TrafficCostView:
         if kind not in ('lower','nominal','upper'):raise ValueError('invalid traffic view')
         self.kind=kind;self.enabled=enabled;self.pieces={};self.states={};self.known=set()
         self.costs=array('d',[inf])*len(car.arc_base_time) if enabled and kind=='upper' else array('d',car.arc_base_time)
+        self.faster=False
         if not enabled:return
+        from ..csr_graph import UNRESTRICTED
+        faster=set()
+        if kind=='lower':
+            for a in getattr(car,'unrestricted',()):self.costs[a]=car.arc_base_time[a]*.75;faster.add(a)
         pos={'lower':0,'nominal':1,'upper':2}[kind]
         for a,o in (observations or {}).items():
             base=car.arc_base_time[a];rate=(o.lo,o.nominal,o.hi)[pos]
+            if kind=='lower' and car.arc_flags[a]&UNRESTRICTED and (not o.known or o.state=='raster_green'):rate=min(rate,.75)
             if kind=='upper' and not o.known or o.state=='closed':rate=inf
+            faster.discard(a)
+            if rate<1 or any((lo,nom,hi)[pos]<1 for _,_,lo,nom,hi in o.pieces):faster.add(a)
             self.costs[a]=base*rate
             self.states[a]=o.state
             if o.known and (isfinite(o.hi) or o.state=='closed'):self.known.add(a)
             if o.pieces:
                 self.pieces[a]=tuple((l,r,base*(lo,nom,hi)[pos]) for l,r,lo,nom,hi in o.pieces)
+        self.faster=bool(faster)
     def cost(self,a,l=0.,r=1.):
         if r<=l:return 0.
         cursor=l;total=0.
@@ -141,13 +150,30 @@ class Matcher:
         if arc not in self.required:
             c=self.network.car;self.required[arc]=segment_tiles(c.point(c.arc_u[arc]),c.point(c.arc_v[arc]),zoom=self.zoom)
         return self.required[arc]
+    def _adjacent_closure(self,arc,feature,l,r):
+        """Suppress only proven junction spill from the same feature."""
+        from ..csr_graph import ROADS,row
+        c=self.network.car
+        nodes=[]
+        if l<=1e-8:nodes.append(c.arc_u[arc])
+        if r>=1-1e-8:nodes.append(c.arc_v[arc])
+        for n in nodes:
+            for other in (*c.outgoing(n),*row(c.node_in_offsets,c.node_in_arcs,n)):
+                if c.arc_edge[other]==c.arc_edge[arc] or not compatible(feature,ROADS[c.arc_road[other]]):continue
+                a,b=c.point(c.arc_u[other]),c.point(c.arc_v[other])
+                for p,q in zip(feature.points,feature.points[1:]):
+                    hit=_overlap(a,b,p,q)
+                    if hit and (hit[1]-hit[0])*c.arc_len[other]>=3. and (c.arc_u[other]==n and hit[0]<=1e-8 or c.arc_v[other]==n and hit[1]>=1-1e-8):
+                        return True
+        return False
+
     def observe(self,arc,run):
-        from ..csr_graph import ROADS
+        from ..csr_graph import ROADS,UNRESTRICTED
         from ..tile_grid import interpolate
         c=self.network.car;a,b=c.point(c.arc_u[arc]),c.point(c.arc_v[arc]);road=ROADS[c.arc_road[arc]]
         required=sorted(self.tiles(arc));payload=[run.get('vector',k) for k in required];full=all(p is not None for p in payload)
         if not any(p is not None for p in payload):return green_observation(self.network,arc,run,self.zoom) or Observation('unknown')
-        hits=[];uncertain=False;ambiguous=False;base=c.arc_len[arc]/c.arc_base_time[arc]*3.6
+        hits=[];uncertain=False;base=c.arc_len[arc]/c.arc_base_time[arc]*3.6
         from ..tile_grid import distance
         for key,features in zip(required,payload):
             if features is None:continue
@@ -161,20 +187,23 @@ class Matcher:
                 l,r,error=overlap;middle=interpolate(a,b,(l+r)/2)
                 # A tiny endpoint overlap of a much longer closure may be
                 # junction spill. Do not invent a closure or certify it open.
-                if f.closed and (l<=1e-8 or r>=1-1e-8) and (r-l)*c.arc_len[arc]<2. and distance(p,q)>10.:
-                    uncertain=True;continue
-                # Reject geometrically indistinguishable parallel ways.
+                if f.closed and (l<=1e-8 or r>=1-1e-8) and (r-l)*c.arc_len[arc]<3. and distance(p,q)>10.:
+                    if not self._adjacent_closure(arc,f,l,r):uncertain=True
+                    continue
+                # Reject this feature's ambiguous assignment, not a
+                # different, independently matched closure on the arc.
+                conflict=False
                 for e,_,_,d in self.network.car_index.radius(middle,12.):
                     if e==c.arc_edge[arc]:continue
                     if set(c.endpoints(e))&{c.arc_u[arc],c.arc_v[arc]}:continue
                     for other in c.arcs(e):
-                        if compatible(f,ROADS[c.arc_road[other]]) and _overlap(c.point(c.arc_u[other]),c.point(c.arc_v[other]),p,q):ambiguous=True
+                        if compatible(f,ROADS[c.arc_road[other]]) and _overlap(c.point(c.arc_u[other]),c.point(c.arc_v[other]),p,q):conflict=True
+                if conflict:uncertain=True;continue
                 if f.closed:rate=inf
-                elif f.absolute is not None:rate=max(1.,base/max(1.,f.absolute))
+                elif f.absolute is not None:rate=max(.75 if c.arc_flags[arc]&UNRESTRICTED else 1.,base/max(1.,f.absolute))
                 elif f.relative is not None:rate=max(1.,1/max(.02,f.relative))
-                else:ambiguous=True;continue
+                else:uncertain=True;continue
                 hits.append((l,r,rate))
-        if ambiguous:return Observation('ambiguous')
         if not hits:return Observation('ambiguous') if uncertain else Observation('unmonitored',1,1,1) if full else Observation('unknown')
         cuts=sorted({0.,1.}|{x for l,r,_ in hits for x in (l,r)});pieces=[];has_gap=False
         for l,r in zip(cuts,cuts[1:]):

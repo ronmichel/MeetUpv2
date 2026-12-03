@@ -6,7 +6,7 @@ certificate from a selected snap/finite transfer model alone.
 """
 from dataclasses import dataclass
 from math import inf,ceil,isfinite,radians,cos
-from .tile_grid import CAR_CAP,R,SAFETY,distance,interpolate,strictly_covered
+from .tile_grid import CAR_CAP,R,SAFETY,distance,interpolate,strictly_covered,point_tile
 from .csr_graph import row
 
 
@@ -19,24 +19,26 @@ def physical_lower(sources,target=None,free_radii=None):
     return max((max(0.,distance(a.point,b.point)-free[i]-free[j])/(caps[i]+caps[j]) for i,a in enumerate(sources) for j,b in enumerate(sources) if i<j),default=0.)*(1-1e-9)
 
 
-def via_lower(sources,caps,free,target,p,radius=0.):
+def via_lower(sources,caps,free,target,p,radius=0.,*,per_source=False):
     d=[max(0.,distance(s.point,p)-r-radius) for s,r in zip(sources,free)]
     if target is not None:
         tail=max(0.,distance(p,target.point)-radius)
-        return min((a+tail)/v for a,v in zip(d,caps))*(1-1e-9)
+        values=tuple((a+tail)/v*(1-1e-9) for a,v in zip(d,caps))
+        return values if per_source else min(values)
     return min(max(d[i]/caps[i],max(((d[i]+d[j])/(caps[i]+caps[j]) for j in range(len(d)) if j!=i),default=0.)) for i in range(len(d)))*(1-1e-9)
 
 
-def geographic_frontier(sources,target,coverage,free_radii=None):
+def geographic_frontier(sources,target,coverage,free_radii=None,*,per_source=False):
     caps=speed_caps(sources);free=tuple(s.free_radius for s in sources) if free_radii is None else free_radii
-    values={}
+    values={};empty=(inf,)*len(sources) if per_source else inf
+    def merge(a,b):return tuple(map(min,zip(a,b))) if per_source else min(a,b)
     for key,a,b in coverage.sides():
         length=R*radians(abs(b[1]-a[1]))*cos(radians(a[0])) if a[0]==b[0] else distance(a,b)
-        count=max(1,ceil(length/40));v=inf
+        count=max(1,ceil(length/40));v=empty
         for k in range(count+1):
             f=k/count;p=(a[0]+f*(b[0]-a[0]),a[1]+f*(b[1]-a[1]))
-            v=min(v,via_lower(sources,caps,free,target,p,length/(2*count)+SAFETY))
-        values[key]=min(v,values.get(key,inf))
+            v=merge(v,via_lower(sources,caps,free,target,p,length/(2*count)+SAFETY,per_source=per_source))
+        values[key]=merge(v,values.get(key,empty))
     return values
 
 
@@ -49,25 +51,27 @@ class OpenIndex:
         return cls(*(tuple(n for n in range(len(g.osm_id)) if not strictly_covered(g.point(n),coverage.keys)) for g in (network.walk,network.car)))
 
 
-def outside_graph_lower(network,index,sources,target,*,result=None,max_visits=50000,cancel=None):
+def outside_graph_lower(network,index,sources,target,*,result=None,max_visits=50000,cancel=None,per_source=False,free_radii=None):
     """Conditional first-new-incidence relaxation; visits only open rows.
 
     Include long segment interiors, not just endpoint labels. If the
     bounded scan is incomplete, a partial minimum is NOT a valid bound.
     """
-    caps=speed_caps(sources);free=tuple(s.free_radius for s in sources);best=inf;visits=0;seen=set()
+    caps=speed_caps(sources);free=tuple(s.free_radius for s in sources) if free_radii is None else free_radii
+    best=(inf,)*len(sources) if per_source else inf;visits=0;seen=set()
+    def merge(a,b):return tuple(map(min,zip(a,b))) if per_source else min(a,b)
     for kind,g,opens in (('walk',network.walk,index.walk),('car',network.car,index.car)):
         open_set=set(opens)
         for n in opens:
             if cancel and visits%128==0:cancel()
-            best=min(best,via_lower(sources,caps,free,target,g.point(n),SAFETY))
+            best=merge(best,via_lower(sources,caps,free,target,g.point(n),SAFETY,per_source=per_source))
             edges=row(g.incidence_offsets,g.incidence_edges,n) if kind=='walk' else (g.arc_edge[a] for a in (*g.outgoing(n),*row(g.node_in_offsets,g.node_in_arcs,n)))
             for e in edges:
                 visits+=1
                 if visits>max_visits:
-                    if result is None:return 0.,False
+                    if result is None:return ((0.,)*len(sources) if per_source else 0.),False
                     from .solver import first_exit_lower
-                    return first_exit_lower(network,index,sources,target,result.seconds,max_visits=max_visits,cancel=cancel),True
+                    return first_exit_lower(network,index,sources,target,result.seconds,max_visits=max_visits,cancel=cancel,per_source=per_source),True
                 if (kind,e) in seen:continue
                 seen.add((kind,e));u,v=g.endpoints(e)
                 if u not in open_set or v not in open_set:continue
@@ -76,10 +80,11 @@ def outside_graph_lower(network,index,sources,target,*,result=None,max_visits=50
                 parts=min(8,max(1,ceil(g.edge_len[e]/100)))
                 for i in range(parts):
                     p=interpolate(a,b,(i+.5)/parts)
-                    best=min(best,via_lower(sources,caps,free,target,p,g.edge_len[e]/(2*parts)+SAFETY))
-    if result is not None and best<result.seconds:
+                    best=merge(best,via_lower(sources,caps,free,target,p,g.edge_len[e]/(2*parts)+SAFETY,per_source=per_source))
+    if result is not None and (min(best) if per_source else best)<result.seconds:
         from .solver import first_exit_lower
-        best=max(best,first_exit_lower(network,index,sources,target,result.seconds,max_visits=max_visits,cancel=cancel))
+        relaxed=first_exit_lower(network,index,sources,target,result.seconds,max_visits=max_visits,cancel=cancel,per_source=per_source)
+        best=tuple(map(max,zip(best,relaxed))) if per_source else max(best,relaxed)
     return best,True
 
 
@@ -87,33 +92,62 @@ def snap_covered(network,index,sources,target,coverage,radii):
     if not network.clean:return False
     if any(coverage.clearance(s.point)<=r+SAFETY for s,r in zip(sources,radii)):return False
     if target is not None and coverage.clearance(target.point)<=target.radius+SAFETY:return False
+    from .snapping import walking_component
+    recovered_walk=[a for s in sources if s.recovered for a in s.roots if a.graph=='walk']
+    if target is not None and len(target.walk)>1:recovered_walk.extend(target.walk)
+    if any(not walking_component(network,a,coverage)[0] for a in recovered_walk):return False
     competing={c for s in sources for c in s.competitor_components}
     if any(network.car.gps_components[n] in competing for n in index.car):return False
     return True
 
 
+def outside_for_result(meta,result):
+    """Fixed targets have independent source paths; free meetings do not."""
+    values=meta.get('outside_source_lower_seconds')
+    if values is not None:
+        return max(min(t,inf if v is None else v) for t,v in zip(result.individual_seconds,values))
+    return inf if meta.get('outside_infinite') else meta.get('outside_lower_seconds') or 0.
+
+
 def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=None):
+    fixed=target is not None
     free=tuple(r if s.mode=='car' or any(a.fallback for a in s.roots) else 0. for s,r in zip(sources,radii))
     air=physical_lower(sources,target,free);sealed=snap_covered(network,index,sources,target,coverage,radii)
-    geo=geographic_frontier(sources,target,coverage);graph,complete=outside_graph_lower(network,index,sources,target,result=result,cancel=cancel) if sealed else (0.,False)
+    geo=geographic_frontier(sources,target,coverage,free,per_source=fixed)
+    zero=(0.,)*len(sources) if fixed else 0.
+    graph,complete=outside_graph_lower(network,index,sources,target,result=result,cancel=cancel,per_source=fixed,free_radii=free) if sealed else (zero,False)
     U=result.seconds
-    if target is not None:
-        clearance=coverage.clearance(target.point)
-        horizon=U*max(s.walking_mps for s in sources)
-        if horizon>=max(0.,2*clearance-target.radius-2*SAFETY):sealed=False
-        for a in target.parking_cuts:
-            if not all(strictly_covered(network.car.point(n),coverage.keys) for n in network.car.endpoints(a.edge)):sealed=False;break
-    # The geographic and graph minima are lower bounds for the outside
-    # alternatives only under stable attachment and full-way assumptions.
-    outside=max(min(geo.values(),default=inf),graph) if sealed else 0.
-    conditional=min(U,max(air,outside)) if sealed else min(U,air)
-    # Certify the finite model plus the conditional full-way extension
-    # domain, not unrestricted physical snapping on unseen OSM ways.
+    target_frontier=();target_tiles=()
+    target_sealed=True
+    if fixed:
+        from .zone_approach import TargetSnap,Parking
+        parkings=tuple(p for p in result.parkings if p) or (Parking((),()),)
+        target_sealed=all(TargetSnap.sealed(target,p,coverage) for p in parkings)
+        points={p for parking in result.parkings if parking for p in parking.checked_walk+parking.frontier}
+        target_frontier=tuple(sorted(p for p in points if not strictly_covered(p,coverage.keys)))
+        target_tiles=tuple(sorted({point_tile((p[0]+a,p[1]+b)) for p in target_frontier for a in (-2e-6,2e-6) for b in (-2e-6,2e-6)}&coverage.frontier()))
+        target_sealed=target_sealed and not target_frontier
+        sealed=sealed and target_sealed
+    # Conditional stable attachments and complete-way incidence only.
+    if fixed:
+        geo_min=tuple(min((v[i] for v in geo.values()),default=inf) for i in range(len(sources)))
+        outside_by_source=tuple(map(max,zip(geo_min,graph))) if sealed else zero
+        outside=min(outside_by_source)
+        conditional=min(U,max(air,max(min(t,o) for t,o in zip(result.individual_seconds,outside_by_source)))) if sealed else min(U,air)
+        critical=[i for i,t in enumerate(result.individual_seconds) if t>=U-tolerance-1e-8]
+        scores={k:min(v[i] for i in critical) for k,v in geo.items()}
+        graph_value=min(graph)
+    else:
+        outside_by_source=None
+        outside=max(min(geo.values(),default=inf),graph) if sealed else 0.
+        conditional=min(U,max(air,outside)) if sealed else min(U,air)
+        scores=geo;graph_value=graph
     certified=sealed and complete and U-conditional<=tolerance+1e-8
     return dict(lower_bound_seconds=min(U,air),optimality_gap_seconds=max(0.,U-air),
                 conditional_lower_seconds=conditional,conditional_gap_seconds=max(0.,U-conditional),
-                graph_outside_lower_seconds=graph if isfinite(graph) else None,graph_outside_complete=complete,
+                graph_outside_lower_seconds=graph_value if isfinite(graph_value) else None,graph_outside_complete=complete,
                 outside_lower_seconds=outside if isfinite(outside) else None,outside_infinite=not isfinite(outside),
-                snap_covered=sealed,conditional_map_within_tolerance=certified,
+                outside_source_lower_seconds=tuple(v if isfinite(v) else None for v in outside_by_source) if fixed else None,
+                snap_covered=sealed,target_snap_sealed=target_sealed,target_frontier=target_frontier,target_frontier_tiles=target_tiles,conditional_map_within_tolerance=certified,
                 within_tolerance=certified,global_certified=False,
-                proof_scope=('conditional_stable_snap_restriction_model' if network.issues else 'conditional_stable_snap_full_way') if certified else 'physical_lower_only',frontier_scores=geo)
+                proof_scope=('conditional_stable_snap_restriction_model' if network.issues else 'conditional_stable_snap_full_way') if certified else 'physical_lower_only',frontier_scores=scores)

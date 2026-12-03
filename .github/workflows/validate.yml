@@ -35,15 +35,15 @@ jobs:
             exit 1
           fi
 
-  # One-time v0.1.1 release, only after all validation jobs pass.
-  release-v011:
+  # Publish explicitly prepared releases after validation.
+  release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [offline, hassfest]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     concurrency:
-      group: meetup-release-v011
+      group: meetup-release
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v7.0.1
@@ -55,14 +55,12 @@ jobs:
       - name: Publish regular release with review bundle
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: v0.1.1
         run: |
           set -euo pipefail
           version="$(python3 -c 'import json; print(json.load(open("custom_components/meetup/manifest.json"))["version"])')"
-          if [[ "v$version" != "$RELEASE_TAG" ]]; then
-            echo "Release version no longer current."
-            exit 0
-          fi
+          export RELEASE_TAG="v$version"
+          notes="RELEASE_NOTES_$version.md"
+          if [[ ! -f "$notes" ]]; then exit 0; fi
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release already exists; leaving it unchanged."
             exit 0
@@ -71,4 +69,4 @@ jobs:
           shopt -s nullglob
           files=(dist/*.txt)
           (( ${#files[@]} > 0 ))
-          gh release create "$RELEASE_TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "MeetUpv2 v0.1.1" --latest --notes-file RELEASE_NOTES_0.1.1.md
+          gh release create "$RELEASE_TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "MeetUpv2 $RELEASE_TAG" --latest --notes-file "$notes"
