@@ -10,6 +10,7 @@ from threading import Lock,Thread,Event
 from contextlib import closing
 from time import monotonic
 from .tiles import canonical
+from .csr_graph import car_restriction
 
 
 def varint(data,i):
@@ -88,7 +89,7 @@ def primitive(data,kinds=None):
                 if 'highway' in t or 'barrier' in t:yield dict(type='way',id=signed(single(g,1)),nodes=list(deltas(packed(g,8))),tags=t)
             elif k==4:
                 t=tags(g)
-                if t.get('type') in ('restriction','restriction:motorcar','restriction:motor_vehicle'):
+                if car_restriction(t):
                     members=[dict(type=('node','way','relation')[kind],ref=ref,role=strings[role]) for kind,ref,role in zip(packed(g,10),deltas(packed(g,9)),packed(g,8),strict=True)]
                     yield dict(type='relation',id=signed(single(g,1)),members=members,tags=t)
 
@@ -180,7 +181,7 @@ def covered(bbox,shapes):
 
 
 class PBFIndex:
-    SCHEMA=3
+    SCHEMA=4
     _lock=Lock()
     _building=set()
     _retry={}
@@ -240,7 +241,7 @@ class PBFIndex:
                         try:cancel();return 0
                         except Exception:return 1
                     db.set_progress_handler(progress,10000)
-                db.executescript('''pragma journal_mode=off;pragma synchronous=off;
+                db.executescript('''pragma journal_mode=off;pragma synchronous=off;pragma cache_size=-65536;
                   create table nodes(id integer primary key,lat real,lon real,data text);
                   create table ways(id integer primary key,data text);
                   create table refs(node integer,way integer,seq integer);

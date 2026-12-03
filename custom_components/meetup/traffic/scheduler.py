@@ -117,11 +117,11 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
             continue
         if upper is not None and upper.seconds-lower.seconds<=tolerance+1e-8:reason='local_within_tolerance';break
         if not needed:reason=session.failure or 'unobserved_or_ambiguous_path';break
-        if warm_failure and warm_failure!='request_budget':reason=warm_failure;break
+        if warm_failure and (warm_failure!='request_budget' or strategy not in ('hybrid','raster_first')):reason=warm_failure;break
         if run.requests>=max_requests or monotonic()-start>=time_budget:reason='refresh_limit';break
         if not before_fetch():reason='osm_first';break
         reason=acquire(needed)
-        if reason and reason!='request_budget':break
+        if reason and (reason!='request_budget' or strategy not in ('hybrid','raster_first')):break
     # Recompute after the final pinned acquisition, even if a later tile
     # hit quota. No replacing an expired tile in this Run.
     for a in list(observations):observations[a]=matcher.observe(a,run)

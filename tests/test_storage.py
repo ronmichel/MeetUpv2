@@ -220,3 +220,87 @@ def test_records_key_reuses_content_fingerprints(monkeypatch):
     assert tiles.records_key({k:row})==tiles.records_key({k:refreshed})
     assert tiles.records_key({k:row})!=tiles.records_key({k:changed})
     assert len(row.fingerprint)==32
+
+def test_overpass_download_limit_stops_without_backoff(tmp_path,monkeypatch):
+    from custom_components.meetup import overpass
+    from io import BytesIO
+    seen=[]
+    def open_(req,**kw):
+        seen.append(req.full_url);return BytesIO(b'x'*101)
+    monkeypatch.setattr(overpass,'urlopen',open_)
+    budget=Budget(tmp_path/'budget.json',5,100)
+    pool=overpass.OverpassPool(['https://first.example/api','https://second.example/api'],budget)
+    with pytest.raises(FetchDeferred,match='^download_budget$'):pool.tile((0,0,1,1))
+    assert seen==['https://first.example/api']
+    assert pool._state()=={}
+    rows=json.loads(budget.path.read_text());assert len(rows)==1 and rows[0][1]==100
+
+
+def test_private_overpass_auto_never_discloses_query_to_public_server():
+    from custom_components.meetup.overpass import overpass_endpoints,PUBLIC_ENDPOINTS
+    private='https://private.example/api'
+    assert overpass_endpoints(private)==(private,)
+    assert overpass_endpoints()==PUBLIC_ENDPOINTS
+    assert overpass_endpoints(PUBLIC_ENDPOINTS[1])==PUBLIC_ENDPOINTS[::-1]
+    assert overpass_endpoints(private,PUBLIC_ENDPOINTS[0])==(private,PUBLIC_ENDPOINTS[0])
+
+
+def test_tile_read_survives_failed_lru_touch(tmp_path,monkeypatch):
+    from custom_components.meetup import tiles
+    key=point_tile(xy(0));record=TileRecord(key,(),time.time(),'test')
+    disk=TileDisk(tmp_path);disk.write(record)
+    def denied(*a,**kw):raise PermissionError('read-only timestamp')
+    monkeypatch.setattr(tiles.os,'utime',denied)
+    assert disk.read(key)==record
+
+
+def test_old_pbf_tile_stays_in_memory_until_version_changes(tmp_path):
+    from custom_components.meetup.search import SearchEngine
+    from custom_components.meetup.proximity import Position
+    from custom_components.meetup.tile_grid import destination
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);a=((s+n)/2,(w+e)/2);b=destination(a,90,100)
+    raw=tuple(osm([a,b],[((1,2),{'maxspeed':'36'})]))
+    disk=TileDisk(tmp_path);disk.write(TileRecord(key,raw,time.time()-8*86400,'pbf','fixture'))
+    class Local:
+        version='fixture'
+        def covers(self,bbox):return True
+        def ready(self):return True
+        def tile(self,bbox,**kw):return raw
+    local=Local()
+    class CountedProvider(TileProvider):
+        calls=0
+        def get(self,*a,**kw):self.calls+=1;return super().get(*a,**kw)
+    provider=CountedProvider(disk,pbf=local)
+    engine=SearchEngine(provider,PreparedDisk(tmp_path))
+    positions=(Position(a,'walking',1.4,0.),Position(b,'stationary',1.4,0.,True))
+    assert engine.calculate(positions,[False,False],radius=1.,max_extensions=0)['route_available']
+    assert provider.calls==1
+    assert engine.calculate(positions,[False,False],radius=1.,max_extensions=0)['route_available']
+    assert provider.calls==1
+    local.version='new'
+    assert engine.calculate(positions,[False,False],radius=1.,max_extensions=0)['route_available']
+    assert provider.calls==2 and engine.records[key].source_version=='new'
+
+
+def test_pbf_filters_only_irrelevant_restrictions_and_preserves_fail_closed(tmp_path):
+    # A missing non-highway way must not invalidate a tile merely because
+    # a bicycle restriction or an exempt motorcar relation references it.
+    from custom_components.meetup.pbf import primitive
+    from custom_components.meetup.csr_graph import car_restriction
+    strings=['','highway','residential','type','restriction','restriction:bicycle','no_left_turn','except','motorcar','from','via','to','restriction:motorcar:conditional','no_left_turn @ (Mo-Fr)']
+    st=b''.join(field(1,x.encode()) for x in strings)
+    dense=field(1,pack([zz(1),zz(1)]))+field(8,pack([zz(5000000),zz(1000)]))+field(9,pack([zz(5000000),zz(1000)]))+field(10,b'\0\0')
+    way=field(1,100)+field(2,pack([1]))+field(3,pack([2]))+field(8,pack([zz(1),zz(1)]))
+    def relation(i,keys,values):
+        return field(1,i)+field(2,pack(keys))+field(3,pack(values))+field(8,pack([9,10,11]))+field(9,pack([zz(100),zz(-98),zz(198)]))+field(10,pack([1,0,1]))
+    bicycle=relation(300,[3,5],[4,6]);exempt=relation(301,[3,4,7],[4,6,8])
+    real=relation(302,[3,12],[4,13])
+    def block(rels):return field(1,st)+field(2,field(2,dense)+field(3,way)+b''.join(field(4,r) for r in rels))
+    path=tmp_path/'sample.pbf';path.write_bytes(blob(b'OSMData',block([bicycle,exempt])))
+    coverage=tmp_path/'area.poly';coverage.write_text('area\n1\n0 0\n1 0\n1 1\n0 1\nEND\nEND\n')
+    idx=PBFIndex(path,tmp_path/'index.sqlite',coverage)
+    assert {x['id'] for x in idx.tile((.4,.4,.6,.6))}=={1,2,100}
+    assert [r['id'] for r in primitive(block([bicycle,exempt,real]),{4})]==[302]
+    assert car_restriction({'type':'restriction','restriction:motor_vehicle':'only_right_turn'})
+    path.write_bytes(blob(b'OSMData',block([bicycle,exempt,real])))
+    with pytest.raises(ValueError,match='incomplete_restriction_members'):list(idx.tile((.4,.4,.6,.6)))

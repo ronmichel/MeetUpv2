@@ -128,7 +128,7 @@ class SearchEngine:
             if old and old.source=='pbf':
                 try:changed_pbf=not self.provider.pbf or old.source_version!=self.provider.pbf.version or not self.provider.pbf.covers(tile_bbox(k))
                 except (OSError,ValueError):changed_pbf=True
-            if old and time()-old.fetched<=self.provider.ttl and not changed_pbf:continue
+            if old and (old.source=='pbf' or time()-old.fetched<=self.provider.ttl) and not changed_pbf:continue
             try:r=self.provider.get(k,cache_only=cache_only,cancel=cancel)
             except (OSError,ValueError) as e:r=None;reason=str(e)
             if r is not None:self.records[k]=r

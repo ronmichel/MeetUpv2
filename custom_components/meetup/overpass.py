@@ -50,6 +50,15 @@ class Budget:
             atomic_write(self.path,canonical(rows))
 
 
+PUBLIC_ENDPOINTS=('https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter')
+
+
+def overpass_endpoints(primary=None,fallback='auto'):
+    primary=primary or PUBLIC_ENDPOINTS[0]
+    extra=PUBLIC_ENDPOINTS if fallback=='auto' and primary in PUBLIC_ENDPOINTS else () if fallback=='auto' else tuple(u.strip() for u in fallback.split(',') if u.strip())
+    return tuple(dict.fromkeys((primary,*extra)))
+
+
 class OverpassPool:
     def __init__(self,endpoints,budget,timeout=30,max_response_mib=10):
         self.endpoints=tuple(endpoints);self.budget=budget;self.timeout=timeout;self.max_response=int(max_response_mib*1024*1024);self.state_path=budget.path.with_name('overpass-backoff.json')
@@ -90,6 +99,7 @@ class OverpassPool:
                 self._mark(endpoint);return body['elements']
             except HTTPError as exc:
                 self._mark(endpoint,retry_after((exc.headers or {}).get('Retry-After')));errors.append('http');exc.close()
+            except FetchDeferred:raise
             except (OSError,ValueError) as exc:
                 self._mark(endpoint,30);errors.append(type(exc).__name__)
             finally:self.budget.settle(reservation,count)

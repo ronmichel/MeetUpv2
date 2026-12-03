@@ -15,7 +15,7 @@ from .presentation import schedule
 from .tiles import TileDisk,TileProvider
 from .prepared import PreparedDisk
 from .pbf import PBFIndex
-from .overpass import Budget,OverpassPool
+from .overpass import Budget,OverpassPool,overpass_endpoints
 from .traffic.client import TrafficClient
 from .search import SearchEngine
 
@@ -40,8 +40,14 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._unsub_sources=async_track_state_change_event(self.hass,list(self.slots),self._source_changed)
     def close(self):
         self._closed=True;self.cancel()
-        if self._engine and self._engine.provider.pbf:self._engine.provider.pbf.close()
+        engine,self._engine=self._engine,None
+        if engine:self._close_engine(engine)
+
         if self._unsub_sources:self._unsub_sources();self._unsub_sources=None
+    @staticmethod
+    def _close_engine(engine):
+        if engine.client:engine.client.close()
+        if engine.provider.pbf:engine.provider.pbf.close()
     @callback
     def apply_slots(self,settings):
         old=self.slots;self.cancel();self._last_input=None;self.settings=settings
@@ -60,6 +66,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
             await self.hass.async_add_executor_job(purge)
         await self.async_request_refresh()
     def _build(self):
+        def check_open():
+            if self._closed:raise SearchSuperseded
+        check_open()
         root=Path(self.hass.config.path('meetupv2'));entry_root=root/self.entry.entry_id
         pbf=None
         if self.settings.get('pbf_path'):
@@ -71,12 +80,16 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 name=sha256((str(path.resolve())+'\0'+str(coverage.resolve() if coverage else '')).encode()).hexdigest()[:16]
                 pbf=PBFIndex(path,directory/f'pbf-{name}.sqlite',coverage);pbf.start()
             except (OSError,ValueError):_LOGGER.warning('Local PBF unavailable; using Overpass fallback')
-        endpoints=[self.settings.get('overpass_url') or 'https://overpass-api.de/api/interpreter']
-        fallback=self.settings.get('overpass_fallbacks','auto')
-        endpoints+=['https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter'] if fallback=='auto' else [u.strip() for u in fallback.split(',') if u.strip()]
-        pool=OverpassPool(tuple(dict.fromkeys(endpoints)),Budget(root/'overpass-budget.json',int(self.settings.get('overpass_requests',24)),int(self.settings.get('overpass_bytes',10*1024*1024))),max_response_mib=self.settings.get('max_response_mib',10))
-        client=TrafficClient.shared(self.settings['tomtom_key'],root,vector_limit=int(self.settings.get('traffic_vector_limit',190000)),raster_limit=int(self.settings.get('traffic_raster_limit',190000)),reset_day=int(self.settings.get('traffic_reset_day',1)),strategy=self.settings.get('traffic_strategy','vector'),zoom=int(self.settings.get('traffic_zoom',13)),ttl=int(self.settings.get('traffic_ttl',300)),geometry_cache_mib=int(self.settings.get('traffic_geometry_cache_mib',16))) if self.settings.get('tomtom_key') else None
-        return SearchEngine(TileProvider(TileDisk(root,self.settings.get('cache_max_mib',256)),pool,pbf,self.settings.get('cache_days',7)*86400),PreparedDisk(entry_root),client)
+        endpoints=overpass_endpoints(self.settings.get('overpass_url'),self.settings.get('overpass_fallbacks','auto'))
+        pool=OverpassPool(endpoints,Budget(root/'overpass-budget.json',int(self.settings.get('overpass_requests',24)),int(self.settings.get('overpass_bytes',10*1024*1024))),max_response_mib=self.settings.get('max_response_mib',10))
+        try:
+            client=TrafficClient.shared(self.settings['tomtom_key'],root,entry_id=self.entry.entry_id,cancel=check_open,vector_limit=int(self.settings.get('traffic_vector_limit',190000)),raster_limit=int(self.settings.get('traffic_raster_limit',190000)),reset_day=int(self.settings.get('traffic_reset_day',1)),strategy=self.settings.get('traffic_strategy','vector'),zoom=int(self.settings.get('traffic_zoom',13)),ttl=int(self.settings.get('traffic_ttl',300)),geometry_cache_mib=int(self.settings.get('traffic_geometry_cache_mib',16))) if self.settings.get('tomtom_key') else None
+        except BaseException:
+            if pbf:pbf.close()
+            raise
+        engine=SearchEngine(TileProvider(TileDisk(root,self.settings.get('cache_max_mib',256)),pool,pbf,self.settings.get('cache_days',7)*86400),PreparedDisk(entry_root),client)
+        if self._closed:self._close_engine(engine)
+        return engine
     def snapshot(self):
         positions=[]
         for i,entity in enumerate(self.slots):
@@ -101,6 +114,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 or nearby_groups(a[0],a[1],(self.data or {}).get('near_groups',()))!=nearby_groups(b[0],b[1],(self.data or {}).get('near_groups',()))
                 or any(x.mode!=y.mode or x.zone!=y.zone or x.walking_mps!=y.walking_mps or x.accuracy!=y.accuracy or distance(x.point,y.point)>float(self.settings.get('movement_m',5)) for x,y in zip(a[0],b[0])))
     async def _async_update_data(self):
+        if self._closed:return dict(status='gps_changed_recalculating',route_available=False)
         snap=self.snapshot()
         if snap is None:
             self._last_input=None;return dict(status='waiting_for_gps',route_available=False)
@@ -108,12 +122,16 @@ class MeetingCoordinator(DataUpdateCoordinator):
         def check():
             if event.is_set():raise SearchSuperseded
         if self._engine is None:
-            self._engine=await self.hass.async_add_executor_job(self._build)
+            try:engine=await self.hass.async_add_executor_job(self._build)
+            except SearchSuperseded:return dict(status='gps_changed_recalculating',route_available=False)
+            except (OSError,ValueError) as exc:raise UpdateFailed(type(exc).__name__) from None
             if self._closed:
-                if self._engine.provider.pbf:self._engine.provider.pbf.close()
+                self._close_engine(engine)
                 return dict(status='gps_changed_recalculating',route_available=False)
+            self._engine=engine
+        engine=self._engine
         def calculate(snapshot,cache_only,traffic_cache_only=False):
-            with self._engine_lock:return self._engine.calculate(*snapshot,radius=float(self.settings.get('max_snap',100)),car_recovery=float(self.settings.get('car_gps_recovery_m',500)),target_recovery=float(self.settings.get('target_recovery_m',500)),max_area=float(self.settings.get('max_area',400)),tolerance=float(self.settings.get('optimization_tolerance',10)),cache_only=cache_only,cancel=check,source_ids=source_ids,traffic_cache_only=traffic_cache_only)
+            with self._engine_lock:return engine.calculate(*snapshot,radius=float(self.settings.get('max_snap',100)),car_recovery=float(self.settings.get('car_gps_recovery_m',500)),target_recovery=float(self.settings.get('target_recovery_m',500)),max_area=float(self.settings.get('max_area',400)),tolerance=float(self.settings.get('optimization_tolerance',10)),cache_only=cache_only,cancel=check,source_ids=source_ids,traffic_cache_only=traffic_cache_only)
         try:
             stationary=self._last_input is not None and not self.changed(self._last_input,snap)
             pause=not self.settings.get('traffic_refresh_stationary',False)
@@ -123,7 +141,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 current=not self.data.get('map_cache_expired')
                 if current and monotonic()-self._last_calculated>=60:
                     def check_map():
-                        with self._engine_lock:return self._engine.map_current()
+                        with self._engine_lock:return engine.map_current()
                     current=await self.hass.async_add_executor_job(check_map);check()
                     latest=self.snapshot()
                     if self.changed(snap,latest):

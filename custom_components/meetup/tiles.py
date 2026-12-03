@@ -62,7 +62,9 @@ class TileDisk:
             with self.lock:
                 with gzip.open(self.path(key),'rb') as f:raw=f.read(256*1024*1024+1)
                 if len(raw)>256*1024*1024:return None
-                data=json.loads(raw);os.utime(self.path(key),None)
+                data=json.loads(raw)
+                try:os.utime(self.path(key),None)
+                except OSError:pass
             if data['schema']!=CACHE_SCHEMA or tuple(data['key'])!=tuple(key):return None
             return TileRecord(tuple(key),tuple(data['elements']),float(data['fetched']),data['source'],data.get('source_version',''))
         except (OSError,ValueError,TypeError,KeyError,EOFError):return None
