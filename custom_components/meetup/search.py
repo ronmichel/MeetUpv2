@@ -271,14 +271,22 @@ class SearchEngine:
             return dict(status='search_area_exhausted' if optional_stop else 'no_common_path' if not pending else 'waiting_for_osm_tiles',route_available=False,**common)
         held=False
         modes=tuple(p.mode for p in positions)
-        if target is None and not any(flags) and tolerance>0 and self.previous_point is not None and self.previous_modes==modes and distance(self.previous_point,result.point)>1e-5:
+        if target is None and (not any(enabled) or traffic and meta.get('within_tolerance') and not traffic.incomplete and not recovered_traffic) and tolerance>0 and self.previous_point is not None and self.previous_modes==modes and distance(self.previous_point,result.point)>1e-5:
             from .uncertainty import exact_target
             try:
-                candidate=solve(self.network,sources,exact_target(self.network,self.guard,self.previous_point,cancel),cancel=cancel)
-                if candidate is not None and candidate.seconds<=result.seconds+tolerance+1e-8 and (not meta['conditional_map_within_tolerance'] or candidate.seconds<=meta['conditional_lower_seconds']+tolerance+1e-8):
+                goal=exact_target(self.network,self.guard,self.previous_point,cancel)
+                candidate=solve(self.network,sources,goal,cost_views=views,cancel=cancel)
+                upper_candidate=None
+                if traffic and candidate and all(not f or v.complete(r.arcs) for f,v,r in zip(enabled,views,candidate.routes)):
+                    from .traffic.matching import TrafficCostView
+                    upper=TrafficCostView(self.network.car,traffic.observations,'upper')
+                    upper_candidate=solve(self.network,sources,goal,cost_views=tuple(upper if f else None for f in enabled),cancel=cancel)
+                witness=upper_candidate if traffic else candidate
+                if candidate is not None and witness is not None and candidate.seconds<=result.seconds+tolerance+1e-8 and (not meta['conditional_map_within_tolerance'] or witness.seconds<=meta['conditional_lower_seconds']+tolerance+1e-8):
                     result=candidate;held=True
-                    meta['conditional_gap_seconds']=max(0.,candidate.seconds-meta['conditional_lower_seconds'])
-                    meta['optimality_gap_seconds']=max(0.,candidate.seconds-meta['lower_bound_seconds'])
+                    meta['conditional_gap_seconds']=max(0.,witness.seconds-meta['conditional_lower_seconds'])
+                    if traffic:traffic=replace(traffic,nominal=candidate,upper=witness)
+                    if not traffic:meta['optimality_gap_seconds']=max(0.,candidate.seconds-meta['lower_bound_seconds'])
             except SnapError:pass
         if session is None and any(enabled) and any(f and r.arcs for f,r in zip(enabled,result.routes)):
             from types import SimpleNamespace
@@ -304,5 +312,5 @@ class SearchEngine:
         data.update(common,car_start_fallback=[i for i,s in zip(mobile,sources) if any(a.fallback for a in s.roots)],snap_recovered=[i for i,s in zip(mobile,sources) if s.recovered],target_recovered=bool(target and target.recovered))
         if recovered_traffic or fallback:data.update(unavailable('position_assumption_uncertain'))
         elif pending or not meta.get('snap_covered') or not self.network.clean:data.update(unavailable('map_incomplete'))
-        else:data.update(estimate(self.network,self.guard,coverage,sources,tuple(positions[i].accuracy for i in mobile),target,result,radius=radius,car_recovery=car_recovery,cost_views=views,cancel=cancel))
+        else:data.update(estimate(self.network,self.guard,coverage,sources,tuple(positions[i].accuracy for i in mobile),target,result,radius=radius,car_recovery=car_recovery,cost_views=views,cancel=cancel,target_accuracy=positions[anchor].accuracy if anchor is not None else 0.))
         return data

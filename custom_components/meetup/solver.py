@@ -271,8 +271,14 @@ def make_overlay(network,sources,target,views):
     for view in views:
         if view:
             for a,pieces in view.pieces.items():boundaries[a].extend(pieces)
-    overlay=TransferOverlay(network,tuple(a for s in sources for a in s.roots)+(target.attachments if target else ()),SimpleNamespace(pieces=boundaries) if boundaries else None)
+    attachments=tuple(a for s in sources for a in s.roots)+(target.attachments if target else ())
+    if target is not None:
+        key=(tuple(sorted({(a.graph,a.edge,a.fraction) for a in attachments})),tuple(sorted((a,tuple(sorted({f for l,r,_ in pieces for f in (l,r)}))) for a,pieces in boundaries.items())))
+        cached=getattr(network,'_fixed_overlay',None)
+        if cached is not None and cached[0]==key:return cached[1]
+    overlay=TransferOverlay(network,attachments,SimpleNamespace(pieces=boundaries) if boundaries else None)
     overlay.cost_view=None
+    if target is not None:network._fixed_overlay=(key,overlay)
     return overlay
 
 
@@ -289,7 +295,12 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         overlay,approach=_prepared
     else:
         overlay=make_overlay(network,sources,target,views)
-        approach=TargetSnap(overlay,target,cancel) if fixed else None
+        approach=None
+        if fixed:
+            cached=getattr(overlay,'_target_snap',None)
+            if cached is None or cached.target!=target:
+                cached=TargetSnap(overlay,target,cancel);overlay._target_snap=cached
+            approach=cached;approach.cancel=cancel
     parkings=[(parking_reference[i] if parking_reference is not None else approach.select(src,views[i],coverage)) if fixed and src.mode=='car' else None for i,src in enumerate(sources)]
     parked_nodes=[None]*len(sources)
     adapters=[CarTaxiAdapter(overlay,v) for v in views]
@@ -299,7 +310,11 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     if fixed and geometric and len(network.car.arc_edge)>=1000 and (use_potential is True or use_potential is None and max(distance(s.point,target.point) for s in sources)>=1500.):
         for src in sources:
             if (src.mode=='car' or src.mode=='taxi' and use_potential is True) and src.walking_mps not in potentials:
-                potentials[src.walking_mps]=fixed_potential(overlay,target,src.walking_mps,cancel=cancel)
+                key=(target,src.walking_mps)
+                cache=getattr(overlay,'_potentials',None)
+                if cache is None or cache[0]!=target:cache=(target,{});overlay._potentials=cache
+                if key not in cache[1]:cache[1][key]=fixed_potential(overlay,target,src.walking_mps,cancel=cancel)
+                potentials[src.walking_mps]=cache[1][key]
     balls=[]
     for src in sources:
         center=src.roots[0].point

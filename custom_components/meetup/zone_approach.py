@@ -93,10 +93,10 @@ class TargetSnap:
 
     def advance(self):
         while self.heap:
+            if self.cancel and len(self.done)%128==0:self.cancel()
             d,n=heappop(self.heap)
             if n in self.done or d!=self.meters[n]:continue
             self.done.add(n);self.order.append((d,n))
-            if self.cancel and len(self.done)%128==0:self.cancel()
             for v,_,length,_,_ in self.overlay.walk_edges(n,reverse=True):
                 nd=d+length
                 if nd<self.meters[v]:
