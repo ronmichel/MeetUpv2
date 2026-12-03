@@ -15,6 +15,7 @@ CONFIG_SCHEMA = _config_schema
 
 async def async_setup(hass,config):
     import voluptuous as vol
+    from homeassistant.helpers.service import async_register_admin_service
     from homeassistant.config_entries import ConfigEntryState
     from homeassistant.exceptions import HomeAssistantError
     async def service(call):
@@ -23,8 +24,8 @@ async def async_setup(hass,config):
         if not entries:raise HomeAssistantError('No matching loaded MeetUp entry')
         for entry in entries:await entry.runtime_data.recalculate(clear=call.service=='clear_cache')
     schema=vol.Schema({vol.Optional('entry_id'):str})
-    for name in ('recalculate','clear_cache'):
-        hass.services.async_register(DOMAIN,name,service,schema=schema)
+    hass.services.async_register(DOMAIN,'recalculate',service,schema=schema)
+    async_register_admin_service(hass,DOMAIN,'clear_cache',service,schema=schema)
     return True
 
 
@@ -37,17 +38,18 @@ async def async_setup_entry(hass,entry):
     except BaseException:
         coordinator.close();raise
     await hass.config_entries.async_forward_entry_setups(entry,PLATFORMS)
-    coordinator.bind_sources()
+    coordinator.bind_sources();coordinator.sync_visibility()
     entry.async_on_unload(entry.add_update_listener(_reload))
     return True
 
 
 async def _reload(hass,entry):
-    coordinator=entry.runtime_data;new={**entry.data,**entry.options}
+    from .presentation import slot_settings
+    coordinator=entry.runtime_data;new=slot_settings({**entry.data,**entry.options})
     if new==coordinator.settings:return
-    slots={'sources','modes','speeds','traffic'}
+    slots={'sources','source_count','modes','speeds','traffic'}
     changed={k for k in new.keys()|coordinator.settings.keys() if new.get(k)!=coordinator.settings.get(k)}
-    if changed<=slots and len(new['sources'])==coordinator.count:
+    if changed<=slots:
         coordinator.apply_slots(new)
         await coordinator.async_request_refresh()
     else:await hass.config_entries.async_reload(entry.entry_id)

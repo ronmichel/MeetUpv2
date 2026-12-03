@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "MeetUp v2",
-        "description": "Configure two to four coordinate sources. A local PBF is optional; its coverage polygon can be detected from a matching sidecar.",
+        "description": "Choose two to four participants. Sources may be assigned later using the select entities.",
         "data": {
           "sources": "Coordinate sources",
           "max_snap": "Snap radius (m)",
@@ -31,12 +31,14 @@
           "traffic_reset_day": "UTC monthly billing day (1–28)",
           "traffic_ttl": "Traffic cache lifetime (s)",
           "traffic_refresh_stationary": "Refresh traffic while stationary",
-          "traffic_geometry_cache_mib": "Traffic geometry cache (MiB)"
+          "traffic_geometry_cache_mib": "Traffic geometry cache (MiB)",
+          "source_count": "Participant count",
+          "max_gps_age_seconds": "Maximum GPS age (s, 0 = off)"
         }
       }
     },
     "error": {
-      "invalid_sources": "Select two to four distinct sources. A coverage polygon requires a PBF file.",
+      "invalid_sources": "Select up to four distinct external sources. A coverage polygon requires a PBF file.",
       "invalid_endpoint": "Overpass endpoints must be valid HTTPS URLs without embedded credentials.",
       "traffic_account_conflict": "Entries sharing a TomTom key must use identical monthly limits and billing days."
     }
@@ -45,9 +47,8 @@
     "step": {
       "init": {
         "title": "MeetUp settings",
-        "description": "Configure two to four coordinate sources and routing settings.",
+        "description": "Routing settings. Change participant count and sources through the entities.",
         "data": {
-          "sources": "Coordinate sources",
           "max_snap": "Snap radius (m)",
           "car_gps_recovery_m": "Car recovery extension (m)",
           "target_recovery_m": "Zone recovery radius (m)",
@@ -73,12 +74,13 @@
           "traffic_reset_day": "UTC monthly billing day (1–28)",
           "traffic_ttl": "Traffic cache lifetime (s)",
           "traffic_refresh_stationary": "Refresh traffic while stationary",
-          "traffic_geometry_cache_mib": "Traffic geometry cache (MiB)"
+          "traffic_geometry_cache_mib": "Traffic geometry cache (MiB)",
+          "max_gps_age_seconds": "Maximum GPS age (s, 0 = off)"
         }
       }
     },
     "error": {
-      "invalid_sources": "Select two to four distinct sources. A coverage polygon requires a PBF file.",
+      "invalid_sources": "Select up to four distinct external sources. A coverage polygon requires a PBF file.",
       "invalid_endpoint": "Overpass endpoints must be valid HTTPS URLs without embedded credentials.",
       "traffic_account_conflict": "Entries sharing a TomTom key must use identical monthly limits and billing days."
     }
@@ -101,6 +103,55 @@
         "entry_id": {
           "name": "Config entry ID",
           "description": "Optional; leave empty for all loaded MeetUp entries."
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "meeting_status": {
+        "name": "Status",
+        "state": {
+          "optimal_model": "Optimal (model)",
+          "within_tolerance": "Within tolerance",
+          "estimate": "Estimate",
+          "co_located": "Already together",
+          "stationary_conflict": "Conflicting stationary positions",
+          "unsupported_geography": "Unsupported geography",
+          "waiting_for_sources": "Waiting for sources",
+          "waiting_for_gps": "Waiting for GPS",
+          "gps_changed_recalculating": "Recalculating",
+          "waiting_for_osm_tiles": "Waiting for map tiles",
+          "traffic_route_unavailable": "Traffic route unavailable",
+          "search_area_exhausted": "Search area exhausted",
+          "no_common_path": "No common path",
+          "traffic_data_incomplete": "Incomplete traffic data",
+          "traffic_api_key_missing": "Traffic API key missing",
+          "traffic_auth_failed": "Traffic authentication failed",
+          "waiting_for_traffic_budget": "Waiting for traffic budget",
+          "waiting_for_traffic_retry": "Waiting for traffic retry",
+          "waiting_for_traffic_cache": "Waiting for cached traffic",
+          "waiting_for_traffic_limit": "Traffic refresh limit reached",
+          "traffic_budget_error": "Traffic budget error",
+          "traffic_download_failed": "Traffic download failed",
+          "traffic_cache_not_permitted": "Traffic cache not permitted"
+        }
+      },
+      "departure_status": {
+        "name": "Departure status",
+        "state": {
+          "stationary": "Stationary",
+          "already_together": "Already together",
+          "leave_now": "Leave now",
+          "wait": "Wait"
+        }
+      },
+      "position_quality": {
+        "name": "Position quality",
+        "state": {
+          "good": "Good",
+          "low": "Low",
+          "unknown": "Unknown"
         }
       }
     }

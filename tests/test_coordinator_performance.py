@@ -9,7 +9,7 @@ from custom_components.meetup.proximity import Position
 from test_core import xy
 
 
-def test_stationary_shortcut_and_jitter_without_executor(monkeypatch):
+def load_coordinator(monkeypatch):
     # Load the actual coordinator with only the HA base classes stubbed.
     modules={}
     for name in ('homeassistant','homeassistant.helpers','homeassistant.helpers.update_coordinator','homeassistant.helpers.event','homeassistant.core'):
@@ -21,9 +21,14 @@ def test_stationary_shortcut_and_jitter_without_executor(monkeypatch):
     path=Path(__file__).resolve().parents[1]/'custom_components/meetup/coordinator.py'
     spec=importlib.util.spec_from_file_location('custom_components.meetup._offline_coordinator',path)
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    return module
+
+
+def test_stationary_shortcut_and_jitter_without_executor(monkeypatch):
+    module=load_coordinator(monkeypatch)
     c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
     snapshot=((Position(xy(0),'car',1.4,5.),Position(xy(100),'taxi',1.4,5.)),(True,True))
-    c._last_input=snapshot;c._last_calculated=monotonic();c._generation=0;c._closed=False;c.slots=('a','b')
+    c._last_input=snapshot;c._last_calculated=monotonic();c._generation=0;c._closed=False;c.slots=('a','b');c.count=2
     c._engine_lock=RLock();c.settings={'movement_m':5.,'traffic_refresh_stationary':False}
     c.data=dict(route_available=True,search_pending=False,travel_seconds=100.,individual_seconds=[100.,80.],latitude=48.,longitude=11.)
     calls=[]
@@ -44,17 +49,166 @@ def test_stationary_shortcut_and_jitter_without_executor(monkeypatch):
     asyncio.run(run())
 
 
+def test_dynamic_slots_invalidate_before_publishing_and_preserve_preferences(monkeypatch):
+    from custom_components.meetup.presentation import slot_settings,UNASSIGNED
+    module=load_coordinator(monkeypatch)
+    c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
+    settings=slot_settings(dict(sources=['person.a','person.b','person.c','person.d'],source_count=2,modes=['walking','car','taxi','stationary'],speeds=[5,4,3,2],traffic=[False,True,True,False]))
+    c.entry=SimpleNamespace(data=settings,options={},entry_id='entry')
+    c.settings=settings;c.slots=tuple(settings['sources']);c.count=2;c.modes=tuple(settings['modes']);c.speeds=tuple(settings['speeds']);c.traffic=tuple(settings['traffic'])
+    c.data={'route_available':True,'paths':['old a','old b'],'individual_seconds':[1,2]}
+    c._last_input='old';c._generation=0;c._event=module.Event();c._closed=False;c._engine=object()
+    events=[]
+    c.bind_sources=lambda:events.append('bind')
+    c.sync_visibility=lambda:events.append('visibility')
+    def publish(data):
+        assert c.count in (2,4)
+        assert not data['route_available'] and 'paths' not in data and 'individual_seconds' not in data
+        c.data=data;events.append('publish')
+    c.async_set_updated_data=publish
+    async def refresh():events.append('refresh')
+    c.async_request_refresh=refresh
+    def persist(entry,options):entry.options=options;events.append('persist')
+    c.hass=SimpleNamespace(config_entries=SimpleNamespace(async_update_entry=persist))
+    async def run():
+        await c.update_count(4)
+        assert c.count==4 and c.modes[2:] == ('taxi','stationary') and c.speeds[2:]==(3,2)
+        assert events==['publish','bind','visibility','persist','refresh']
+        await c.update_count(2);await c.update_count(4)
+        assert c.traffic[2] and c.slots[3]=='person.d'
+        await c.update_slot('sources',2,UNASSIGNED)
+        assert c.data['status']=='waiting_for_sources'
+        assert c._last_input is None
+        await c.update_slot('modes',0,'taxi')
+        assert c.modes[0]=='taxi' and not c.data['route_available']
+    asyncio.run(run())
+
+
+def test_gps_age_zone_and_draft_snapshot(monkeypatch):
+    from datetime import datetime,timezone,timedelta
+    from custom_components.meetup.presentation import UNASSIGNED
+    module=load_coordinator(monkeypatch)
+    c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
+    old=datetime.now(timezone.utc)-timedelta(seconds=100)
+    states={k:SimpleNamespace(state='home',attributes={'latitude':48.,'longitude':11.,'gps_accuracy':5},last_updated=old,last_reported=old) for k in ('person.a','zone.home')}
+    c.hass=SimpleNamespace(states=SimpleNamespace(get=states.get))
+    c.count=2;c.slots=('person.a','zone.home',UNASSIGNED,UNASSIGNED);c.modes=('walking',)*4;c.speeds=(5.,)*4;c.traffic=(False,)*4
+    c.settings={'max_gps_age_seconds':60}
+    assert c.source_position(0) is not None and c.source_position(0,check_age=True) is None
+    assert c.source_position(1,check_age=True).stationary
+    assert c.snapshot() is None and c.waiting()['gps_stale_sources']==['person.a']
+    c.settings['max_gps_age_seconds']=0
+    assert len(c.snapshot()[0])==2
+    c.slots=(UNASSIGNED,*c.slots[1:])
+    assert c.snapshot() is None and c.waiting()['status']=='waiting_for_sources'
+
+
+def test_old_refresh_cannot_publish_after_mode_change(monkeypatch):
+    from custom_components.meetup.presentation import slot_settings
+    module=load_coordinator(monkeypatch)
+    c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
+    settings=slot_settings(dict(sources=['person.a','person.b'],source_count=2))
+    c.settings=settings;c.slots=tuple(settings['sources']);c.count=2;c.modes=tuple(settings['modes']);c.speeds=tuple(settings['speeds']);c.traffic=tuple(settings['traffic'])
+    c._last_input=None;c._generation=0;c._event=module.Event();c._closed=False;c._engine_lock=RLock()
+    c.data={'route_available':True,'paths':['old','old']}
+    c.snapshot=lambda:((Position(xy(0),c.modes[0],1.4,5.),Position(xy(100),c.modes[1],1.4,5.)),c.traffic[:c.count])
+    c.async_set_updated_data=lambda data:setattr(c,'data',data)
+    c._engine=SimpleNamespace(calculate=lambda *a,**kw:{'route_available':True,'paths':['old','old']})
+    async def executor(fn,*args):
+        data=fn(*args)
+        c.apply_slots({**settings,'modes':['car','walking','walking','walking']})
+        return data
+    c.hass=SimpleNamespace(async_add_executor_job=executor)
+    data=asyncio.run(c._async_update_data())
+    assert c.modes[0]=='car' and data is c.data and not data['route_available'] and 'paths' not in data
+
+
+def test_registry_hides_only_inactive_slots_and_preserves_user_choice(monkeypatch):
+    module=load_coordinator(monkeypatch)
+    from enum import StrEnum
+    class Hider(StrEnum):
+        INTEGRATION='integration'
+        USER='user'
+    rows=[SimpleNamespace(platform='meetup',unique_id=f'entry_path_{i}',entity_id=f'sensor.path_{i}',hidden_by=None) for i in range(1,5)]
+    rows[1].hidden_by=Hider.USER
+    def update(entity_id,hidden_by):
+        next(r for r in rows if r.entity_id==entity_id).hidden_by=hidden_by
+    registry=SimpleNamespace(async_update_entity=update)
+    er=ModuleType('homeassistant.helpers.entity_registry')
+    er.RegistryEntryHider=Hider;er.async_get=lambda hass:registry;er.async_entries_for_config_entry=lambda r,e:rows
+    monkeypatch.setitem(sys.modules,er.__name__,er)
+    monkeypatch.setattr(sys.modules['homeassistant.helpers'],'entity_registry',er,raising=False)
+    c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
+    c.hass=object();c.entry=SimpleNamespace(entry_id='entry');c.count=2
+    c.sync_visibility()
+    assert [r.hidden_by for r in rows]==[None,Hider.USER,Hider.INTEGRATION,Hider.INTEGRATION]
+    c.count=4;c.sync_visibility()
+    assert [r.hidden_by for r in rows]==[None,Hider.USER,None,None]
+
+
+def test_source_tracker_is_live_without_routing_and_rebinds(monkeypatch):
+    module=load_coordinator(monkeypatch)
+    from datetime import datetime,timezone
+    from custom_components.meetup.presentation import UNASSIGNED
+    class CoordinatorEntity:
+        def __init__(self,c):self.coordinator=c;self.removers=[];self.writes=0
+        @property
+        def available(self):return False
+        async def async_added_to_hass(self):pass
+        def async_on_remove(self,fn):self.removers.append(fn)
+        def async_write_ha_state(self):self.writes+=1
+        def _handle_coordinator_update(self):self.async_write_ha_state()
+    sys.modules['homeassistant.helpers.update_coordinator'].CoordinatorEntity=CoordinatorEntity
+    listeners={}
+    def track(hass,sources,callback):
+        key=sources[0];listeners[key]=callback
+        return lambda:listeners.pop(key,None)
+    sys.modules['homeassistant.helpers.event'].async_track_state_change_event=track
+    names={
+        'homeassistant.components':{},
+        'homeassistant.components.sensor':{'SensorEntity':type('SensorEntity',(),{}),'SensorDeviceClass':SimpleNamespace(ENUM='enum',TIMESTAMP='timestamp',DURATION='duration')},
+        'homeassistant.components.select':{'SelectEntity':type('SelectEntity',(),{})},
+        'homeassistant.components.number':{'NumberEntity':type('NumberEntity',(),{})},
+        'homeassistant.components.switch':{'SwitchEntity':type('SwitchEntity',(),{})},
+        'homeassistant.components.device_tracker':{},
+        'homeassistant.components.device_tracker.config_entry':{'TrackerEntity':type('TrackerEntity',(),{})},
+        'homeassistant.components.device_tracker.const':{'SourceType':SimpleNamespace(GPS='gps')},
+        'homeassistant.const':{'UnitOfTime':SimpleNamespace(SECONDS='s'),'UnitOfLength':SimpleNamespace(METERS='m',KILOMETERS='km'),'UnitOfSpeed':SimpleNamespace(KILOMETERS_PER_HOUR='km/h'),'MATCH_ALL':'*'},
+        'homeassistant.helpers.device_registry':{'DeviceInfo':dict},
+        'homeassistant.helpers.entity_registry':{},
+    }
+    for name,attrs in names.items():
+        m=ModuleType(name);m.__dict__.update(attrs);monkeypatch.setitem(sys.modules,name,m)
+    monkeypatch.setattr(sys.modules['homeassistant.helpers'],'entity_registry',sys.modules['homeassistant.helpers.entity_registry'],raising=False)
+    path=Path(__file__).resolve().parents[1]/'custom_components/meetup/entities.py'
+    spec=importlib.util.spec_from_file_location('custom_components.meetup._offline_entities',path)
+    entities=importlib.util.module_from_spec(spec);spec.loader.exec_module(entities)
+    c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
+    stamp=datetime.now(timezone.utc)
+    def state(name,lat,picture):return SimpleNamespace(state='home',name=name,attributes={'latitude':lat,'longitude':11.,'gps_accuracy':5,'entity_picture':picture},last_updated=stamp,last_reported=stamp)
+    states={'person.a':state('A',48.,'/a.png'),'person.b':state('B',49.,'/b.png')}
+    c.entry=SimpleNamespace(entry_id='entry');c.hass=SimpleNamespace(states=SimpleNamespace(get=states.get))
+    c.count=2;c.slots=('person.a','person.b',UNASSIGNED,UNASSIGNED);c.modes=('walking','car','taxi','stationary');c.speeds=(5.,)*4;c.settings={}
+    c.data={'status':'waiting_for_gps','route_available':False}
+    tracker=entities.Location(c,0);tracker.hass=c.hass
+    asyncio.run(tracker.async_added_to_hass())
+    assert tracker.available and tracker.latitude==48. and tracker.entity_picture=='/a.png'
+    assert tracker.name.endswith('A') and tracker.icon=='mdi:walk'
+    states['person.a']=state('A',48.001,'/new.png')
+    listeners['person.a'](None)
+    assert tracker.latitude==48.001 and tracker.entity_picture=='/new.png' and tracker.writes==1
+    uid=tracker._attr_unique_id
+    c.slots=('person.b','person.a',UNASSIGNED,UNASSIGNED)
+    tracker._handle_coordinator_update()
+    assert set(listeners)=={'person.b'} and tracker.latitude==49. and tracker.name.endswith('B')
+    assert tracker._attr_unique_id==uid
+    for fn in tracker.removers:fn()
+    assert not listeners
+
+
 def test_stationary_incomplete_traffic_resumes_acquisition(monkeypatch):
     # Reuse the lightweight HA fixture without an actual HTTP client.
-    modules={}
-    for name in ('homeassistant','homeassistant.helpers','homeassistant.helpers.update_coordinator','homeassistant.helpers.event','homeassistant.core'):
-        modules[name]=ModuleType(name);monkeypatch.setitem(sys.modules,name,modules[name])
-    uc=modules['homeassistant.helpers.update_coordinator'];uc.DataUpdateCoordinator=object;uc.UpdateFailed=RuntimeError
-    modules['homeassistant.helpers.event'].async_track_state_change_event=lambda *a:None
-    modules['homeassistant.core'].callback=lambda fn:fn
-    path=Path(__file__).resolve().parents[1]/'custom_components/meetup/coordinator.py'
-    spec=importlib.util.spec_from_file_location('custom_components.meetup._offline_coordinator',path)
-    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    module=load_coordinator(monkeypatch)
     c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
     snap=((Position(xy(0),'car',1.4,5.),Position(xy(100),'taxi',1.4,5.)),(True,True))
     c._last_input=snap;c._last_calculated=monotonic();c._generation=0;c._closed=False;c.slots=('a','b');c.count=2

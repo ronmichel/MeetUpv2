@@ -1,5 +1,5 @@
 """Home Assistant lifecycle; a frozen input snapshot crosses the executor boundary."""
-from datetime import timedelta
+from datetime import timedelta,datetime,timezone
 from pathlib import Path
 from threading import Event,RLock
 from math import isfinite
@@ -11,7 +11,7 @@ from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.core import callback
 from .tile_grid import distance
 from .proximity import Position,classify,nearby_groups
-from .presentation import schedule
+from .presentation import schedule,slot_settings,pending_data,UNASSIGNED,SLOTS
 from .tiles import TileDisk,TileProvider
 from .prepared import PreparedDisk
 from .pbf import PBFIndex
@@ -27,17 +27,18 @@ class SearchSuperseded(RuntimeError):pass
 
 class MeetingCoordinator(DataUpdateCoordinator):
     def __init__(self,hass,entry):
-        self.entry=entry;self.settings={**entry.data,**entry.options};self.slots=tuple(self.settings['sources']);self.count=len(self.slots)
+        self.entry=entry;self.settings=slot_settings({**entry.data,**entry.options});self.slots=tuple(self.settings['sources']);self.count=self.settings['source_count']
         self.modes=tuple(self.settings.get('modes',['walking']*self.count));self.speeds=tuple(self.settings.get('speeds',[5.]*self.count));self.traffic=tuple(self.settings.get('traffic',[False]*self.count))
         self._closed=False;self._event=Event();self._engine=None;self._generation=0;self._last_input=None;self._last_calculated=0.;self._engine_lock=RLock();self._unsub_sources=None
         super().__init__(hass,_LOGGER,name='MeetUpv2',update_interval=timedelta(seconds=max(5,int(self.settings.get('refresh_seconds',15)))),config_entry=entry)
     def cancel(self):self._generation+=1;self._event.set()
     @callback
     def _source_changed(self,event):
-        if not self._closed and self.changed(self._last_input,self.snapshot()):self.hass.async_create_task(self.async_request_refresh())
+        if not self._closed and (self._last_input is None or self.changed(self._last_input,self.snapshot())):self.hass.async_create_task(self.async_request_refresh())
     def bind_sources(self):
         if self._unsub_sources:self._unsub_sources()
-        self._unsub_sources=async_track_state_change_event(self.hass,list(self.slots),self._source_changed)
+        sources=[s for s in self.slots[:self.count] if s!=UNASSIGNED]
+        self._unsub_sources=async_track_state_change_event(self.hass,sources,self._source_changed) if sources else None
     def close(self):
         self._closed=True;self.cancel()
         engine,self._engine=self._engine,None
@@ -50,10 +51,21 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if engine.provider.pbf:engine.provider.pbf.close()
     @callback
     def apply_slots(self,settings):
-        old=self.slots;self.cancel();self._last_input=None;self.settings=settings
-        self.slots=tuple(settings['sources']);self.modes=tuple(settings['modes']);self.speeds=tuple(settings['speeds']);self.traffic=tuple(settings['traffic'])
-        if old!=self.slots:self.bind_sources()
-        self.async_update_listeners()
+        settings=slot_settings(settings);old=(self.slots,self.count);self.cancel();self._last_input=None;self.settings=settings
+        self.slots=tuple(settings['sources']);self.count=settings['source_count'];self.modes=tuple(settings['modes']);self.speeds=tuple(settings['speeds']);self.traffic=tuple(settings['traffic'])
+        self.async_set_updated_data(pending_data('waiting_for_sources' if UNASSIGNED in self.slots[:self.count] else 'gps_changed_recalculating'))
+        if old!=(self.slots,self.count):self.bind_sources();self.sync_visibility()
+    @callback
+    def sync_visibility(self):
+        from homeassistant.helpers import entity_registry as er
+        registry=er.async_get(self.hass)
+        for entry in er.async_entries_for_config_entry(registry,self.entry.entry_id):
+            if entry.platform!='meetup':continue
+            suffix=entry.unique_id.rsplit('_',1)[-1]
+            if not suffix.isdigit() or not 1<=int(suffix)<=SLOTS:continue
+            hidden=entry.hidden_by
+            if int(suffix)>self.count and hidden is None:registry.async_update_entity(entry.entity_id,hidden_by=er.RegistryEntryHider.INTEGRATION)
+            elif int(suffix)<=self.count and hidden==er.RegistryEntryHider.INTEGRATION:registry.async_update_entity(entry.entity_id,hidden_by=None)
     async def recalculate(self,clear=False):
         self.cancel();self._last_input=None
         if clear:
@@ -90,23 +102,32 @@ class MeetingCoordinator(DataUpdateCoordinator):
         engine=SearchEngine(TileProvider(TileDisk(root,self.settings.get('cache_max_mib',256)),pool,pbf,self.settings.get('cache_days',7)*86400),PreparedDisk(entry_root),client)
         if self._closed:self._close_engine(engine)
         return engine
+    def source_position(self,i,*,check_age=False):
+        if not 0<=i<self.count:return None
+        entity=self.slots[i];state=self.hass.states.get(entity)
+        if state is None or state.state in ('unknown','unavailable'):return None
+        a=state.attributes
+        try:p=(float(a['latitude']),float(a['longitude']))
+        except (KeyError,ValueError,TypeError):return None
+        if not all(map(isfinite,p)) or not -90<=p[0]<=90 or not -180<=p[1]<=180:return None
+        zone=entity.startswith('zone.')
+        age=self.settings.get('max_gps_age_seconds',0)
+        if check_age and age and not zone:
+            stamp=getattr(state,'last_reported',state.last_updated)
+            if (datetime.now(timezone.utc)-stamp).total_seconds()>age:return None
+        accuracy=0. if zone else a.get('gps_accuracy')
+        try:accuracy=float(accuracy) if accuracy is not None else None
+        except (ValueError,TypeError):accuracy=None
+        if accuracy is not None and (not isfinite(accuracy) or accuracy<0):accuracy=None
+        return Position(p,'stationary' if zone else self.modes[i],self.speeds[i]/3.6,accuracy,zone)
     def snapshot(self):
-        positions=[]
-        for i,entity in enumerate(self.slots):
-            state=self.hass.states.get(entity)
-            if state is None or state.state in ('unknown','unavailable'):return None
-            a=state.attributes
-            try:p=(float(a['latitude']),float(a['longitude']))
-            except (KeyError,ValueError,TypeError):return None
-            if not all(map(isfinite,p)) or not -90<=p[0]<=90 or not -180<=p[1]<=180:return None
-            zone=entity.startswith('zone.')
-            accuracy=0. if zone else a.get('gps_accuracy')
-            try:accuracy=float(accuracy) if accuracy is not None else None
-            except (ValueError,TypeError):accuracy=None
-            if accuracy is not None and (not isfinite(accuracy) or accuracy<0):accuracy=None
-            mode='stationary' if zone else self.modes[i]
-            positions.append(Position(p,mode,self.speeds[i]/3.6,accuracy,zone))
-        return tuple(positions),tuple(self.traffic)
+        positions=tuple(self.source_position(i,check_age=True) for i in range(self.count))
+        if any(p is None for p in positions):return None
+        return positions,self.traffic[:self.count]
+    def waiting(self):
+        if UNASSIGNED in self.slots[:self.count]:return pending_data('waiting_for_sources')
+        stale=[self.slots[i] for i in range(self.count) if self.source_position(i) is not None and self.source_position(i,check_age=True) is None]
+        return pending_data('waiting_for_gps',gps_stale_sources=stale)
     def changed(self,a,b):
         if a is None or b is None:return a is not b
         together=bool(self.data and self.data.get('status')=='co_located')
@@ -117,8 +138,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if self._closed:return dict(status='gps_changed_recalculating',route_available=False)
         snap=self.snapshot()
         if snap is None:
-            self._last_input=None;return dict(status='waiting_for_gps',route_available=False)
-        generation=self._generation;source_ids=self.slots;self._event=Event();event=self._event
+            self._last_input=None;return self.waiting()
+        generation=self._generation;source_ids=self.slots[:self.count];self._event=Event();event=self._event
         def check():
             if event.is_set():raise SearchSuperseded
         if self._engine is None:
@@ -147,27 +168,44 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     current=await self.hass.async_add_executor_job(check_map);check()
                     latest=self.snapshot()
                     if self.changed(snap,latest):
-                        if latest is None:return dict(status='waiting_for_gps',route_available=False)
+                        if latest is None:return self.waiting()
                         snap=latest;completed=False;current=False
                     self._last_calculated=monotonic()
-                if current:return schedule(self.data,[p.stationary for p in snap[0]],self.data)
+                if current and not self.data.get('gps_snapshot_superseded'):return schedule(self.data,[p.stationary for p in snap[0]],self.data)
             result=await self.hass.async_add_executor_job(calculate,snap,False,bool(completed and pause));check();latest=self.snapshot()
             if generation!=self._generation:raise SearchSuperseded
             if self.changed(snap,latest):
-                if latest is None:return dict(status='waiting_for_gps',route_available=False)
+                if latest is None:return self.waiting()
                 snap=latest;result=await self.hass.async_add_executor_job(calculate,snap,True);check()
-                if generation!=self._generation or self.changed(snap,self.snapshot()):raise SearchSuperseded
+                if generation!=self._generation:raise SearchSuperseded
+                if self.changed(snap,self.snapshot()):
+                    if self.snapshot() is None:return self.waiting()
+                    if not result.get('route_available') and self.data and self.data.get('route_available'):
+                        return schedule({**self.data,'gps_snapshot_superseded':True},[p.stationary for p in self._last_input[0]] if self._last_input else [p.stationary for p in snap[0]],self.data)
+                    result['gps_snapshot_superseded']=True
             self._last_input=snap;self._last_calculated=monotonic()
             result['source_points']=[p.point for p in snap[0]];result['travel_modes']=[p.mode for p in snap[0]]
             result['traffic_enabled']=list(snap[1]);result['gps_accuracy_m']=[p.accuracy for p in snap[0]]
+            result['position_quality']=['unknown' if p.accuracy is None else 'good' if p.accurate else 'low' for p in snap[0]]
             return schedule(result,[p.stationary for p in snap[0]],self.data)
-        except SearchSuperseded:return dict(status='gps_changed_recalculating',route_available=False)
+        except SearchSuperseded:return self.data if generation!=self._generation and self.data else pending_data()
         except (OSError,ValueError) as exc:raise UpdateFailed(type(exc).__name__) from None
     async def update_slot(self,key,i,value):
         if not 0<=i<self.count:raise ValueError('invalid slot')
+        if key=='sources' and value!=UNASSIGNED:
+            from homeassistant.helpers import entity_registry as er
+            entry=er.async_get(self.hass).async_get(value)
+            if entry and entry.platform=='meetup':raise ValueError('MeetUp source cycle')
         opts=dict(self.entry.options);values=list(getattr(self,{'sources':'slots','modes':'modes','speeds':'speeds','traffic':'traffic'}[key]));values[i]=value;opts[key]=values
-        settings={**self.entry.data,**opts}
+        await self.update_settings(opts)
+    async def update_count(self,count):
+        if count not in (2,3,4):raise ValueError('invalid participant count')
+        if count==self.count:return
+        await self.update_settings({**self.entry.options,'source_count':int(count)})
+    async def update_settings(self,opts):
+        settings=slot_settings({**self.entry.data,**opts})
         # Apply in memory before notifying config-entry listeners.
+        if settings==self.settings:return
         self.apply_slots(settings)
-        self.hass.config_entries.async_update_entry(self.entry,options=opts)
+        self.hass.config_entries.async_update_entry(self.entry,options={**opts,**{k:settings[k] for k in ('sources','source_count','modes','speeds','traffic')}})
         await self.async_request_refresh()
