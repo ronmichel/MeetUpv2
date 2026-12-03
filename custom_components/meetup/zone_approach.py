@@ -42,7 +42,8 @@ def prepare_target(network,guard,p,radius,*,zone=False,recovery=500.,cancel=None
         if not foot:
             foot=sorted((Attachment('walk',e,f,q,d,0.) for e,f,q,d in network.walk_index.radius(p,pi*R,cancel)),key=lambda a:(a.meters,a.edge,a.fraction))
         fallback=bool(foot)
-    direct=tuple(a for a in safe_stops(network,guard,p,radius,cancel)
+    direct_radius=(min(radius,25.) if foot[0].meters<=radius else foot[0].meters) if foot else radius
+    direct=tuple(a for a in safe_stops(network,guard,p,direct_radius,cancel)
                  if a.meters<=1e-6 or network.car_to_walk_edge[a.edge]<0)
     if not foot and not direct:
         direct=tuple(safe_stops(network,guard,p,pi*R,cancel)[:1])
@@ -57,7 +58,7 @@ def prepare_target(network,guard,p,radius,*,zone=False,recovery=500.,cancel=None
     # last-resort anchor, with the same charged connector.
     if not foot:
         direct=direct[:1];fallback=True
-    return Target(p,used,tuple(foot[:1]),tuple(a for a in direct if a.meters<=1e-6),direct,used>radius or fallback,False,fallback)
+    return Target(p,max(used,direct_radius),tuple(foot[:1]),tuple(a for a in direct if a.meters<=1e-6),direct,used>radius or fallback,False,fallback)
 
 
 @dataclass(frozen=True)
@@ -183,7 +184,7 @@ class TargetSnap:
             if n in visited or d>best+TIE_METERS:return
             visited.add(n)
             arrivals=tuple(a for a in o.car_in(n) if o.stop(a) and isfinite(o.arc_cost(a,view))
-                           and (not main or c.gps_components[c.arc_u[o.arc(a)[0]]]==c.main_component_id))
+                           and (not main or c.gps_components[c.arc_u[o.arc(a)[0]]] in (-1,c.main_component_id)))
             root_stop=n in roots and any(o.stop(a) for a in (*o.car_in(n),*o.car_out(n)))
             if root_stop:ok=True;outside=()
             elif reachable is not None:ok=any(a in reachable for a in arrivals);outside=()

@@ -280,3 +280,24 @@ def test_pure_raster_never_requests_vector():
     client=Raster();r=evaluate(n,sources,target,[True],client,static=solve(n,sources,target))
     assert r.nominal and r.nominal.seconds>10 and r.incomplete and r.upper is None
     assert client.run.requests>0
+
+def test_distant_zero_drive_recovers_to_unmonitored_road(tmp_path):
+    from custom_components.meetup.tile_grid import tile_bbox,point_tile,destination
+    from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
+    from custom_components.meetup.prepared import PreparedDisk
+    from custom_components.meetup.search import SearchEngine
+    from custom_components.meetup.proximity import Position
+    from time import time
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key)
+    a=destination(((s+n)/2,(w+e)/2),270,600)
+    b=destination(a,90,100);c=destination(a,0,20);d=destination(c,90,1000)
+    # A foot-accessible closed spur and a parallel open public road.
+    raw=osm([a,b,c,d],[((1,2),{'oneway':'yes','maxspeed':'36'}),((3,4),{'oneway':'yes','maxspeed':'36'}),((2,4),{'maxspeed':'36'})])
+    disk=TileDisk(tmp_path);disk.write(TileRecord(key,tuple(raw),time(),'test'))
+    client=FakeClient((Feature((a,b),'residential',None,None,True,False),))
+    engine=SearchEngine(TileProvider(disk),PreparedDisk(tmp_path),client)
+    positions=(Position(a,'car',1.4,25.),Position(d,'stationary',1.4,0.,True))
+    r=engine.calculate(positions,[True,False],radius=1.,car_recovery=50.,max_extensions=0)
+    assert r['route_available'] and r['traffic_gps_recovery_assumed'],r
+    assert r['travel_seconds']==pytest.approx(100.,abs=.01)
+    assert r['traffic_gps_recovery_sources']==[0] and not r['within_tolerance']

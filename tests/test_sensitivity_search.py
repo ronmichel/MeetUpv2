@@ -199,3 +199,19 @@ def test_emergency_taxi_fallback_is_explicitly_uncertain(tmp_path):
     result=engine.calculate((Position(a,'taxi',1.4,1.),Position(c,'stationary',1.4,0.,True)),[False,False],radius=20.,cache_only=True)
     assert result['route_available'] and result['car_start_fallback']==[0]
     assert result['position_assumption_uncertain'] and result['estimate'] and not result['within_tolerance']
+
+
+def test_open_replacement_walk_component_does_not_invalidate_snap():
+    from custom_components.meetup.bounds import OpenIndex,snap_covered
+    from custom_components.meetup.tile_grid import destination
+    from custom_components.meetup.snapping import recovery_walk_roots
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);boundary=((s+n)/2,e)
+    a=destination(boundary,270,100);b=destination(a,0,10)
+    c=destination(a,180,15);d=destination(boundary,90,30)
+    network=compile_network(osm([a,b,c,d],[((1,2),{'highway':'footway'}),((3,4),{'highway':'footway'})]))
+    coverage=Coverage(frozenset({key}));guard=ConnectorGuard(network)
+    source=src(network,a,'walking',20.)
+    alt=recovery_walk_roots(network,guard,source.roots[0],a,20.,coverage)
+    assert alt
+    recovered=replace(source,roots=source.roots+alt,recovered=True)
+    assert snap_covered(network,OpenIndex.build(network,coverage),[recovered],None,coverage,(20.,))
