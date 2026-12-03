@@ -30,7 +30,7 @@ class SearchEngine:
         self.provider=provider;self.prepared=prepared;self.client=traffic_client
         self.records={};self._invalidate_graph_memos();self.last_together=False;self.previous_point=None;self.previous_modes=None
     def _invalidate_graph_memos(self):
-        self.key=None;self.network=None;self.guard=None;self.open_index=None;self.static_memo=None
+        self.key=None;self.network=None;self.guard=None;self.open_index=None;self.static_memo=None;self.proof_memo=None
     def clear(self):
         self.records.clear();self._invalidate_graph_memos();self.previous_point=None;self.previous_modes=None;self.provider.disk.clear();self.prepared.clear()
     def activate(self,cancel=None):
@@ -120,7 +120,10 @@ class SearchEngine:
                 if s.mode=='car' or any(a.fallback for a in s.roots):domains[i]=radius+car_recovery
             if anchor is not None:domains[anchor]=target.radius if target else max(radius,target_recovery if positions[anchor].zone else radius)
             if result:
-                meta=proof(self.network,self.open_index,sources,target,result,coverage,tuple(domains[i] for i in mobile),tolerance,cancel)
+                proof_key=(self.static_memo[0],tuple(domains[i] for i in mobile),tolerance)
+                if self.proof_memo is None or self.proof_memo[0]!=proof_key:
+                    self.proof_memo=(proof_key,proof(self.network,self.open_index,sources,target,result,coverage,proof_key[1],tolerance,cancel))
+                meta=dict(self.proof_memo[1])
             candidates=[];competing={c for s in sources for c in s.competitor_components}
             component_points=[self.network.car.point(n) for n in self.open_index.car if self.network.car.gps_components[n] in competing]
             snap_needed=[coverage.clearance(p.point)<=r+SAFETY for p,r in zip(positions,domains)]
@@ -184,7 +187,7 @@ class SearchEngine:
                     certified=gap<=tolerance+1e-8 and not traffic.incomplete
                 else:meta['conditional_gap_seconds']=None
                 meta['conditional_map_within_tolerance']=certified;meta['within_tolerance']=certified
-                meta['proof_scope']='conditional_stable_snap_traffic' if certified else 'physical_lower_only'
+                meta['proof_scope']=('conditional_stable_snap_traffic_restriction_model' if self.network.issues else 'conditional_stable_snap_traffic') if certified else 'physical_lower_only'
                 meta['optimality_gap_seconds']=None
             elif any(f and r.arcs for f,r in zip(enabled,static.routes)):
                 from types import SimpleNamespace

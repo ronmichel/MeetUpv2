@@ -90,3 +90,10 @@ def test_pbf_background_provider_does_not_build_in_search(tmp_path):
     p=Pending();provider=TileProvider(TileDisk(tmp_path),Fallback(),p)
     assert provider.get(point_tile(xy(0))).source=='overpass'
     assert p.started
+
+def test_pbf_segment_intersection_includes_boundary_and_rejects_bbox_false_positive():
+    from custom_components.meetup.pbf import segment_hits
+    box=(0.,0.,1.,1.)
+    assert segment_hits((-1.,.5),(2.,.5),box)
+    assert segment_hits((-1.,0.),(0.,0.),box)
+    assert not segment_hits((-1.,.5),(.5,2.),box)

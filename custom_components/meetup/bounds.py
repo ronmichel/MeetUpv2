@@ -113,4 +113,4 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
                 outside_lower_seconds=outside if isfinite(outside) else None,outside_infinite=not isfinite(outside),
                 snap_covered=sealed,conditional_map_within_tolerance=certified,
                 within_tolerance=certified,global_certified=False,
-                proof_scope='conditional_stable_snap_full_way' if certified else 'physical_lower_only',frontier_scores=geo)
+                proof_scope=('conditional_stable_snap_restriction_model' if network.issues else 'conditional_stable_snap_full_way') if certified else 'physical_lower_only',frontier_scores=geo)

@@ -152,25 +152,28 @@ def _inside(p,ring):
     return inside
 
 
+def segment_hits(a,b,bbox):
+    s,w,n,e=bbox
+    # Liang-Barsky rectangle clipping, including tangencies.
+    t0,t1=0.,1.;dx=b[0]-a[0];dy=b[1]-a[1]
+    for p,q in ((-dx,a[0]-w),(dx,e-a[0]),(-dy,a[1]-s),(dy,n-a[1])):
+        if p==0:
+            if q<0:return False
+        else:
+            t=q/p
+            if p<0:t0=max(t0,t)
+            else:t1=min(t1,t)
+            if t0>t1:return False
+    return True
+
+
 def covered(bbox,shapes):
     """Strictly contained rectangle; reject every boundary/hole crossing."""
     s,w,n,e=bbox;corners=((w,s),(e,s),(e,n),(w,n))
-    def touches(a,b):
-        # Liang-Barsky rectangle clipping, including tangencies.
-        t0,t1=0.,1.;dx=b[0]-a[0];dy=b[1]-a[1]
-        for p,q in ((-dx,a[0]-w),(dx,e-a[0]),(-dy,a[1]-s),(dy,n-a[1])):
-            if p==0:
-                if q<0:return False
-            else:
-                t=q/p
-                if p<0:t0=max(t0,t)
-                else:t1=min(t1,t)
-                if t0>t1:return False
-        return True
     for shape in shapes:
         if not shape or any(not ring or max(x[0] for x in ring)-min(x[0] for x in ring)>180 for ring in shape):continue
         if not all(_inside(p,shape[0]) and not any(_inside(p,r) for r in shape[1:]) for p in corners):continue
-        if any(touches(a,b) for r in shape for a,b in zip(r,r[1:]+r[:1])):continue
+        if any(segment_hits(a,b,bbox) for r in shape for a,b in zip(r,r[1:]+r[:1])):continue
         return True
     return False
 
@@ -226,15 +229,21 @@ class PBFIndex:
                   create table meta(version text);
                   create virtual table way_boxes using rtree(id,minlat,maxlat,minlon,maxlon);''')
                 # Pass 1: retain routing ways/relations and their node IDs only.
+                ways=[];refs=[];rels=[];members=[]
+                def flush():
+                    db.executemany('insert into ways values(?,?)',ways);ways.clear()
+                    db.executemany('insert into refs values(?,?,?)',refs);refs.clear()
+                    db.executemany('insert into rels values(?,?)',rels);rels.clear()
+                    db.executemany('insert into members values(?,?)',members);members.clear()
                 for i,x in enumerate(elements(self.pbf,cancel,kinds={3,4})):
                     if cancel and i%4096==0:cancel()
                     data=canonical(x).decode();k=x['id']
                     if x['type']=='way':
-                        db.execute('insert into ways values(?,?)',(k,data))
-                        db.executemany('insert into refs values(?,?,?)',((n,k,j) for j,n in enumerate(x['nodes'])))
+                        ways.append((k,data));refs.extend((n,k,j) for j,n in enumerate(x['nodes']))
                     elif x['type']=='relation':
-                        db.execute('insert into rels values(?,?)',(k,data))
-                        db.executemany('insert into members values(?,?)',((m['ref'],k) for m in x['members'] if m['type']=='way'))
+                        rels.append((k,data));members.extend((m['ref'],k) for m in x['members'] if m['type']=='way')
+                    if len(ways)+len(rels)>=512 or len(refs)>=50000:flush()
+                flush()
                 db.executescript('create index refs_node on refs(node);create index refs_way on refs(way,seq);create index members_way on members(way);create index members_rel on members(rel);')
                 # Pass 2: filter in small batches using the reference index.
                 # No temporary database of all POIs and building nodes.
@@ -249,7 +258,7 @@ class PBFIndex:
                     if len(batch)>=900:store(batch);batch.clear()
                 store(batch)
                 db.execute('create index nodes_coord on nodes(lat,lon)')
-                db.execute('insert into way_boxes select refs.way,min(lat),max(lat),min(lon),max(lon) from refs join nodes on nodes.id=refs.node group by refs.way')
+                db.execute('insert into way_boxes select refs.way,min(lat),max(lat),case when max(lon)-min(lon)>180 then -180 else min(lon) end,case when max(lon)-min(lon)>180 then 180 else max(lon) end from refs join nodes on nodes.id=refs.node group by refs.way')
                 db.execute('insert into meta values(?)',(version,));db.commit()
             st=self.pbf.stat();actual=sha256(canonical([self.SCHEMA,str(self.pbf.resolve()),st.st_size,st.st_mtime_ns])).hexdigest()
             if actual!=version:raise ValueError('PBF changed during indexing')
@@ -263,10 +272,19 @@ class PBFIndex:
             s,w,n,e=bbox
             with sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro',uri=True) as db:
                 db.execute('create temp table selected(id integer primary key)')
-                # Bounding boxes conservatively include crossing ways even
-                # when neither endpoint lies inside the tile. Full ways are
-                # retained; false-positive boxes cost storage, not routes.
+                # R-tree candidates include crossing ways even when neither
+                # endpoint lies inside; test each original OSM segment.
                 db.execute('insert or ignore into selected select id from way_boxes where minlat<=? and maxlat>=? and minlon<=? and maxlon>=?',(n,s,e,w))
+                keep=set();prev=None;previous=None
+                for j,(wid,lon,lat) in enumerate(db.execute('select refs.way,nodes.lon,nodes.lat from selected join refs on selected.id=refs.way left join nodes on nodes.id=refs.node order by refs.way,refs.seq')):
+                    if cancel and j%4096==0:cancel()
+                    if wid!=previous:prev=None;previous=wid
+                    if lon is None:
+                        keep.add(wid);prev=None;continue
+                    point=(lon,lat)
+                    if w<=lon<=e and s<=lat<=n or prev is not None and (abs(prev[0]-lon)>180 or segment_hits(prev,point,bbox)):keep.add(wid)
+                    prev=point
+                db.executemany('delete from selected where id=?',[(wid,) for (wid,) in db.execute('select id from selected') if wid not in keep])
                 rels=[json.loads(r[0]) for r in db.execute('select distinct rels.data from rels join members on rels.id=members.rel join selected on selected.id=members.way')]
                 db.executemany('insert or ignore into selected values(?)',((m['ref'],) for r in rels for m in r['members'] if m['type']=='way'))
                 if cancel:cancel()

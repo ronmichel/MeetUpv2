@@ -26,3 +26,15 @@ The optimized/unoptimized runs reproduced the same ETA (about 19.44 s). Snapshot
 * Traffic uses a pinned snapshot, monotone cost vectors, a static shortcut, directed lazy vector matching and a conservative one-way green-raster interval. It uses sequential requests in batches of at most three; the more advanced expired-witness prefetch, full incremental matching optimization and confirmed-closure GPS relocation to a different verified road still require work. Zero-drive egress is evaluated for a valid stationary target. A nominal route is retained when it is faster than a verified upper route; missing traffic remains a free-flow estimate and evaluated unmonitored roads are not marked missing. This deliberately preserves the separate nominal ETA semantics from the hotfix.
 * The PBF decoder/index was tested with an actual synthetic binary PBF fixture, not a full regional extract. No real TomTom credentials, live OSM HTTP, or Home Assistant runtime are available in the local test environment. HA setup and entity behavior require CI/runtime integration testing. Cancellation is cooperative; no claim of an OS-level hard wall-clock guarantee.
 * No release tag is created from this initial development commit. Use a separate HA test environment before installing on a production system.
+
+## P0 real-world hardening (development branch)
+
+The initial benchmark above is historical, not a measurement of the new code.
+
+- Access/kerbs, motorroad stops, tagged speed formats and scoped restrictions are handled in the existing compiler. Unsupported via-way/conditional restrictions remain a conservative approximation with diagnostics; conditional certificates describe the compiled restriction model, not unrestricted real-world optimality. Destination access is relaxed for routing.
+- PBF uses a selective two-pass SQLite build, batched inserts, R-tree way bounding boxes and segment checks; a matching coverage sidecar can be detected. The background index is optional and Overpass is used while it builds.
+- Map extension uses a ranked frontier batch and remains pending on exhausted refresh/acquisition budgets. A separate bounded Dijkstra on relaxed loaded graph labels strengthens the open-incidence floor; the physical bound remains independent of the model. The projected 2D grid is conservative and may fail open.
+- Fixed Car target fields stop after the relevant target nodes settle; fixed Taxi sensitivity shares the reverse field, with the original 0.5 s deadline. Traffic matching uses a per-run segment grid and sparse cost overrides. Endpoint closure spill remains ambiguous, not verified open.
+- HA mode/speed/source/traffic changes preserve the engine; source listeners, recorder exclusions, device metadata, services and German configuration translation are present.
+
+Real regional PBF indexing, live TomTom/Overpass, HA runtime behavior and large-city benchmarks still require verification. The local Git clone was unavailable during this change; CI is the executable regression gate. No production release is implied.

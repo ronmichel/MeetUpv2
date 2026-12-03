@@ -37,7 +37,8 @@ async def _reload(hass,entry):
     slots={'sources','modes','speeds','traffic'}
     changed={k for k in new.keys()|coordinator.settings.keys() if new.get(k)!=coordinator.settings.get(k)}
     if changed<=slots and len(new['sources'])==coordinator.count:
-        await coordinator.apply_slots(new)
+        coordinator.apply_slots(new)
+        await coordinator.async_request_refresh()
     else:await hass.config_entries.async_reload(entry.entry_id)
 
 

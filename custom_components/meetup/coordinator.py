@@ -43,12 +43,12 @@ class MeetingCoordinator(DataUpdateCoordinator):
     def close(self):
         self.cancel()
         if self._unsub_sources:self._unsub_sources();self._unsub_sources=None
-    async def apply_slots(self,settings):
+    @callback
+    def apply_slots(self,settings):
         old=self.slots;self.cancel();self._last_input=None;self.settings=settings
         self.slots=tuple(settings['sources']);self.modes=tuple(settings['modes']);self.speeds=tuple(settings['speeds']);self.traffic=tuple(settings['traffic'])
         if old!=self.slots:self.bind_sources()
         self.async_update_listeners()
-        await self.async_request_refresh()
     async def recalculate(self,clear=False):
         self.cancel();self._last_input=None
         if clear:
@@ -117,5 +117,6 @@ class MeetingCoordinator(DataUpdateCoordinator):
         opts=dict(self.entry.options);values=list(getattr(self,{'sources':'slots','modes':'modes','speeds':'speeds','traffic':'traffic'}[key]));values[i]=value;opts[key]=values
         settings={**self.entry.data,**opts}
         # Apply in memory before notifying config-entry listeners.
-        await self.apply_slots(settings)
+        self.apply_slots(settings)
         self.hass.config_entries.async_update_entry(self.entry,options=opts)
+        await self.async_request_refresh()
