@@ -9,7 +9,7 @@ from custom_components.meetup.proximity import Position
 from test_core import xy
 
 
-def test_stationary_shortcut_and_jitter_without_executor(monkeypatch):
+def load_coordinator(monkeypatch):
     # Load the actual coordinator with only the HA base classes stubbed.
     modules={}
     for name in ('homeassistant','homeassistant.helpers','homeassistant.helpers.update_coordinator','homeassistant.helpers.event','homeassistant.core'):
@@ -21,9 +21,14 @@ def test_stationary_shortcut_and_jitter_without_executor(monkeypatch):
     path=Path(__file__).resolve().parents[1]/'custom_components/meetup/coordinator.py'
     spec=importlib.util.spec_from_file_location('custom_components.meetup._offline_coordinator',path)
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    return module
+
+
+def test_stationary_shortcut_and_jitter_without_executor(monkeypatch):
+    module=load_coordinator(monkeypatch)
     c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
     snapshot=((Position(xy(0),'car',1.4,5.),Position(xy(100),'taxi',1.4,5.)),(True,True))
-    c._last_input=snapshot;c._last_calculated=monotonic();c._generation=0;c._closed=False;c.slots=('a','b')
+    c._last_input=snapshot;c._last_calculated=monotonic();c._generation=0;c._closed=False;c.slots=('a','b');c.count=2
     c._engine_lock=RLock();c.settings={'movement_m':5.,'traffic_refresh_stationary':False}
     c.data=dict(route_available=True,search_pending=False,travel_seconds=100.,individual_seconds=[100.,80.],latitude=48.,longitude=11.)
     calls=[]
@@ -42,3 +47,57 @@ def test_stationary_shortcut_and_jitter_without_executor(monkeypatch):
         data=await c._async_update_data()
         assert data['travel_seconds']==100. and calls==['check_map']
     asyncio.run(run())
+
+
+def test_dynamic_slots_invalidate_before_publishing_and_preserve_preferences(monkeypatch):
+    from custom_components.meetup.presentation import slot_settings,UNASSIGNED
+    module=load_coordinator(monkeypatch)
+    c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
+    settings=slot_settings(dict(sources=['person.a','person.b','person.c','person.d'],source_count=2,modes=['walking','car','taxi','stationary'],speeds=[5,4,3,2],traffic=[False,True,True,False]))
+    c.entry=SimpleNamespace(data=settings,options={},entry_id='entry')
+    c.settings=settings;c.slots=tuple(settings['sources']);c.count=2;c.modes=tuple(settings['modes']);c.speeds=tuple(settings['speeds']);c.traffic=tuple(settings['traffic'])
+    c.data={'route_available':True,'paths':['old a','old b'],'individual_seconds':[1,2]}
+    c._last_input='old';c._generation=0;c._event=module.Event();c._closed=False;c._engine=object()
+    events=[]
+    c.bind_sources=lambda:events.append('bind')
+    c.sync_visibility=lambda:events.append('visibility')
+    def publish(data):
+        assert c.count in (2,4)
+        assert not data['route_available'] and 'paths' not in data and 'individual_seconds' not in data
+        c.data=data;events.append('publish')
+    c.async_set_updated_data=publish
+    async def refresh():events.append('refresh')
+    c.async_request_refresh=refresh
+    def persist(entry,options):entry.options=options;events.append('persist')
+    c.hass=SimpleNamespace(config_entries=SimpleNamespace(async_update_entry=persist))
+    async def run():
+        await c.update_count(4)
+        assert c.count==4 and c.modes[2:] == ('taxi','stationary') and c.speeds[2:]==(3,2)
+        assert events==['bind','visibility','publish','persist','refresh']
+        await c.update_count(2);await c.update_count(4)
+        assert c.traffic[2] and c.slots[3]=='person.d'
+        await c.update_slot('sources',2,UNASSIGNED)
+        assert c.data['status']=='waiting_for_sources'
+        assert c._last_input is None
+        await c.update_slot('modes',0,'taxi')
+        assert c.modes[0]=='taxi' and not c.data['route_available']
+    asyncio.run(run())
+
+
+def test_gps_age_zone_and_draft_snapshot(monkeypatch):
+    from datetime import datetime,timezone,timedelta
+    from custom_components.meetup.presentation import UNASSIGNED
+    module=load_coordinator(monkeypatch)
+    c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
+    old=datetime.now(timezone.utc)-timedelta(seconds=100)
+    states={k:SimpleNamespace(state='home',attributes={'latitude':48.,'longitude':11.,'gps_accuracy':5},last_updated=old,last_reported=old) for k in ('person.a','zone.home')}
+    c.hass=SimpleNamespace(states=SimpleNamespace(get=states.get))
+    c.count=2;c.slots=('person.a','zone.home',UNASSIGNED,UNASSIGNED);c.modes=('walking',)*4;c.speeds=(5.,)*4;c.traffic=(False,)*4
+    c.settings={'max_gps_age_seconds':60}
+    assert c.source_position(0) is not None and c.source_position(0,check_age=True) is None
+    assert c.source_position(1,check_age=True).stationary
+    assert c.snapshot() is None and c.waiting()['gps_stale_sources']==['person.a']
+    c.settings['max_gps_age_seconds']=0
+    assert len(c.snapshot()[0])==2
+    c.slots=(UNASSIGNED,*c.slots[1:])
+    assert c.snapshot() is None and c.waiting()['status']=='waiting_for_sources'

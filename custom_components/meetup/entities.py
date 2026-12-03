@@ -26,7 +26,6 @@ class Base(CoordinatorEntity):
     def __init__(self,c,key,name,index=None):
         super().__init__(c);self.i=index;self._attr_unique_id=f'{c.entry.entry_id}_{key}'+(f'_{index+1}' if index is not None else '')
         self._attr_device_info=DeviceInfo(identifiers={(DOMAIN,c.entry.entry_id)},name='MeetUp',model='MeetUp v2')
-        self.label=name
         self._attr_name='MeetUp '+name+(f' {index+1}' if index is not None else '')
         self._attr_entity_registry_visible_default=index is None or index<c.count
         self._attr_suggested_object_id='meetup_'+key+(f'_{index+1}' if index is not None else '')
@@ -68,6 +67,9 @@ class Metric(Base,SensorEntity):
     @property
     def extra_state_attributes(self):
         base=super().extra_state_attributes or {}
+        if self.key=='position_quality' and self.active:
+            p=self.coordinator.source_position(self.i)
+            return {**base,'gps_accuracy_m':p.accuracy if p else None}
         if self.key=='path_km' and self.active:
             base['attribution']=ATTRIBUTION
             geo=self.field('paths');base['geojson']=geo
@@ -100,7 +102,7 @@ class SlotSelect(Base,SelectEntity):
             return [UNASSIGNED]+sorted({s.entity_id for s in c.hass.states.async_all() if s.domain in ('person','device_tracker','zone') and not ((entry:=registry.async_get(s.entity_id)) and entry.platform==DOMAIN) and (s.entity_id==c.slots[self.i] or s.entity_id not in c.slots)}|({c.slots[self.i]}-{UNASSIGNED}))
         return ['stationary'] if c.slots[self.i].startswith('zone.') else ['stationary','walking','car','taxi']
     @property
-    def available(self):return self.active
+    def available(self):return self.active and (self.kind=='sources' or self.coordinator.slots[self.i]!=UNASSIGNED)
     @property
     def icon(self):return 'mdi:account-location' if self.kind=='sources' else MODE_ICONS.get(self.current_option,'mdi:map-marker')
     @property

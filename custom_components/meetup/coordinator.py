@@ -34,7 +34,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
     def cancel(self):self._generation+=1;self._event.set()
     @callback
     def _source_changed(self,event):
-        if not self._closed and self.changed(self._last_input,self.snapshot()):self.hass.async_create_task(self.async_request_refresh())
+        if not self._closed and (self._last_input is None or self.changed(self._last_input,self.snapshot())):self.hass.async_create_task(self.async_request_refresh())
     def bind_sources(self):
         if self._unsub_sources:self._unsub_sources()
         sources=[s for s in self.slots[:self.count] if s!=UNASSIGNED]
@@ -103,7 +103,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if self._closed:self._close_engine(engine)
         return engine
     def source_position(self,i,*,check_age=False):
-        if i>=self.count:return None
+        if not 0<=i<self.count:return None
         entity=self.slots[i];state=self.hass.states.get(entity)
         if state is None or state.state in ('unknown','unavailable'):return None
         a=state.attributes
@@ -178,6 +178,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 if generation!=self._generation:raise SearchSuperseded
                 if self.changed(snap,self.snapshot()):
                     if self.snapshot() is None:return self.waiting()
+                    if not result.get('route_available') and self.data and self.data.get('route_available'):
+                        return {**self.data,'gps_snapshot_superseded':True}
                     result['gps_snapshot_superseded']=True
             self._last_input=snap;self._last_calculated=monotonic()
             result['source_points']=[p.point for p in snap[0]];result['travel_modes']=[p.mode for p in snap[0]]
@@ -188,14 +190,20 @@ class MeetingCoordinator(DataUpdateCoordinator):
         except (OSError,ValueError) as exc:raise UpdateFailed(type(exc).__name__) from None
     async def update_slot(self,key,i,value):
         if not 0<=i<self.count:raise ValueError('invalid slot')
+        if key=='sources' and value!=UNASSIGNED:
+            from homeassistant.helpers import entity_registry as er
+            entry=er.async_get(self.hass).async_get(value)
+            if entry and entry.platform=='meetup':raise ValueError('MeetUp source cycle')
         opts=dict(self.entry.options);values=list(getattr(self,{'sources':'slots','modes':'modes','speeds':'speeds','traffic':'traffic'}[key]));values[i]=value;opts[key]=values
         await self.update_settings(opts)
     async def update_count(self,count):
         if count not in (2,3,4):raise ValueError('invalid participant count')
+        if count==self.count:return
         await self.update_settings({**self.entry.options,'source_count':int(count)})
     async def update_settings(self,opts):
         settings=slot_settings({**self.entry.data,**opts})
         # Apply in memory before notifying config-entry listeners.
+        if settings==self.settings:return
         self.apply_slots(settings)
         self.hass.config_entries.async_update_entry(self.entry,options={**opts,**{k:settings[k] for k in ('sources','source_count','modes','speeds','traffic')}})
         await self.async_request_refresh()

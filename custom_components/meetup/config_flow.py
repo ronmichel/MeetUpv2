@@ -11,7 +11,7 @@ from homeassistant.helpers import entity_registry as er
 def schema(defaults=None,*,setup=True):
     d=defaults or {}
     def opt(key,value):return vol.Optional(key,default=d.get(key,value))
-    sources={vol.Optional('sources',default=[]):selector.EntitySelector(selector.EntitySelectorConfig(domain=['person','device_tracker','zone'],multiple=True)),opt('source_count',2):vol.All(vol.Coerce(int),vol.Range(min=2,max=4))} if setup else {}
+    sources={vol.Optional('sources',default=d.get('sources',[])):selector.EntitySelector(selector.EntitySelectorConfig(domain=['person','device_tracker','zone'],multiple=True)),opt('source_count',2):vol.All(vol.Coerce(int),vol.Range(min=2,max=4))} if setup else {}
     return vol.Schema({**sources,
         opt('max_snap',100):vol.All(vol.Coerce(float),vol.Range(min=1,max=1000)),
         opt('car_gps_recovery_m',500):vol.All(vol.Coerce(float),vol.Range(min=0,max=2000)),
