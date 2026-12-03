@@ -4,19 +4,22 @@ from urllib.parse import urlsplit
 from homeassistant import config_entries
 from homeassistant.helpers import selector
 from . import DOMAIN
+from .presentation import slot_settings,UNASSIGNED,SLOTS
+from homeassistant.helpers import entity_registry as er
 
 
-def schema(defaults=None):
+def schema(defaults=None,*,setup=True):
     d=defaults or {}
     def opt(key,value):return vol.Optional(key,default=d.get(key,value))
-    return vol.Schema({
-        vol.Required('sources',default=d.get('sources',[])):selector.EntitySelector(selector.EntitySelectorConfig(domain=['person','device_tracker','zone'],multiple=True)),
+    sources={vol.Optional('sources',default=[]):selector.EntitySelector(selector.EntitySelectorConfig(domain=['person','device_tracker','zone'],multiple=True)),opt('source_count',2):vol.All(vol.Coerce(int),vol.Range(min=2,max=4))} if setup else {}
+    return vol.Schema({**sources,
         opt('max_snap',100):vol.All(vol.Coerce(float),vol.Range(min=1,max=1000)),
         opt('car_gps_recovery_m',500):vol.All(vol.Coerce(float),vol.Range(min=0,max=2000)),
         opt('target_recovery_m',500):vol.All(vol.Coerce(float),vol.Range(min=0,max=2000)),
         opt('optimization_tolerance',10):vol.All(vol.Coerce(float),vol.Range(min=0,max=300)),
         opt('max_area',400):vol.All(vol.Coerce(float),vol.Range(min=1,max=4096)),
         opt('refresh_seconds',15):vol.All(vol.Coerce(int),vol.Range(min=5,max=3600)),
+        opt('max_gps_age_seconds',0):vol.All(vol.Coerce(int),vol.Range(min=0,max=86400)),
         opt('movement_m',5):vol.All(vol.Coerce(float),vol.Range(min=0,max=100)),
         opt('pbf_path',''):str,opt('pbf_coverage',''):str,opt('pbf_index_dir',''):str,
         opt('cache_days',7):vol.All(vol.Coerce(int),vol.Range(min=1,max=90)),
@@ -38,7 +41,9 @@ def schema(defaults=None):
 
 
 def error(data,hass,exclude=None):
-    if not (2<=len(data['sources'])<=4 and len(set(data['sources']))==len(data['sources']) and (not data.get('pbf_coverage') or bool(data.get('pbf_path')))):return 'invalid_sources'
+    sources=[s for s in data.get('sources',()) if s!=UNASSIGNED]
+    registry=er.async_get(hass)
+    if len(sources)>SLOTS or len(set(sources))!=len(sources) or any((entry:=registry.async_get(s)) and entry.platform==DOMAIN for s in sources) or data.get('pbf_coverage') and not data.get('pbf_path'):return 'invalid_sources'
     urls=[data.get('overpass_url','')]
     if data.get('overpass_fallbacks','auto')!='auto':urls.extend(x.strip() for x in data.get('overpass_fallbacks','').split(',') if x.strip())
     try:
@@ -58,7 +63,7 @@ class MeetUpConfigFlow(config_entries.ConfigFlow,domain=DOMAIN):
     async def async_step_user(self,user_input=None):
         problem=error(user_input,self.hass) if user_input is not None else None
         if user_input is not None and not problem:
-            n=len(user_input['sources']);user_input.update(modes=['walking']*n,speeds=[5.]*n,traffic=[False]*n)
+            user_input=slot_settings(user_input)
             return self.async_create_entry(title='MeetUp',data=user_input)
         return self.async_show_form(step_id='user',data_schema=schema(user_input),errors={'base':problem} if problem else {})
     @staticmethod
@@ -67,11 +72,8 @@ class MeetUpConfigFlow(config_entries.ConfigFlow,domain=DOMAIN):
 
 class MeetUpOptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(self,user_input=None):
-        old={**self.config_entry.data,**self.config_entry.options}
-        problem=error(user_input,self.hass,self.config_entry.entry_id) if user_input is not None else None
+        old=slot_settings({**self.config_entry.data,**self.config_entry.options})
+        problem=error({**old,**user_input},self.hass,self.config_entry.entry_id) if user_input is not None else None
         if user_input is not None and not problem:
-            n=len(user_input['sources'])
-            for k,default in (('modes','walking'),('speeds',5.),('traffic',False)):
-                user_input[k]=(list(old.get(k,()))+[default]*n)[:n]
-            return self.async_create_entry(title='',data=user_input)
-        return self.async_show_form(step_id='init',data_schema=schema(user_input or old),errors={'base':problem} if problem else {})
+            return self.async_create_entry(title='',data=slot_settings({**old,**user_input}))
+        return self.async_show_form(step_id='init',data_schema=schema(user_input or old,setup=False),errors={'base':problem} if problem else {})

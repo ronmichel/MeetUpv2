@@ -2,10 +2,28 @@
 from datetime import datetime,timezone,timedelta
 from math import isfinite
 
+SLOTS=4
+UNASSIGNED='__unassigned__'
+
+
+def slot_settings(settings):
+    out=dict(settings);out['source_count']=int(out.get('source_count',max(2,len(out.get('sources',())))))
+    if not 2<=out['source_count']<=SLOTS:raise ValueError('invalid participant count')
+    for key,default in (('sources',UNASSIGNED),('modes','walking'),('speeds',5.),('traffic',False)):
+        out[key]=(list(out.get(key,()))+[default]*SLOTS)[:SLOTS]
+    assigned=[s for s in out['sources'] if s!=UNASSIGNED]
+    if len(assigned)!=len(set(assigned)):raise ValueError('duplicate sources')
+    return out
+
+
+def pending_data(status='gps_changed_recalculating',**attrs):
+    return dict(status=status,route_available=False,search_pending=True,**attrs)
+
 TRAFFIC_ERRORS={'no_api_key':'traffic_api_key_missing','auth_disabled':'traffic_auth_failed','http_401':'traffic_auth_failed','http_403':'traffic_auth_failed','request_budget':'waiting_for_traffic_budget','download_budget':'waiting_for_traffic_budget','backoff':'waiting_for_traffic_retry','http_429':'waiting_for_traffic_retry','osm_first':'waiting_for_osm_tiles','cache_only':'waiting_for_traffic_cache','refresh_limit':'waiting_for_traffic_limit','time_limit':'waiting_for_traffic_limit','budget_ledger_error':'traffic_budget_error','fetch_error':'traffic_download_failed','invalid_traffic_payload':'traffic_download_failed','cache_not_permitted':'traffic_cache_not_permitted'}
 
 
 def schedule(data,stationary,previous=None,now=None):
+    data={k:v for k,v in data.items() if k not in ('schedule_reference_timestamp','meeting_timestamp','departure_timestamps')}
     times=data.get('individual_seconds');n=len(stationary)
     if times is None or len(times)!=n or any(not isfinite(t) for t in times):return {**data,'departure_statuses':[None]*n,'departure_delays_seconds':[None]*n}
     U=max(times);delays=[None if s else max(0.,U-t) for s,t in zip(stationary,times)]
