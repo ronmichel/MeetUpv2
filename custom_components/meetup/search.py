@@ -32,8 +32,9 @@ class SearchEngine:
     def _invalidate_graph_memos(self):
         self.key=None;self.network=None;self.guard=None;self.open_index=None;self.static_memo=None;self.proof_memo=None
     def clear(self):
-        self.records.clear();self._invalidate_graph_memos();self.previous_point=None;self.previous_modes=None;self.previous_vehicle.clear();self.provider.disk.clear();self.prepared.clear()
+        self.records.clear();self.provider.disk.protect(());self._invalidate_graph_memos();self.previous_point=None;self.previous_modes=None;self.previous_vehicle.clear();self.provider.disk.clear();self.prepared.clear()
     def activate(self,cancel=None):
+        self.provider.disk.protect(self.records)
         key=records_key(self.records)
         if self.key==key:return
         if cancel:cancel()
@@ -91,7 +92,7 @@ class SearchEngine:
             if r is not None:self.records[k]=r
             elif k in seeds and old is None:missing.append(k)
         if missing:return dict(status='waiting_for_osm_tiles',route_available=False,search_pending=True,missing_tiles=len(missing),reason=reason)
-        remaining=max(0,max_extensions)
+        remaining=max(0,max_extensions);repair_budget=2
         previous=tuple(self.previous_vehicle.get(source_ids[i]) for i in mobile) if len(source_ids)==len(positions) else ()
         enabled=tuple(flags[i] and positions[i].mode in ('car','taxi') for i in mobile)
         session=TrafficSession(self.client.begin()) if any(enabled) and self.client is not None else None
@@ -99,6 +100,16 @@ class SearchEngine:
         while True:
             if cancel:cancel()
             coverage=Coverage(frozenset(self.records));self.activate(cancel)
+            if repair_budget and not self.network.clean and any(x.startswith('conflicting_') for x in self.network.issues):
+                seen={};conflicts=set()
+                for k,record in self.records.items():
+                    for x in record.elements:
+                        identity=(x['type'],x['id']);prior=seen.setdefault(identity,(k,x))
+                        if prior[1]!=x:conflicts.update((prior[0],k))
+                for k in sorted(conflicts)[:repair_budget]:
+                    repair_budget-=1;r=self.provider.repair(k,cache_only=cache_only,cancel=cancel)
+                    if r is not None:self.records[k]=r
+                self.activate(cancel)
             sources=();target=None;meta={}
             try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel,previous)
             except SnapError as e:result=None;reason=str(e)
@@ -197,7 +208,7 @@ class SearchEngine:
                 try:r=self.provider.get(k,cache_only=cache_only,cancel=cancel)
                 except (OSError,ValueError) as e:r=None;reason=str(e)
                 if r is None:continue
-                self.records[k]=r;area+=tile_area(k);loaded+=1
+                self.records[k]=r;self.provider.disk.protect(self.records);area+=tile_area(k);loaded+=1
             if not loaded:
                 reason=reason or 'osm_unavailable';blocked=True;continue
             reason=None

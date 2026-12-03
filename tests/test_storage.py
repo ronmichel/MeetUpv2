@@ -108,3 +108,23 @@ def test_pbf_segment_intersection_includes_boundary_and_rejects_bbox_false_posit
     assert segment_hits((-1.,.5),(2.,.5),box)
     assert segment_hits((-1.,0.),(0.,0.),box)
     assert not segment_hits((-1.,.5),(.5,2.),box)
+
+def test_lru_preserves_active_tiles_across_instances(tmp_path):
+    a=TileDisk(tmp_path,max_mib=0);b=TileDisk(tmp_path,max_mib=0)
+    a.protect({(1,1)});a.write(TileRecord((1,1),(),time.time(),'test'))
+    b.write(TileRecord((1,2),(),time.time(),'test'))
+    b.write(TileRecord((1,3),(),time.time(),'test'))
+    assert a.read((1,1)) is not None and b.read((1,2)) is None
+    a.protect(());b.prune();assert a.read((1,1)) is None
+
+
+def test_overpass_retry_after_persists(tmp_path,monkeypatch):
+    from custom_components.meetup.overpass import OverpassPool,retry_after
+    from email.utils import formatdate
+    assert retry_after('120')==120
+    assert 58<=retry_after(formatdate(time.time()+60,usegmt=True))<=60
+    budget=Budget(tmp_path/'budget.json')
+    url='https://example.com/api'
+    p=OverpassPool([url],budget);p._mark(url,120)
+    assert OverpassPool([url],budget)._state()[url][0]>=time.time()+119
+    with pytest.raises(FetchDeferred,match='overpass_cooldown'):OverpassPool([url],budget).tile((0,0,1,1))
