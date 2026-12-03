@@ -14,7 +14,7 @@ from .presentation import schedule
 from .tiles import TileDisk,TileProvider
 from .prepared import PreparedDisk
 from .pbf import PBFIndex
-from .overpass import Budget,OverpassPool
+from .overpass import Budget,OverpassPool,overpass_endpoints
 from .traffic.client import TrafficClient
 from .search import SearchEngine
 
@@ -43,8 +43,14 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._unsub_sources=async_track_state_change_event(self.hass,list(self.slots),self._source_changed)
     def close(self):
         self._closed=True;self.cancel()
-        if self._engine and self._engine.provider.pbf:self._engine.provider.pbf.close()
+        engine,self._engine=self._engine,None
+        if engine:self._close_engine(engine)
+
         if self._unsub_sources:self._unsub_sources();self._unsub_sources=None
+    @staticmethod
+    def _close_engine(engine):
+        if engine.client:engine.client.close()
+        if engine.provider.pbf:engine.provider.pbf.close()
     @callback
     def apply_slots(self,settings):
         old=self.slots;self.cancel();self._last_input=None;self.settings=settings
@@ -74,12 +80,12 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 name=sha256((str(path.resolve())+'\0'+str(coverage.resolve() if coverage else '')).encode()).hexdigest()[:16]
                 pbf=PBFIndex(path,directory/f'pbf-{name}.sqlite',coverage);pbf.start()
             except (OSError,ValueError):_LOGGER.warning('Local PBF unavailable; using Overpass fallback')
-        endpoints=[self.settings.get('overpass_url') or 'https://overpass-api.de/api/interpreter']
-        fallback=self.settings.get('overpass_fallbacks','auto')
-        endpoints+=['https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter'] if fallback=='auto' else [u.strip() for u in fallback.split(',') if u.strip()]
-        pool=OverpassPool(tuple(dict.fromkeys(endpoints)),Budget(root/'overpass-budget.json',int(self.settings.get('overpass_requests',24)),int(self.settings.get('overpass_bytes',10*1024*1024))),max_response_mib=self.settings.get('max_response_mib',10))
-        client=TrafficClient.shared(self.settings['tomtom_key'],root,vector_limit=int(self.settings.get('traffic_vector_limit',190000)),raster_limit=int(self.settings.get('traffic_raster_limit',190000)),reset_day=int(self.settings.get('traffic_reset_day',1)),strategy=self.settings.get('traffic_strategy','vector'),zoom=int(self.settings.get('traffic_zoom',13)),ttl=int(self.settings.get('traffic_ttl',300))) if self.settings.get('tomtom_key') else None
-        return SearchEngine(TileProvider(TileDisk(root,self.settings.get('cache_max_mib',256)),pool,pbf,self.settings.get('cache_days',7)*86400),PreparedDisk(entry_root),client)
+        endpoints=overpass_endpoints(self.settings.get('overpass_url'),self.settings.get('overpass_fallbacks','auto'))
+        pool=OverpassPool(endpoints,Budget(root/'overpass-budget.json',int(self.settings.get('overpass_requests',24)),int(self.settings.get('overpass_bytes',10*1024*1024))),max_response_mib=self.settings.get('max_response_mib',10))
+        client=TrafficClient.shared(self.settings['tomtom_key'],root,entry_id=self.entry.entry_id,vector_limit=int(self.settings.get('traffic_vector_limit',190000)),raster_limit=int(self.settings.get('traffic_raster_limit',190000)),reset_day=int(self.settings.get('traffic_reset_day',1)),strategy=self.settings.get('traffic_strategy','vector'),zoom=int(self.settings.get('traffic_zoom',13)),ttl=int(self.settings.get('traffic_ttl',300))) if self.settings.get('tomtom_key') else None
+        engine=SearchEngine(TileProvider(TileDisk(root,self.settings.get('cache_max_mib',256)),pool,pbf,self.settings.get('cache_days',7)*86400),PreparedDisk(entry_root),client)
+        if self._closed:self._close_engine(engine)
+        return engine
     def snapshot(self):
         positions=[]
         for i,entity in enumerate(self.slots):
@@ -98,18 +104,21 @@ class MeetingCoordinator(DataUpdateCoordinator):
             positions.append(Position(p,mode,self.speeds[i]/3.6,accuracy,zone))
         return tuple(positions),tuple(self.traffic)
     async def _async_update_data(self):
+        if self._closed:return dict(status='gps_changed_recalculating',route_available=False)
         snap=self.snapshot()
         if snap is None:return dict(status='waiting_for_gps',route_available=False)
         generation=self._generation;source_ids=self.slots;self._event=Event();event=self._event
         def check():
             if event.is_set():raise SearchSuperseded
         if self._engine is None:
-            self._engine=await self.hass.async_add_executor_job(self._build)
+            engine=await self.hass.async_add_executor_job(self._build)
             if self._closed:
-                if self._engine.provider.pbf:self._engine.provider.pbf.close()
+                self._close_engine(engine)
                 return dict(status='gps_changed_recalculating',route_available=False)
+            self._engine=engine
+        engine=self._engine
         def calculate(snapshot,cache_only):
-            with self._engine_lock:return self._engine.calculate(*snapshot,radius=float(self.settings.get('max_snap',100)),car_recovery=float(self.settings.get('car_gps_recovery_m',500)),target_recovery=float(self.settings.get('target_recovery_m',500)),max_area=float(self.settings.get('max_area',400)),tolerance=float(self.settings.get('optimization_tolerance',10)),cache_only=cache_only,cancel=check,source_ids=source_ids)
+            with self._engine_lock:return engine.calculate(*snapshot,radius=float(self.settings.get('max_snap',100)),car_recovery=float(self.settings.get('car_gps_recovery_m',500)),target_recovery=float(self.settings.get('target_recovery_m',500)),max_area=float(self.settings.get('max_area',400)),tolerance=float(self.settings.get('optimization_tolerance',10)),cache_only=cache_only,cancel=check,source_ids=source_ids)
         def changed(a,b):
             return b is None or a[1]!=b[1] or any(x.mode!=y.mode or x.walking_mps!=y.walking_mps or x.accuracy!=y.accuracy or distance(x.point,y.point)>float(self.settings.get('movement_m',5)) for x,y in zip(a[0],b[0]))
         try:

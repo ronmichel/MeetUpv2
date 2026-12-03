@@ -105,7 +105,9 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
                     if kind=='raster' or k in matcher.tiles(a):observations[a]=matcher.observe(a,run)
         except FetchDeferred as exc:
             reason=session.failure=str(exc)
-            if reason=='request_budget':session.exhausted.add(kind);continue
+            if reason=='request_budget':
+                session.exhausted.add(kind)
+                if strategy in ('hybrid','raster_first'):continue
             break
     # Recompute after the final pinned acquisition, even if a later tile
     # hit quota. No replacing an expired tile in this Run.
