@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from heapq import heappop,heappush
 from itertools import combinations,product
 from math import floor,inf,isfinite,sqrt
-from .tile_grid import CAR_CAP,R,distance,interpolate,vector
+from .tile_grid import CAR_CAP,R,distance,interpolate,vector,cross,dot,unit
 from .csr_overlay import TransferOverlay
 from .ride_adapter import CarTaxiAdapter
 from .zone_approach import ZoneApproach
@@ -115,44 +115,117 @@ class Labels:
 
 
 def _grid(overlay,labels,sources,U,*,cell=250.,budget=60000,cancel=None):
-    """Conservative chord-space reachability intersection for all participants.
-
-    Cover the ENTIRE spherical segment with a midpoint ball, then dilate
-    possible Taxi alighting positions by the remaining walking horizon.
-    No endpoint-only rasterization or latitude-dependent scaling.
-    """
+    """Conservative 2D orthogonal projection, aggregated before dilation."""
     if not isfinite(U):return None,None
+    radial=vector(sources[0].point);east=unit(cross((0.,0.,1.),radial))
+    if not any(east):east=(1.,0.,0.)
+    north=unit(cross(radial,east))
+    def xy(p):
+        v=vector(p);return R*dot(v,east),R*dot(v,north)
     domains=[];work=0
-    def add(out,p,r):
-        nonlocal work
-        x=tuple(v*R for v in vector(p));r+=1e-3
-        ranges=[range(floor((v-r)/cell),floor((v+r)/cell)+1) for v in x]
-        count=len(ranges[0])*len(ranges[1])*len(ranges[2]);work+=count
-        if work>budget:return False
-        out.update(product(*ranges));return True
     for lab,src in zip(labels,sources):
-        out=set()
+        support={}
+        def add(p,r,reach=0.):
+            nonlocal work
+            x,y=xy(p);r+=1e-3
+            a,b=floor((x-r)/cell),floor((x+r)/cell)
+            c,d=floor((y-r)/cell),floor((y+r)/cell)
+            work+=(b-a+1)*(d-c+1)
+            if work>4*budget:return False
+            for i in range(a,b+1):
+                for j in range(c,d+1):support[i,j]=max(reach,support.get((i,j),0.))
+            return True
         for (kind,n),(t,_) in lab.terminal.items():
-            if t<=U+EPS and not add(out,overlay.point(kind,n),0.):return None,None
-        for key,lines in lab.pieces.items():
+            if t<=U+EPS and not add(overlay.point(kind,n),0.):return None,None
+        for count,(key,lines) in enumerate(lab.pieces.items()):
+            if cancel and count%128==0:cancel()
             a,b=overlay.point_on(key,0.),overlay.point_on(key,1.)
             t=min(min(l.at(0),l.at(1)) for l in lines)
             if t>U+EPS:continue
             reach=src.walking_mps*max(0.,U-t+EPS) if src.mode=='taxi' and any(l.mode=='car' for l in lines) else 0.
-            if not add(out,interpolate(a,b,.5),distance(a,b)/2+reach):return None,None
-            if cancel and work%128==0:cancel()
+            if not add(interpolate(a,b,.5),distance(a,b)/2,reach):return None,None
         for n,(t,_) in lab.alight.items():
-            if t<=U+EPS and not add(out,overlay.point('walk',n),src.walking_mps*max(0.,U-t+EPS)):return None,None
+            if t<=U+EPS and not add(overlay.point('walk',n),0.,src.walking_mps*max(0.,U-t+EPS)):return None,None
+        # The earliest arrival in each support cell gives its maximum
+        # remaining walking reach. Merge row intervals before materializing.
+        rows=defaultdict(list)
+        for count,((i,j),reach) in enumerate(support.items()):
+            if cancel and count%128==0:cancel()
+            k=0 if reach==0. else floor((reach+1e-3)/cell)+1
+            if (2*k+1)**2>budget:return None,None
+            work+=2*k+1
+            if work>4*budget:return None,None
+            for y in range(j-k,j+k+1):rows[y].append((i-k,i+k))
+        out=set()
+        for y,intervals in rows.items():
+            end=-inf
+            for l,r in sorted(intervals):
+                l=max(l,end+1)
+                if l<=r:
+                    if len(out)+r-l+1>budget:return None,None
+                    out.update((x,y) for x in range(l,r+1));end=r
         domains.append(out)
     cells=set.intersection(*domains)
-    if not cells:return None,None # fail open if the known upper cannot be represented
-    # A single bounding box is deliberately weaker than many components,
-    # but has O(1) distance per state and still encloses every candidate.
-    lo=tuple(min(c[i] for c in cells)*cell for i in range(3));hi=tuple((max(c[i] for c in cells)+1)*cell for i in range(3))
+    if not cells:return None,None
+    lo=tuple(min(c[i] for c in cells)*cell for i in range(2));hi=tuple((max(c[i] for c in cells)+1)*cell for i in range(2))
     def meters(p):
-        x=tuple(v*R for v in vector(p))
-        return max(0.,sqrt(sum(max(0.,l-v,v-r)**2 for v,l,r in zip(x,lo,hi)))-1e-3)
+        return max(0.,sqrt(sum(max(0.,l-v,v-r)**2 for v,l,r in zip(xy(p),lo,hi)))-1e-3)
     return meters,len(cells)
+
+
+def first_exit_lower(network,index,sources,target,U,*,max_visits=50000,cancel=None):
+    """Lower arrival labels on a relaxed loaded graph, up to first open node.
+
+    Turns and transfer constraints are relaxed, so labels cannot overstate
+    the real prefix cost. A truncated Dijkstra frontier is a safe lower
+    cutoff, not an unexplored partial minimum. Full-way/stable-snap scope.
+    """
+    from .csr_graph import row
+    if not index.walk and not index.car:return inf
+    overlay=TransferOverlay(network,tuple(a for s in sources for a in s.roots)+(target.attachments if target else ()))
+    opens={'walk':set(index.walk),'car':set(index.car)}
+    caps=[s.walking_mps if s.mode=='walking' else CAR_CAP for s in sources]
+    result=inf
+    for i,src in enumerate(sources):
+        allow_walk=src.mode!='car' or target is not None
+        allow_car=src.mode!='walking'
+        if not (allow_walk and opens['walk'] or allow_car and opens['car']):continue
+        nw=overlay.node_count('walk')
+        labels=array('d',[inf])*(nw+overlay.node_count('car'));heap=[]
+        def offer(kind,n,t):
+            k=n if kind=='walk' else nw+n
+            if t<labels[k] and t<U+EPS:labels[k]=t;heappush(heap,(t,k))
+        for a in src.roots:offer(a.graph,overlay.node(a),a.seconds)
+        best=U;visits=0
+        while heap:
+            t,k=heappop(heap)
+            if t!=labels[k]:continue
+            if t>=best:break
+            if visits>=max_visits:
+                best=min(best,t);break
+            visits+=1
+            if cancel and visits%128==0:cancel()
+            kind,n=('walk',k) if k<nw else ('car',k-nw)
+            if n in opens[kind]:
+                p=overlay.point(kind,n);v=caps[i]
+                if target is not None:f=t+distance(p,target.point)/v*(1-1e-9)
+                else:
+                    f=max(t,max(((v*t+max(0.,distance(p,s.point)-s.free_radius)*(1-1e-9))/(v+caps[j]) for j,s in enumerate(sources) if i!=j),default=0.))
+                best=min(best,f)
+                # First new incidence can only follow this loaded prefix.
+                continue
+            if kind=='walk':
+                for w,_,d,_,_ in overlay.walk_edges(n):offer('walk',w,t+d/src.walking_mps)
+                if allow_car:
+                    w=overlay.other(kind,n)
+                    if w>=0:offer('car',w,t)
+            else:
+                for a in overlay.car_out(n):offer('car',overlay.arc(a)[2],t+overlay.arc_cost(a))
+                if allow_walk:
+                    w=overlay.other(kind,n)
+                    if w>=0:offer('walk',w,t)
+        result=min(result,best)
+    return result
 
 
 def fixed_potential(overlay,target,speed,*,limit=100000,cancel=None):

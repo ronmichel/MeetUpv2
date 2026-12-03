@@ -78,3 +78,13 @@ def test_conditional_model_certification_is_not_global(tmp_path):
     p=proof(network,OpenIndex.build(network,coverage),sources,None,r,coverage,(10.,10.),.01)
     assert p['within_tolerance'] and p['proof_scope']=='conditional_stable_snap_full_way'
     assert not p['global_certified']
+
+def test_first_exit_bound_uses_network_travel_time():
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.solver import first_exit_lower
+    a,b,c=xy(0),xy(1000),xy(100,50)
+    n=compile_network(osm([a,b,c],[((1,2,3),{'maxspeed':'36'})]))
+    source=src(n,a,'car',1.)
+    idx=OpenIndex((),(2,))
+    assert first_exit_lower(n,idx,[source],None,500.)>150.
+    assert first_exit_lower(n,idx,[source],None,500.,max_visits=0)==0.

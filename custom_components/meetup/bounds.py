@@ -49,7 +49,7 @@ class OpenIndex:
         return cls(*(tuple(n for n in range(len(g.osm_id)) if not strictly_covered(g.point(n),coverage.keys)) for g in (network.walk,network.car)))
 
 
-def outside_graph_lower(network,index,sources,target,*,max_visits=50000,cancel=None):
+def outside_graph_lower(network,index,sources,target,*,result=None,max_visits=50000,cancel=None):
     """Conditional first-new-incidence relaxation; visits only open rows.
 
     Include long segment interiors, not just endpoint labels. If the
@@ -75,6 +75,9 @@ def outside_graph_lower(network,index,sources,target,*,max_visits=50000,cancel=N
                     p=interpolate(a,b,(i+.5)/parts)
                     best=min(best,via_lower(sources,caps,free,target,p,g.edge_len[e]/(2*parts)+SAFETY))
             if best<=0:return 0.,True
+    if result is not None and best<result.seconds:
+        from .solver import first_exit_lower
+        best=max(best,first_exit_lower(network,index,sources,target,result.seconds,max_visits=max_visits,cancel=cancel))
     return best,True
 
 
@@ -90,7 +93,7 @@ def snap_covered(network,index,sources,target,coverage,radii):
 def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=None):
     free=tuple(r if s.mode=='car' or any(a.fallback for a in s.roots) else 0. for s,r in zip(sources,radii))
     air=physical_lower(sources,target,free);sealed=snap_covered(network,index,sources,target,coverage,radii)
-    geo=geographic_frontier(sources,target,coverage);graph,complete=outside_graph_lower(network,index,sources,target,cancel=cancel) if sealed else (0.,False)
+    geo=geographic_frontier(sources,target,coverage);graph,complete=outside_graph_lower(network,index,sources,target,result=result,cancel=cancel) if sealed else (0.,False)
     U=result.seconds
     if target is not None:
         clearance=coverage.clearance(target.point)
