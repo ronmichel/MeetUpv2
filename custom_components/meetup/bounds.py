@@ -74,7 +74,6 @@ def outside_graph_lower(network,index,sources,target,*,result=None,max_visits=50
                 for i in range(parts):
                     p=interpolate(a,b,(i+.5)/parts)
                     best=min(best,via_lower(sources,caps,free,target,p,g.edge_len[e]/(2*parts)+SAFETY))
-            if best<=0:return 0.,True
     if result is not None and best<result.seconds:
         from .solver import first_exit_lower
         best=max(best,first_exit_lower(network,index,sources,target,result.seconds,max_visits=max_visits,cancel=cancel))

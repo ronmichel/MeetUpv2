@@ -112,6 +112,7 @@ class SearchEngine:
         while True:
             if cancel:cancel()
             coverage=Coverage(frozenset(self.records));self.activate(cancel)
+            sources=();target=None;meta={}
             try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel)
             except SnapError as e:result=None;reason=str(e)
             domains=[radius]*len(positions)
@@ -193,6 +194,6 @@ class SearchEngine:
         data=publish(result,positions,mobile,meta,traffic)
         data['held_previous_point']=held
         data.update(common,car_start_fallback=[i for i,s in zip(mobile,sources) if any(a.fallback for a in s.roots)],snap_recovered=[i for i,s in zip(mobile,sources) if s.recovered],target_recovered=bool(target and target.recovered))
-        if pending or not self.network.clean:data.update(unavailable('map_incomplete'))
+        if pending or not meta.get('snap_covered') or not self.network.clean:data.update(unavailable('map_incomplete'))
         else:data.update(estimate(self.network,self.guard,coverage,sources,tuple(positions[i].accuracy for i in mobile),target,result,radius=radius,car_recovery=car_recovery,cost_views=views,cancel=cancel))
         return data

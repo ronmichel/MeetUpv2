@@ -52,17 +52,34 @@ def prepare_target(network,guard,p,radius,*,zone=False,recovery=500.):
     raise SnapError('no_safe_target_snap')
 
 
+def approach_nodes(overlay,target,sources):
+    """Only final walking nodes actually queryable by strict car/walk."""
+    if any(s.mode=='taxi' for s in sources):return None
+    required={overlay.node(a) for s in sources if s.mode=='walking' for a in s.roots}
+    if not target.meeting_only and any(s.mode=='car' for s in sources):
+        for a in target.parking_cuts:
+            for _,n in overlay.splits['car'].get(a.edge,()):
+                if distance(overlay.point('car',n),target.point)>target.radius+1e-6:continue
+                w=overlay.other('car',n)
+                if w>=0:required.add(w)
+    return required
+
+
 class ZoneApproach:
-    def __init__(self,overlay,target,cancel=None):
+    def __init__(self,overlay,target,cancel=None,required=None):
         self.overlay=overlay;self.target=target
         self.meters=array('d',[inf])*overlay.node_count('walk');self.next={};heap=[];self.goal={};settled=0
+        required=None if required is None else set(required)
         for a in target.walk:
             n=overlay.node(a)
             if a.meters<self.meters[n]:self.meters[n]=a.meters;self.goal[n]=a;heappush(heap,(a.meters,n))
-        while heap:
+        while heap and (required is None or required):
             d,n=heappop(heap)
             if d!=self.meters[n]:continue
             settled+=1
+            if required is not None:
+                required.discard(n)
+                if not required:break
             if cancel and settled%128==0:cancel()
             for v,e,l,f,g in overlay.walk_edges(n,reverse=True):
                 nd=d+l

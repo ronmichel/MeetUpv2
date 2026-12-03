@@ -1,7 +1,7 @@
 """Two-phase minimax on dense CSR states, with continuous edge terminals.
 
 Phase 1 never expands a walking-egress state. Phase 2 starts only from
-recorded legal stops. The optional ECEF grid is a conservative superset;
+recorded legal stops. The optional projected 2D grid is a conservative superset;
 if it is expensive to construct, the exact finite-model search continues
 without it. No arbitrary pruning of short traffic intervals.
 """
@@ -9,12 +9,12 @@ from array import array
 from collections import defaultdict
 from dataclasses import dataclass
 from heapq import heappop,heappush
-from itertools import combinations,product
+from itertools import combinations
 from math import floor,inf,isfinite,sqrt
 from .tile_grid import CAR_CAP,R,distance,interpolate,vector,cross,dot,unit
 from .csr_overlay import TransferOverlay
 from .ride_adapter import CarTaxiAdapter
-from .zone_approach import ZoneApproach
+from .zone_approach import ZoneApproach,approach_nodes
 
 EPS=1e-8
 ACCESS,RIDE,EGRESS=0,1,2
@@ -122,20 +122,19 @@ def _grid(overlay,labels,sources,U,*,cell=250.,budget=60000,cancel=None):
     north=unit(cross(radial,east))
     def xy(p):
         v=vector(p);return R*dot(v,east),R*dot(v,north)
-    domains=[];work=0
+    domains=[]
     for lab,src in zip(labels,sources):
-        support={}
+        support={};work=0
         def add(p,r,reach=0.):
-            nonlocal work
             x,y=xy(p);r+=1e-3
             a,b=floor((x-r)/cell),floor((x+r)/cell)
             c,d=floor((y-r)/cell),floor((y+r)/cell)
-            work+=(b-a+1)*(d-c+1)
-            if work>4*budget:return False
+            if (b-a+1)*(d-c+1)>budget:return False
             for i in range(a,b+1):
                 for j in range(c,d+1):support[i,j]=max(reach,support.get((i,j),0.))
-            return True
-        for (kind,n),(t,_) in lab.terminal.items():
+            return len(support)<=budget
+        for count,((kind,n),(t,_)) in enumerate(lab.terminal.items()):
+            if cancel and count%128==0:cancel()
             if t<=U+EPS and not add(overlay.point(kind,n),0.):return None,None
         for count,(key,lines) in enumerate(lab.pieces.items()):
             if cancel and count%128==0:cancel()
@@ -180,7 +179,6 @@ def first_exit_lower(network,index,sources,target,U,*,max_visits=50000,cancel=No
     the real prefix cost. A truncated Dijkstra frontier is a safe lower
     cutoff, not an unexplored partial minimum. Full-way/stable-snap scope.
     """
-    from .csr_graph import row
     if not index.walk and not index.car:return inf
     overlay=TransferOverlay(network,tuple(a for s in sources for a in s.roots)+(target.attachments if target else ()))
     opens={'walk':set(index.walk),'car':set(index.car)}
@@ -263,7 +261,19 @@ def fixed_potential(overlay,target,speed,*,limit=100000,cancel=None):
     return get
 
 
-def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=True,geometric=True,use_potential=None):
+def make_overlay(network,sources,target,views):
+    # Split once at the union of traffic interval boundaries for all sources.
+    from types import SimpleNamespace
+    boundaries=defaultdict(list)
+    for view in views:
+        if view:
+            for a,pieces in view.pieces.items():boundaries[a].extend(pieces)
+    overlay=TransferOverlay(network,tuple(a for s in sources for a in s.roots)+(target.attachments if target else ()),SimpleNamespace(pieces=boundaries) if boundaries else None)
+    overlay.cost_view=None
+    return overlay
+
+
+def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=True,geometric=True,use_potential=None,_prepared=None):
     """Exact on the compiled finite transfer topology; no geographic claim."""
     if not sources:raise ValueError('no mobile sources')
     if cancel:cancel()
@@ -271,18 +281,14 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     if not 1<=len(sources)<=4:raise ValueError('one to four mobile sources required')
     views=tuple(cost_views or (None,)*len(sources))
     if len(views)!=len(sources):raise ValueError('traffic/source dimension')
-    # Split once at the union of traffic interval boundaries for all sources.
-    from types import SimpleNamespace
-    boundaries=defaultdict(list)
-    for view in views:
-        if view:
-            for a,pieces in view.pieces.items():boundaries[a].extend(pieces)
-    overlay=TransferOverlay(network,tuple(a for s in sources for a in s.roots)+(target.attachments if fixed else ()),SimpleNamespace(pieces=boundaries) if boundaries else None)
-    # The synthetic view above was used only for cuts, never for costs.
-    overlay.cost_view=None
+    if _prepared is not None:
+        if not fixed:raise ValueError('prepared approach requires fixed target')
+        overlay,approach=_prepared
+    else:
+        overlay=make_overlay(network,sources,target,views)
+        approach=ZoneApproach(overlay,target,cancel,approach_nodes(overlay,target,sources)) if fixed else None
     adapters=[CarTaxiAdapter(overlay,v) for v in views]
     labels=[Labels(overlay.node_count('walk'),overlay.arc_count) for _ in sources]
-    approach=ZoneApproach(overlay,target,cancel) if fixed else None
     caps=[s.walking_mps if s.mode=='walking' else CAR_CAP for s in sources]
     potentials={}
     if fixed and geometric and len(network.car.arc_edge)>=1000 and (use_potential is True or use_potential is None and max(distance(s.point,target.point) for s in sources)>=1500.):
@@ -500,7 +506,7 @@ def fixed_car_batch(network,sources,target,view=None,cancel=None):
     speed=sources[0].walking_mps
     if any(s.mode!='car' or s.walking_mps!=speed for s in sources):raise ValueError('incompatible Car batch')
     overlay=TransferOverlay(network,target.attachments+tuple(a for s in sources for a in s.roots),view)
-    approach=ZoneApproach(overlay,target,cancel);car=network.car
+    approach=ZoneApproach(overlay,target,cancel,approach_nodes(overlay,target,sources));car=network.car
     values=array('d',[inf])*overlay.arc_count;heap=[]
     def offer(a,t):
         if t<values[a]:values[a]=t;heappush(heap,(t,a))

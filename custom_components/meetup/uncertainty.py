@@ -6,7 +6,7 @@ from time import monotonic
 from .tile_grid import destination,distance,SAFETY
 from .snapping import make_source,Attachment,SnapError,safe_walk,safe_stops
 from .zone_approach import Target
-from .solver import solve,fixed_car_batch
+from .solver import solve,fixed_car_batch,make_overlay
 
 
 class SensitivityBudgetExceeded(RuntimeError):pass
@@ -39,9 +39,9 @@ def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_
     def check():
         if cancel:cancel()
         if clock()>=deadline:raise SensitivityBudgetExceeded
-    def evaluate(srcs,goal,views):
+    def evaluate(srcs,goal,views,prepared=None):
         nonlocal calls
-        check();calls+=1;r=solve(network,srcs,goal,cost_views=views,cancel=check,use_potential=False);check()
+        check();calls+=1;r=solve(network,srcs,goal,cost_views=views,cancel=check,use_potential=False,_prepared=prepared);check()
         if r is None:raise SnapError('incomplete_scenarios')
         return r
     try:
@@ -66,7 +66,7 @@ def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_
                 from .csr_overlay import TransferOverlay
                 from .zone_approach import ZoneApproach
                 overlay=TransferOverlay(network,target.attachments+tuple(a for _,s in walkers for a in s.roots))
-                field=ZoneApproach(overlay,target,check);calls+=1
+                field=ZoneApproach(overlay,target,check,{overlay.node(a) for _,s in walkers for a in s.roots});calls+=1
                 for k,s in walkers:
                     t=min(a.seconds+field.walk_time(overlay.node(a),s.walking_mps) for a in s.roots)
                     if not isfinite(t):raise SnapError('incomplete_scenarios')
@@ -80,6 +80,13 @@ def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_
                 for (k,_),t in zip(group,times):
                     if not isfinite(t):raise SnapError('incomplete_scenarios')
                     memo[k]=t
+            taxis=[(k,s) for k,s in roots.items() if s.mode=='taxi']
+            if taxis:
+                from .zone_approach import ZoneApproach
+                overlay=make_overlay(network,tuple(s for _,s in taxis),target,tuple(views[k[0]] for k,_ in taxis))
+                field=ZoneApproach(overlay,target,check)
+                for k,s in taxis:
+                    memo[k]=evaluate((s,),target,(views[k[0]],),(overlay,field)).seconds
             for (i,p),s in roots.items():
                 if (i,p) not in memo:memo[i,p]=evaluate((s,),target,(views[i],)).seconds
             center=max(memo[i,p] for i,p in enumerate(points))
