@@ -282,7 +282,7 @@ def make_overlay(network,sources,target,views):
     return overlay
 
 
-def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=True,geometric=True,use_potential=None,_prepared=None,coverage=None,parking_reference=None):
+def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=True,geometric=True,use_potential=None,_prepared=None,coverage=None,parking_reference=None,_weights=None):
     """Exact on the compiled finite transfer topology; no geographic claim."""
     if not sources:raise ValueError('no mobile sources')
     if cancel:cancel()
@@ -290,6 +290,30 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     if not 1<=len(sources)<=4:raise ValueError('one to four mobile sources required')
     views=tuple(cost_views or (None,)*len(sources))
     if len(views)!=len(sources):raise ValueError('traffic/source dimension')
+    # Collapse only equivalent routing states, not distinct paid starts.
+    # Multiplicity remains in the minimax sum tie-break and routes expand
+    # back to the physical sources with their individual GPS connectors.
+    if _weights is None and any(s.group is not None for s in sources):
+        keys={};unique=[];mapping=[]
+        for i,s in enumerate(sources):
+            root=s.roots[0]
+            state=(s.mode,s.walking_mps,root.edge,root.fraction,root.point) if s.mode=='car' and len(s.roots)==1 else s
+            key=(s.group if s.group is not None else ('individual',i),state,id(views[i]),parking_reference[i] if parking_reference is not None else None)
+            if key not in keys:keys[key]=len(unique);unique.append(i)
+            mapping.append(keys[key])
+        if len(unique)<len(sources) and (fixed or len(unique)>1):
+            r=solve(network,[sources[i] for i in unique],target,cost_views=[views[i] for i in unique],cancel=cancel,use_grid=use_grid,geometric=geometric,use_potential=use_potential,_prepared=_prepared,coverage=coverage,parking_reference=tuple(parking_reference[i] for i in unique) if parking_reference is not None else None,_weights=tuple(mapping.count(i) for i in range(len(unique))))
+            if r is None:return None
+            routes=[]
+            for i,j in enumerate(mapping):
+                route=r.routes[j];s=sources[i];root=s.roots[0]
+                if s.mode=='car':
+                    steps=route.steps[1:] if route.steps and route.steps[0][0]=='gps' else route.steps
+                    prefix=(('gps',s.point,root.point,root.meters,None),) if root.meters>0 else ()
+                    route=replace(route,steps=prefix+steps)
+                routes.append(route)
+            return replace(r,routes=tuple(routes),parkings=tuple(r.parkings[j] for j in mapping),parked_nodes=tuple(r.parked_nodes[j] for j in mapping))
+    weights=_weights or (1,)*len(sources)
     if _prepared is not None:
         if not fixed:raise ValueError('prepared approach requires fixed target')
         overlay,approach=_prepared
@@ -340,7 +364,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
 
     def better(t,rows,p):
         nonlocal best,U
-        score=(t,sum(x[0] for x in rows),p)
+        score=(t,sum(x[0]*w for x,w in zip(rows,weights)),p)
         if best is None or t<U-EPS or abs(t-U)<=EPS and score[1:]<best[0][1:]:
             best=(score,tuple(rows));U=t
 

@@ -261,3 +261,27 @@ def test_fixed_overlay_cache_reuses_only_identical_split_topology():
     v=TrafficCostView(n.car,{0:Observation('vector',1,1,1,((.2,.3,inf,inf,inf),))})
     assert make_overlay(n,sources,target,[v]) is not first
     assert solve(n,sources,target).seconds==pytest.approx(solve(n,sources,target,use_potential=False).seconds)
+
+
+def test_nearby_group_hysteresis_and_exact_route_reuse():
+    from custom_components.meetup.proximity import nearby_groups
+    a,b,c=xy(0),xy(200),xy(100)
+    positions=(Position(xy(-3,1),'car',1.4,5.),Position(xy(-3,-1),'car',1.4,5.),Position(c,'walking',1.4,5.))
+    flags=(True,True,False)
+    groups=nearby_groups(positions,flags)
+    assert groups==(0,0,None)
+    moved=(positions[0],replace(positions[1],point=xy(-3,13)),positions[2])
+    assert nearby_groups(moved,flags)==(None,None,None)
+    assert nearby_groups(moved,flags,groups)==groups
+    assert nearby_groups(positions,(True,False,False))==(None,None,None)
+    n=compile_network(osm([a,b],[((1,2),{'maxspeed':'36'})]))
+    sources=tuple(src(n,p.point,p.mode,10.) for p in positions)
+    grouped=tuple(replace(s,group=groups[i]) for i,s in enumerate(sources))
+    target=prepare_target(n,ConnectorGuard(n),b,5.)
+    baseline=solve(n,sources,target);r=solve(n,grouped,target)
+    assert r.individual_seconds==pytest.approx(baseline.individual_seconds)
+    assert r.routes[0].steps[0][1]==positions[0].point and r.routes[1].steps[0][1]==positions[1].point
+    assert r.settled_phase1<baseline.settled_phase1
+    free=solve(n,sources);gfree=solve(n,grouped)
+    assert gfree.individual_seconds==pytest.approx(free.individual_seconds)
+    assert distance(gfree.point,free.point)<1e-5

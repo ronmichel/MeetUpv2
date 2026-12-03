@@ -21,7 +21,7 @@ jobs:
       - run: python -m compileall -q custom_components/meetup
       - run: python -m pytest -q
       - if: matrix.python == '3.13'
-        run: python scripts/benchmark.py --side 101 --spacing 36
+        run: python scripts/benchmark.py --side 161 --spacing 36
   hassfest:
     runs-on: ubuntu-latest
     steps:

@@ -9,6 +9,9 @@ from custom_components.meetup.snapping import make_source
 from custom_components.meetup.solver import solve
 from custom_components.meetup.zone_approach import prepare_target
 from custom_components.meetup.prepared import encode,decode
+from custom_components.meetup.tiles import TileRecord,records_key
+from custom_components.meetup.tile_grid import Coverage,point_tile
+from custom_components.meetup.uncertainty import estimate
 
 
 def main(side,spacing):
@@ -20,6 +23,10 @@ def main(side,spacing):
             k=i*side+j+1
             for b in ([k+1] if j+1<side else [])+([k+side] if i+1<side else []):
                 elements.append(dict(type='way',id=wid,nodes=[k,b],tags={'highway':'residential','maxspeed':'60' if i%7==0 else '30'}));wid+=1
+    records={(0,0):TileRecord((0,0),tuple(elements),0.,'benchmark')}
+    start=time.perf_counter()
+    for _ in range(1000):records_key(records)
+    print(json.dumps(dict(records_key_ms=(time.perf_counter()-start))),flush=True)
     start=time.perf_counter();n=compile_network(elements);build=time.perf_counter()-start
     start=time.perf_counter();raw=encode(n,b'x'*32);saved=time.perf_counter()-start
     start=time.perf_counter();n=decode(raw,b'x'*32);restored=time.perf_counter()-start
@@ -34,6 +41,10 @@ def main(side,spacing):
             print(json.dumps(dict(fixed=fixed,optimized=grid,seconds=elapsed,eta=r.seconds,phase1=r.settled_phase1,phase2=r.settled_phase2,grid_cells=r.grid_cells)),flush=True)
             if not grid:baseline=r.seconds
             else:assert abs(r.seconds-baseline)<1e-6
+    coverage=Coverage(frozenset(point_tile(p) for p in points))
+    coverage=Coverage(coverage.keys|coverage.frontier())
+    start=time.perf_counter();u=estimate(n,g,coverage,sources,[3.]*len(sources),target,r,radius=20.,car_recovery=500.)
+    print(json.dumps(dict(taxi_zone_sensitivity_s=time.perf_counter()-start,sensitivity_status=u['uncertainty_status'],sensitivity_scenarios=u.get('uncertainty_scenarios'))),flush=True)
 
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--side',type=int,default=101);p.add_argument('--spacing',type=float,default=36.);a=p.parse_args();main(a.side,a.spacing)

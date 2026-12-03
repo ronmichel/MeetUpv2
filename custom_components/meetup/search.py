@@ -12,7 +12,7 @@ from .solver import solve
 from .bounds import OpenIndex,proof,outside_for_result
 from .traffic.scheduler import evaluate,TrafficSession,recover_blocked
 from .uncertainty import estimate,unavailable
-from .proximity import classify
+from .proximity import classify,nearby_groups
 from .presentation import publish
 
 
@@ -28,11 +28,11 @@ def tile_distance(p,key):
 class SearchEngine:
     def __init__(self,provider,prepared,traffic_client=None):
         self.provider=provider;self.prepared=prepared;self.client=traffic_client
-        self.records={};self._invalidate_graph_memos();self.last_together=False;self.previous_point=None;self.previous_modes=None;self.previous_vehicle={};self.previous_span=None
+        self.records={};self._invalidate_graph_memos();self.last_together=False;self.previous_point=None;self.previous_modes=None;self.previous_vehicle={};self.previous_span=None;self.near_groups=();self.group_sources=();self.witness_tiles=set()
     def _invalidate_graph_memos(self):
         self.key=None;self.network=None;self.guard=None;self.open_index=None;self.static_memo=None;self.proof_memo=None
     def clear(self):
-        self.records.clear();self.provider.disk.protect(());self._invalidate_graph_memos();self.previous_point=None;self.previous_modes=None;self.previous_vehicle.clear();self.provider.disk.clear();self.prepared.clear()
+        self.records.clear();self.provider.disk.protect(());self._invalidate_graph_memos();self.previous_point=None;self.previous_modes=None;self.previous_vehicle.clear();self.previous_span=None;self.near_groups=();self.witness_tiles.clear();self.provider.disk.clear();self.prepared.clear()
     def activate(self,cancel=None):
         self.provider.disk.protect(self.records)
         key=records_key(self.records)
@@ -45,10 +45,11 @@ class SearchEngine:
             self.prepared.save(self.records,network)
         self._invalidate_graph_memos();self.key=key;self.network=network;self.guard=ConnectorGuard(network);self.open_index=OpenIndex.build(network,Coverage(frozenset(self.records)))
     def _static(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=()):
-        key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous)
+        key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous,self.near_groups)
         if self.static_memo and self.static_memo[0]==key:return self.static_memo[1]
         pp=[positions[i] for i in mobile]
         sources=tuple(make_source(self.network,self.guard,p.point,p.mode,p.walking_mps,radius,recovery,cancel=cancel,previous=previous[j] if previous else None) for j,p in enumerate(pp))
+        sources=tuple(replace(s,group=self.near_groups[i]) for i,s in zip(mobile,sources))
         target=prepare_target(self.network,self.guard,positions[anchor].point,radius,zone=positions[anchor].zone,recovery=target_recovery,cancel=cancel) if anchor is not None else None
         result=solve(self.network,sources,target,cancel=cancel,coverage=coverage)
         if result is None:
@@ -81,6 +82,8 @@ class SearchEngine:
         return True
     def calculate(self,positions,flags,*,radius=100.,car_recovery=500.,target_recovery=500.,max_area=400.,tolerance=10.,cache_only=False,cancel=None,max_extensions=3,source_ids=(),traffic_cache_only=False):
         if cancel:cancel()
+        self.near_groups=nearby_groups(positions,flags,self.near_groups if self.group_sources==tuple(source_ids) else ())
+        self.group_sources=tuple(source_ids)
         state,mobile,anchor=classify(positions,self.last_together);self.last_together=state=='co_located'
         if state=='stationary_conflict':return dict(status=state,route_available=False)
         if state=='co_located':
@@ -136,6 +139,13 @@ class SearchEngine:
         previous=tuple(self.previous_vehicle.get(source_ids[i]) for i in mobile) if len(source_ids)==len(positions) else ()
         enabled=tuple(flags[i] and positions[i].mode in ('car','taxi') for i in mobile)
         session=TrafficSession(self.client.begin()) if any(enabled) and self.client is not None else None
+        if session and self.previous_point is not None:
+            # Prioritize only previous witness tiles still relevant to the
+            # current witnesses; no speculative quota consumption.
+            from .tile_grid import tile_bbox as bounds
+            for k in self.witness_tiles:
+                z,x,y=k;s,w,n,e=bounds((y,x),zoom=z)
+                if min(distance(p.point,((s+n)/2,(w+e)/2)) for p in positions)<=3000.:session.preferred.add(k)
         optional_stop=False;pending=True;result=None;meta={};sources=();target=None;traffic=None;views=None;blocked=False;recovered_traffic=()
         while True:
             if cancel:cancel()
@@ -294,7 +304,13 @@ class SearchEngine:
             traffic=SimpleNamespace(nominal=result,lower=result,upper=None,incomplete=True,reason='no_api_key',requests=0)
         self.previous_point=result.point;self.previous_modes=modes
         if len(source_ids)==len(positions):self.previous_vehicle={source_ids[i]:s.roots[0].point for i,s in zip(mobile,sources) if s.mode=='car'}
+        self.witness_tiles=set()
+        if session:
+            from .traffic.matching import Matcher
+            matcher=Matcher.shared(self.network,self.client)
+            self.witness_tiles={k for f,r in zip(enabled,result.routes) if f for a in r.arcs for k in matcher.tiles(a)}
         data=publish(result,positions,mobile,meta,traffic)
+        data['near_groups']=list(self.near_groups)
         data['held_previous_point']=held
         data['traffic_gps_recovery_assumed']=bool(recovered_traffic)
         fallback=any(s.mode=='taxi' and any(a.fallback for a in s.roots) for s in sources)

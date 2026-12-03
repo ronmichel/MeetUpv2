@@ -25,6 +25,7 @@ class Source:
     free_radius:float=0.
     competitor_components:tuple=()
     recovered:bool=False
+    group:int|None=None
 
 
 class SnapError(ValueError):

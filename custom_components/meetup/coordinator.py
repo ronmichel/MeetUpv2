@@ -10,7 +10,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator,Updat
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.core import callback
 from .tile_grid import distance
-from .proximity import Position,classify
+from .proximity import Position,classify,nearby_groups
 from .presentation import schedule
 from .tiles import TileDisk,TileProvider
 from .prepared import PreparedDisk
@@ -98,6 +98,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if a is None or b is None:return a is not b
         together=bool(self.data and self.data.get('status')=='co_located')
         return (a[1]!=b[1] or len(a[0])!=len(b[0]) or classify(a[0],together)!=classify(b[0],together)
+                or nearby_groups(a[0],a[1],(self.data or {}).get('near_groups',()))!=nearby_groups(b[0],b[1],(self.data or {}).get('near_groups',()))
                 or any(x.mode!=y.mode or x.zone!=y.zone or x.walking_mps!=y.walking_mps or x.accuracy!=y.accuracy or distance(x.point,y.point)>float(self.settings.get('movement_m',5)) for x,y in zip(a[0],b[0])))
     async def _async_update_data(self):
         snap=self.snapshot()

@@ -25,6 +25,7 @@ class TrafficSession:
     run:object
     attempted:set=field(default_factory=set)
     exhausted:set=field(default_factory=set)
+    preferred:set=field(default_factory=set)
     started:float|None=None
     failure:str|None=None
 
@@ -95,7 +96,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         if run.requests>=max_requests or monotonic()-start>=time_budget:reason='refresh_limit';break
         if not before_fetch():reason='osm_first';break
         try:
-            for kind,k in sorted(needed,key=lambda k:(-needed[k],k))[:min(3,max_requests-run.requests)]:
+            for kind,k in sorted(needed,key=lambda k:(k[1] not in session.preferred,-needed[k],k))[:min(3,max_requests-run.requests)]:
                 remaining=time_budget-(monotonic()-start)
                 if remaining<=0:raise FetchDeferred('time_limit')
                 session.attempted.add((kind,k))
