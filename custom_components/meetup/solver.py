@@ -298,7 +298,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     potentials={}
     if fixed and geometric and len(network.car.arc_edge)>=1000 and (use_potential is True or use_potential is None and max(distance(s.point,target.point) for s in sources)>=1500.):
         for src in sources:
-            if src.mode!='walking' and src.walking_mps not in potentials:
+            if (src.mode=='car' or src.mode=='taxi' and use_potential is True) and src.walking_mps not in potentials:
                 potentials[src.walking_mps]=fixed_potential(overlay,target,src.walking_mps,cancel=cancel)
     balls=[]
     for src in sources:
@@ -379,11 +379,20 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         if fixed:
             s=sources[i]
             if s.mode=='car' and (kind!='car' or n not in parkings[i].nodes):return
-            extra=approach.walk_time(n,s.walking_mps) if kind=='walk' else approach.car_time(n,s.walking_mps,s.mode=='car')
+            if s.mode=='taxi':
+                # Fixed Taxi uses forward ACCESS/RIDE/EGRESS, never a
+                # reverse walk to an arbitrary remote alighting point.
+                a=approach.goal.get(n) if kind=='walk' else None
+                meters=(a.meters if a else inf) if kind=='walk' else approach.direct.get(n,inf)
+                extra=meters/s.walking_mps
+                tail=(('walk',overlay.point(kind,n),target.point,meters,None),) if 0<meters<inf else ()
+            else:
+                extra=approach.walk_time(n,s.walking_mps) if kind=='walk' else approach.car_time(n,s.walking_mps,s.mode=='car')
+                tail=None
             if not isfinite(extra):return
             total=t+extra
             if fixed_best[i] is None or total<fixed_best[i][0]-EPS:
-                tail=tuple(approach.walk_path(n) if kind=='walk' else approach.car_path(n)) if extra>0 else ()
+                if tail is None:tail=tuple(approach.walk_path(n) if kind=='walk' else approach.car_path(n)) if extra>0 else ()
                 fixed_best[i]=(total,Ref(ref.state,ref.tail+tail))
                 if s.mode=='car':parked_nodes[i]=n
             return
@@ -407,9 +416,13 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         labels[i].add_line(key,Line(t if forward else t+cost,cost if forward else -cost,ref,p,q,length,forward,kind,arc))
 
     def stop(i,n,t,ref):
-        if not fixed and sources[i].mode=='taxi':
-            w=overlay.other('car',n);old=labels[i].alight.get(w)
-            if w>=0 and (old is None or t<old[0]):labels[i].alight[w]=(t,ref)
+        if sources[i].mode=='taxi':
+            w=overlay.other('car',n)
+            if w>=0:
+                if fixed:offer(i,EGRESS,w,t,ref)
+                else:
+                    old=labels[i].alight.get(w)
+                    if old is None or t<old[0]:labels[i].alight[w]=(t,ref)
         terminal(i,'car',n,t,ref)
 
     def drive(i,a,t,ref,has_driven=False):
@@ -433,7 +446,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                 # A physically reached stoppable position is a real
                 # terminal. It is not a zero-distance ride state.
                 if any(network.car.arc_flags[x]&4 for x in network.car.arcs(a.edge)) or fixed and src.mode=='car' and n in parkings[i].nodes:
-                    terminal(i,'car',n,a.seconds,ref)
+                    stop(i,n,a.seconds,ref)
                 for arc in adapters[i].depart(n,strict):drive(i,arc,a.seconds,ref)
 
     def search(phase):

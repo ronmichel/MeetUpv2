@@ -130,14 +130,14 @@ def _start_evidence(network,root,matcher,run,probe=None):
     states=[]
     for a,f in departures:
         o=matcher.observe(a,run)
-        rate=next((v for l,r,_,v,_ in o.pieces if l<=f<r),None)
+        rate=next((v for l,r,_,v,_ in o.pieces if l<=f<r),o.nominal)
         if o.state=='closed':rate=inf
-        if o.state not in ('vector','vector_fallback','closed') or rate is None:states.append('unknown')
+        if o.state not in ('vector','vector_fallback','unmonitored','closed') or rate is None:states.append('unknown')
         else:states.append('blocked' if rate==inf else 'open')
     return 'open' if 'open' in states else 'blocked' if states and all(x=='blocked' for x in states) else 'unknown'
 
 
-def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,session,client,previous=(),cancel=None,*,cache_only=False,max_requests=9,time_budget=5.):
+def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,session,client,previous=(),cancel=None,*,cache_only=False,max_requests=9,time_budget=5.,near_radius=100.):
     """A single conditional public-road GPS correction; never charge a walk."""
     from ..csr_graph import GPS
     from ..snapping import Attachment
@@ -158,10 +158,11 @@ def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,sessi
         if not flag or src.mode!='car' or not acc or acc<=0 or recovery<=0:continue
         root=src.roots[0]
         if _start_evidence(network,root,matcher,session.run,probe)!='blocked':continue
-        # The original zero-drive pedestrian egress remains preferable.
-        if target is not None:
-            zero=solve(network,[src],target,cost_views=[TrafficCostView(c,{},'upper')],cancel=cancel)
-            if zero is not None and not zero.routes[0].arcs:continue
+        # Keep a genuine local zero-drive egress; a distant all-walk
+        # result is a fallback, not evidence that recovery is unnecessary.
+        if traffic.nominal is not None:
+            route=traffic.nominal.routes[i]
+            if route.arcs or target is not None and route.seconds*src.walking_mps<=near_radius:continue
         component=c.gps_components[c.edge_u[root.edge]]
         prior=previous[i] if previous else None
         candidates=sorted(network.car_index.radius(src.point,min(acc,recovery),cancel),
