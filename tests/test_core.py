@@ -55,8 +55,11 @@ def test_guard_rejects_direct_boarding_across_wall():
 
 def test_fallback_only_if_both_paid_domains_missing():
     a,b=xy(0),xy(100);n=compile_network(osm([a,b],[((1,2),{'highway':'motorway'})]))
-    s=src(n,a);assert s.roots[0].fallback and s.roots[0].seconds==0
-    assert s.free_radius>0
+    from custom_components.meetup.snapping import SnapError
+    with pytest.raises(SnapError):src(n,a)
+    n=compile_network(osm([xy(0,40),xy(100,40)],[((1,2),{'foot':'no'})]))
+    s=src(n,a);assert s.roots[0].fallback and s.roots[0].seconds==pytest.approx(40/1.4)
+    assert s.free_radius==0 and s.recovered
 
 
 def test_strict_car_main_comparison_and_uncharged():
@@ -107,7 +110,7 @@ def test_real_osm_kerb_destination_area_motorroad():
               ((1,2,4,1),{'highway':'pedestrian','area':'yes'})])
     data[1]['tags']={'barrier':'kerb','kerb':'lowered'}
     n=compile_network(data)
-    assert n.clean and len(n.walk.edge_len)==2 and len(n.car.edge_len)==3
+    assert n.clean and len(n.walk.edge_len)==5 and len(n.car.edge_len)==3
     assert n.car.arc_base_time[0]==pytest.approx(100/(50/3.6))
     assert all(not n.car.arc_flags[a]&STOP for a in n.car.arcs(2))
     assert any(n.car.arc_edge[b]==1 for b in n.car.turns(0))
@@ -125,3 +128,24 @@ def test_motorcar_restriction_and_local_via_way():
     n=compile_network(data+[relation({'type':'way','role':'via','ref':101})])
     assert n.clean and 'unsupported_restriction' in n.issues
     assert any(n.car.arc_edge[b]==1 for b in n.car.turns(0))
+
+def test_taxi_connector_is_paid_and_normal_direct_stop_is_bounded():
+    a,b=xy(0),xy(200)
+    n=compile_network(osm([a,b,xy(0,40),xy(200,40)],[((1,2),{'foot':'no'}),((3,4),{'highway':'footway'})]))
+    p=xy(20,30)
+    taxi=src(n,p,'taxi',100)
+    assert len(taxi.roots)==1 and taxi.roots[0].graph=='walk'
+    n=compile_network(osm([a,b],[((1,2),{'maxspeed':'36'})]))
+    p=xy(20,10);t=prepare_target(n,ConnectorGuard(n),b,1.)
+    taxi=src(n,p,'taxi',100);car=src(n,p,'car',100)
+    assert all(r.seconds==pytest.approx(r.meters/1.4) for r in taxi.roots)
+    assert len(taxi.roots)<=2
+    tr=solve(n,[taxi],t);cr=solve(n,[car],t)
+    assert tr.seconds==pytest.approx(cr.seconds+10/1.4,abs=.001)
+    assert tr.routes[0].steps[0][0]=='walk'
+
+
+def test_no_u_turn_between_distinct_ways():
+    rel={'type':'relation','id':1,'tags':{'type':'restriction','restriction':'no_u_turn'},'members':[{'type':'way','role':'from','ref':100},{'type':'node','role':'via','ref':2},{'type':'way','role':'to','ref':101}]}
+    n=compile_network(osm([xy(0),xy(100),xy(0,5),xy(200)],[((1,2),{'oneway':'yes'}),((2,3),{'oneway':'yes'}),((2,4),{'oneway':'yes'})],[rel]))
+    assert tuple(n.car.turns(0))==(2,)

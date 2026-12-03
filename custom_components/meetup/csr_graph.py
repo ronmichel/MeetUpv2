@@ -30,6 +30,7 @@ def accessible(tags,mode):
 def speed(tags,forward):
     base=SPEEDS[ROADS.index(tags['highway'])]
     s=tags.get('maxspeed:'+('forward' if forward else 'backward'),tags.get('maxspeed','')).lower().strip()
+    if s=='none' and tags['highway']=='motorway':return min(CAR_CAP,120/3.6)
     try:
         v={'de:urban':50.,'de:rural':100.,'walk':7.}.get(s)
         if v is None:v=float(s.removesuffix(' mph').removesuffix(' km/h').removesuffix(' kmh').strip())*(1.609344 if s.endswith(' mph') else 1.)
@@ -219,7 +220,8 @@ def compile_network(elements):
             t=w.get('tags',{});road=t.get('highway');ns=w.get('nodes',[])
             if road not in (FOOT if mode=='walk' else ROADS) or not accessible(t,mode):continue
             if mode=='walk' and (t.get('motorroad')=='yes' or road in ('motorway','motorway_link')):continue
-            if t.get('area')=='yes':continue
+            if t.get('area')=='yes' and not (mode=='walk' and road in ('pedestrian','footway') and len(ns)>=4 and ns[0]==ns[-1]):continue
+            if mode=='car' and next((t[k] for k in ('motorcar','motor_vehicle','vehicle','access') if k in t),'yes')=='destination':issues.append('destination_access_approximated')
             if any(n not in nodes for n in ns):issues.append('missing_node');continue
             for a,b in zip(ns,ns[1:]):
                 if a==b:continue
@@ -271,7 +273,7 @@ def compile_network(elements):
         for b in row(oo,oa,n):
             tw=cw[ae[b]];u_turn=ae[a]==ae[b] and au[a]==av[b];ok=True
             for kind,to in rules.get((fw,ci[n]),()):
-                match=tw==to and (not kind.endswith('_u_turn') or u_turn) and (not kind.endswith('_straight_on') or not u_turn)
+                match=tw==to and (fw!=tw or not kind.endswith('_u_turn') or u_turn) and (fw!=tw or not kind.endswith('_straight_on') or not u_turn)
                 if (kind.startswith('only_') and not match) or (kind.startswith('no_') and match):ok=False;break
             if ok:turns.append((a,b))
     parent=list(range(len(ci)))

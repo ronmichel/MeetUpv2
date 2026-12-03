@@ -93,7 +93,7 @@ def snap_covered(network,index,sources,target,coverage,radii):
 
 
 def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=None):
-    free=tuple(r if s.mode=='car' or any(a.fallback for a in s.roots) else 0. for s,r in zip(sources,radii))
+    free=tuple(r if s.mode=='car' else 0. for s,r in zip(sources,radii))
     air=physical_lower(sources,target,free);sealed=snap_covered(network,index,sources,target,coverage,radii)
     geo=geographic_frontier(sources,target,coverage);graph,complete=outside_graph_lower(network,index,sources,target,result=result,cancel=cancel) if sealed else (0.,False)
     U=result.seconds
