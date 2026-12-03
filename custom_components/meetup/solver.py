@@ -51,6 +51,7 @@ class Result:
     phase2_cutoff:float
     parkings:tuple=()
     parked_nodes:tuple=()
+    group_lower:float|None=None
     @property
     def seconds(self):return max(r.seconds for r in self.routes)
     @property
@@ -282,7 +283,50 @@ def make_overlay(network,sources,target,views):
     return overlay
 
 
-def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=True,geometric=True,use_potential=None,_prepared=None,coverage=None,parking_reference=None,_weights=None):
+def _group_route(network,leader,member,route,view):
+    """Reuse a real route only via the member's legal, paid initial root."""
+    from .csr_graph import FWD,BWD
+    if leader==member:return route
+    for root in leader.roots:
+        steps=route.steps
+        mode='gps' if leader.mode=='car' or root.fallback else 'walk'
+        if root.meters>0:
+            if not steps or steps[0]!=(mode,leader.point,root.point,root.meters,None):continue
+            steps=steps[1:]
+        elif steps and steps[0][1]!=root.point:continue
+        for own in member.roots:
+            if (own.graph,own.edge,own.fallback)!=(root.graph,root.edge,root.fallback):continue
+            prefix=((mode,member.point,own.point,own.meters,None),) if own.meters>0 else ()
+            extra=own.seconds-root.seconds;tail=steps
+            if own.fraction!=root.fraction:
+                g=network.walk if root.graph=='walk' else network.car
+                length=g.edge_len[root.edge]*abs(own.fraction-root.fraction)
+                if root.graph=='walk':
+                    direction=FWD if own.fraction<root.fraction else BWD
+                    if not g.edge_flags[root.edge]&direction:continue
+                    extra+=length/member.walking_mps;prefix+=(('walk',own.point,root.point,length,None),)
+                else:
+                    # Same incoming directed arc only: no illegal turn or
+                    # free relocation between different roads/closures.
+                    if not steps or steps[0][0]!='car':continue
+                    first=steps[0];arc=first[4]
+                    if arc is None or g.arc_edge[arc]!=root.edge:continue
+                    f,h=(own.fraction,root.fraction) if g.arc_flags[arc]&FWD else (1-own.fraction,1-root.fraction)
+                    cost=lambda l,r:view.cost(arc,l,r) if view else g.arc_base_time[arc]*(r-l)
+                    if f<h:
+                        t=cost(f,h)
+                        if not isfinite(t):continue
+                        extra+=t;prefix+=(('car',own.point,root.point,length,arc),)
+                    elif distance(root.point,own.point)+distance(own.point,first[2])<=first[3]+1e-5:
+                        t=cost(h,f)
+                        if not isfinite(t):continue
+                        extra-=t;tail=((('car',own.point,first[2],first[3]-length,arc),) if first[3]-length>1e-8 else ())+steps[1:]
+                    else:continue
+            return Route(max(0.,route.seconds+extra),prefix+tail)
+    return None
+
+
+def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=True,geometric=True,use_potential=None,_prepared=None,coverage=None,parking_reference=None,_weights=None,group_tolerance=0.,_overlay=None):
     """Exact on the compiled finite transfer topology; no geographic claim."""
     if not sources:raise ValueError('no mobile sources')
     if cancel:cancel()
@@ -290,35 +334,49 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     if not 1<=len(sources)<=4:raise ValueError('one to four mobile sources required')
     views=tuple(cost_views or (None,)*len(sources))
     if len(views)!=len(sources):raise ValueError('traffic/source dimension')
-    # Collapse only equivalent routing states, not distinct paid starts.
-    # Multiplicity remains in the minimax sum tie-break and routes expand
-    # back to the physical sources with their individual GPS connectors.
+    # Exact collapse remains available for all solves. Approximate grouping
+    # is opt-in and returns a real upper witness plus the representative lower.
     if _weights is None and any(s.group is not None for s in sources):
         keys={};unique=[];mapping=[]
         for i,s in enumerate(sources):
             root=s.roots[0]
             state=(s.mode,s.walking_mps,root.edge,root.fraction,root.point,root.seconds) if s.mode=='car' and len(s.roots)==1 else s
-            key=(s.group if s.group is not None else ('individual',i),state,id(views[i]),parking_reference[i] if parking_reference is not None else None)
+            approximate=group_tolerance>0 and _prepared is None and parking_reference is None
+            key=(s.group if s.group is not None else ('individual',i),(s.mode,s.walking_mps) if approximate else state,id(views[i]),parking_reference[i] if parking_reference is not None else None)
+            if approximate and key in keys:
+                leader=sources[unique[keys[key]]]
+                if not any((a.graph,a.edge,a.fallback)==(b.graph,b.edge,b.fallback) for a in s.roots for b in leader.roots):key=('individual',i)
             if key not in keys:keys[key]=len(unique);unique.append(i)
             mapping.append(keys[key])
         if len(unique)<len(sources) and (fixed or len(unique)>1):
-            r=solve(network,[sources[i] for i in unique],target,cost_views=[views[i] for i in unique],cancel=cancel,use_grid=use_grid,geometric=geometric,use_potential=use_potential,_prepared=_prepared,coverage=coverage,parking_reference=tuple(parking_reference[i] for i in unique) if parking_reference is not None else None,_weights=tuple(mapping.count(i) for i in range(len(unique))))
-            if r is None:return None
-            routes=[]
-            for i,j in enumerate(mapping):
-                route=r.routes[j];s=sources[i];root=s.roots[0]
-                if s.mode=='car':
-                    steps=route.steps[1:] if route.steps and route.steps[0][0]=='gps' else route.steps
-                    prefix=(('gps',s.point,root.point,root.meters,None),) if root.meters>0 else ()
-                    route=replace(route,steps=prefix+steps)
-                routes.append(route)
-            return replace(r,routes=tuple(routes),parkings=tuple(r.parkings[j] for j in mapping),parked_nodes=tuple(r.parked_nodes[j] for j in mapping))
+            full_overlay=_prepared[0] if _prepared is not None else make_overlay(network,sources,target,views)
+            r=solve(network,[sources[i] for i in unique],target,cost_views=[views[i] for i in unique],cancel=cancel,use_grid=use_grid,geometric=geometric,use_potential=use_potential,_prepared=_prepared,coverage=coverage,parking_reference=tuple(parking_reference[i] for i in unique) if parking_reference is not None else None,_weights=tuple(mapping.count(i) for i in range(len(unique))),_overlay=full_overlay)
+            if r is not None:
+                routes=tuple(_group_route(network,sources[unique[j]],s,r.routes[j],views[i]) for i,(s,j) in enumerate(zip(sources,mapping)))
+                if all(x is not None for x in routes):
+                    # Only bit-equivalent roots and costs are exact. Distinct
+                    # starts use a bounded upper witness, never a fake lower.
+                    exact=all(s.roots==sources[unique[j]].roots and s.point==sources[unique[j]].point or s.mode=='car' and len(s.roots)==1 and (s.roots[0].edge,s.roots[0].fraction,s.roots[0].seconds)==(sources[unique[j]].roots[0].edge,sources[unique[j]].roots[0].fraction,sources[unique[j]].roots[0].seconds) for s,j in zip(sources,mapping))
+                    parkings=[r.parkings[j] for j in mapping];valid=True
+                    if fixed and not target.meeting_only and not exact:
+                        # Strict Car must still use its own closest reachable
+                        # parking domain, not the representative's by fiat.
+                        field=full_overlay._target_snap
+                        for i,(src,j) in enumerate(zip(sources,mapping)):
+                            if src.mode=='car' and i!=unique[j]:
+                                own=field.select(src,views[i],coverage)
+                                if own.nodes!=parkings[i].nodes or r.parked_nodes[j] not in own.nodes:valid=False;break
+                                parkings[i]=own
+                    if valid and (exact or max(x.seconds for x in routes)-r.seconds<=group_tolerance+EPS):
+                        return replace(r,routes=routes,parkings=tuple(parkings),parked_nodes=tuple(r.parked_nodes[j] for j in mapping),group_lower=None if exact else r.seconds)
+            # Distinct components, blocked prefixes, excessive detours, or
+            # no representative solution: use the original independent states.
     weights=_weights or (1,)*len(sources)
     if _prepared is not None:
         if not fixed:raise ValueError('prepared approach requires fixed target')
         overlay,approach=_prepared
     else:
-        overlay=make_overlay(network,sources,target,views)
+        overlay=_overlay if _overlay is not None else make_overlay(network,sources,target,views)
         approach=None
         if fixed:
             cached=getattr(overlay,'_target_snap',None)
@@ -335,12 +393,12 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         for src in sources:
             if (src.mode=='car' or src.mode=='taxi' and use_potential is True) and src.walking_mps not in potentials:
                 key=(target,src.walking_mps)
-                cache=getattr(overlay,'_potentials',None)
-                if cache is None or cache[0]!=target:cache=(target,{});overlay._potentials=cache
-                if key not in cache[1]:
-                    if len(cache[1])>=4:cache[1].pop(next(iter(cache[1])))
-                    cache[1][key]=fixed_potential(overlay,target,src.walking_mps,cancel=cancel)
-                potentials[src.walking_mps]=cache[1][key]
+                cache=getattr(network,'_potentials',None)
+                if cache is None:cache={};network._potentials=cache
+                if key not in cache:
+                    if len(cache)>=4:cache.pop(next(iter(cache)))
+                    cache[key]=fixed_potential(TransferOverlay(network,target.attachments),target,src.walking_mps,cancel=cancel)
+                potentials[src.walking_mps]=cache[key]
     balls=[]
     for src in sources:
         center=src.roots[0].point
@@ -354,7 +412,8 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         if fixed:
             h=distance(p,target.point)/v*(1-1e-9)
             potential=potentials.get(sources[i].walking_mps)
-            if potential is not None:h=max(h,potential('car',overlay.arc(n)[2]) if layer==RIDE else potential('walk',n))
+            kind,node=('car',overlay.arc(n)[2]) if layer==RIDE else ('walk',n)
+            if potential is not None and node<len(overlay.graph(kind).osm_id):h=max(h,potential(kind,node))
             return t+h
         f=t
         for j,(center,r,start) in enumerate(balls):

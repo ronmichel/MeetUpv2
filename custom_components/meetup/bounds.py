@@ -142,6 +142,8 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
         outside=max(min(geo.values(),default=inf),graph) if sealed else 0.
         conditional=min(U,max(air,outside)) if sealed else min(U,air)
         scores=geo;graph_value=graph
+    if result.group_lower is not None:
+        conditional=min(U,max(air,min(result.group_lower,outside))) if sealed else min(U,air)
     certified=sealed and complete and U-conditional<=tolerance+1e-8
     return dict(lower_bound_seconds=min(U,air),optimality_gap_seconds=max(0.,U-air),
                 conditional_lower_seconds=conditional,conditional_gap_seconds=max(0.,U-conditional),

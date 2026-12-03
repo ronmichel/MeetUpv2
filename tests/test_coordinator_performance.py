@@ -204,3 +204,26 @@ def test_source_tracker_is_live_without_routing_and_rebinds(monkeypatch):
     assert tracker._attr_unique_id==uid
     for fn in tracker.removers:fn()
     assert not listeners
+
+
+def test_stationary_incomplete_traffic_resumes_acquisition(monkeypatch):
+    # Reuse the lightweight HA fixture without an actual HTTP client.
+    module=load_coordinator(monkeypatch)
+    c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
+    snap=((Position(xy(0),'car',1.4,5.),Position(xy(100),'taxi',1.4,5.)),(True,True))
+    c._last_input=snap;c._last_calculated=monotonic();c._generation=0;c._closed=False;c.slots=('a','b');c.count=2
+    c._engine_lock=RLock();c.settings={'traffic_refresh_stationary':False}
+    c.snapshot=lambda:snap
+    calls=[]
+    def calculate(*args,**kw):
+        calls.append(kw['traffic_cache_only'])
+        return dict(route_available=True,search_pending=False,travel_seconds=100.,individual_seconds=[100.,80.],latitude=48.,longitude=11.)
+    async def executor(fn,*args):return fn(*args)
+    c.hass=SimpleNamespace(async_add_executor_job=executor)
+    c._engine=SimpleNamespace(calculate=calculate)
+    async def run():
+        for reason,incomplete in [('local_within_tolerance',True),('refresh_limit',False),('cache_only',False),('backoff',False)]:
+            c.data=dict(route_available=True,search_pending=False,traffic_reason=reason,traffic_data_incomplete=incomplete)
+            await c._async_update_data()
+        assert calls==[False]*4
+    asyncio.run(run())
