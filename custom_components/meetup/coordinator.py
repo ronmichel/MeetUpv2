@@ -4,6 +4,7 @@ from pathlib import Path
 from threading import Event,RLock
 from math import isfinite
 import logging
+from hashlib import sha256
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator,UpdateFailed
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.core import callback
@@ -27,7 +28,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
     def __init__(self,hass,entry):
         self.entry=entry;self.settings={**entry.data,**entry.options};self.slots=tuple(self.settings['sources']);self.count=len(self.slots)
         self.modes=tuple(self.settings.get('modes',['walking']*self.count));self.speeds=tuple(self.settings.get('speeds',[5.]*self.count));self.traffic=tuple(self.settings.get('traffic',[False]*self.count))
-        self._event=Event();self._engine=None;self._generation=0;self._last_input=None;self._engine_lock=RLock();self._unsub_sources=None
+        self._closed=False;self._event=Event();self._engine=None;self._generation=0;self._last_input=None;self._engine_lock=RLock();self._unsub_sources=None
         super().__init__(hass,_LOGGER,name='MeetUpv2',update_interval=timedelta(seconds=max(5,int(self.settings.get('refresh_seconds',15)))),config_entry=entry)
     def cancel(self):self._generation+=1;self._event.set()
     @callback
@@ -41,7 +42,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if self._unsub_sources:self._unsub_sources()
         self._unsub_sources=async_track_state_change_event(self.hass,list(self.slots),self._source_changed)
     def close(self):
-        self.cancel()
+        self._closed=True;self.cancel()
+        if self._engine and self._engine.provider.pbf:self._engine.provider.pbf.close()
         if self._unsub_sources:self._unsub_sources();self._unsub_sources=None
     @callback
     def apply_slots(self,settings):
@@ -64,12 +66,20 @@ class MeetingCoordinator(DataUpdateCoordinator):
         root=Path(self.hass.config.path('meetupv2'));entry_root=root/self.entry.entry_id
         pbf=None
         if self.settings.get('pbf_path'):
-            try:pbf=PBFIndex(self.settings['pbf_path'],root/'pbf-index.sqlite',self.settings.get('pbf_coverage'))
+            def resolve(path):return Path(path) if Path(path).is_absolute() else Path(self.hass.config.path(path))
+            try:
+                path=resolve(self.settings['pbf_path']);coverage=resolve(self.settings['pbf_coverage']) if self.settings.get('pbf_coverage') else None
+                default='/media/meetup' if Path('/media').is_dir() else self.hass.config.path('meetup_cache')
+                directory=resolve(self.settings.get('pbf_index_dir') or default)
+                name=sha256((str(path.resolve())+'\0'+str(coverage.resolve() if coverage else '')).encode()).hexdigest()[:16]
+                pbf=PBFIndex(path,directory/f'pbf-{name}.sqlite',coverage);pbf.start()
             except (OSError,ValueError):_LOGGER.warning('Local PBF unavailable; using Overpass fallback')
-        pool=OverpassPool(tuple(self.settings.get('overpass_urls') or ('https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter')),
-            Budget(root/'overpass-budget.json',int(self.settings.get('overpass_requests',100)),int(self.settings.get('overpass_bytes',100_000_000))))
-        client=TrafficClient(self.settings['tomtom_key'],Budget(root/'traffic-budget.json',int(self.settings.get('traffic_requests',10000)),int(self.settings.get('traffic_bytes',1_000_000_000)),period=30*86400),strategy=self.settings.get('traffic_strategy','vector'),zoom=int(self.settings.get('traffic_zoom',13))) if self.settings.get('tomtom_key') else None
-        return SearchEngine(TileProvider(TileDisk(root),pool,pbf),PreparedDisk(entry_root),client)
+        endpoints=[self.settings.get('overpass_url') or 'https://overpass-api.de/api/interpreter']
+        fallback=self.settings.get('overpass_fallbacks','auto')
+        endpoints+=['https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter'] if fallback=='auto' else [u.strip() for u in fallback.split(',') if u.strip()]
+        pool=OverpassPool(tuple(dict.fromkeys(endpoints)),Budget(root/'overpass-budget.json',int(self.settings.get('overpass_requests',24)),int(self.settings.get('overpass_bytes',10*1024*1024))),max_response_mib=self.settings.get('max_response_mib',10))
+        client=TrafficClient.shared(self.settings['tomtom_key'],root,vector_limit=int(self.settings.get('traffic_vector_limit',190000)),raster_limit=int(self.settings.get('traffic_raster_limit',190000)),reset_day=int(self.settings.get('traffic_reset_day',1)),strategy=self.settings.get('traffic_strategy','vector'),zoom=int(self.settings.get('traffic_zoom',13)),ttl=int(self.settings.get('traffic_ttl',300))) if self.settings.get('tomtom_key') else None
+        return SearchEngine(TileProvider(TileDisk(root,self.settings.get('cache_max_mib',256)),pool,pbf,self.settings.get('cache_days',7)*86400),PreparedDisk(entry_root),client)
     def snapshot(self):
         positions=[]
         for i,entity in enumerate(self.slots):
@@ -93,13 +103,21 @@ class MeetingCoordinator(DataUpdateCoordinator):
         generation=self._generation;source_ids=self.slots;self._event=Event();event=self._event
         def check():
             if event.is_set():raise SearchSuperseded
-        if self._engine is None:self._engine=await self.hass.async_add_executor_job(self._build)
+        if self._engine is None:
+            self._engine=await self.hass.async_add_executor_job(self._build)
+            if self._closed:
+                if self._engine.provider.pbf:self._engine.provider.pbf.close()
+                return dict(status='gps_changed_recalculating',route_available=False)
         def calculate(snapshot,cache_only):
             with self._engine_lock:return self._engine.calculate(*snapshot,radius=float(self.settings.get('max_snap',100)),car_recovery=float(self.settings.get('car_gps_recovery_m',500)),target_recovery=float(self.settings.get('target_recovery_m',500)),max_area=float(self.settings.get('max_area',400)),tolerance=float(self.settings.get('optimization_tolerance',10)),cache_only=cache_only,cancel=check,source_ids=source_ids)
         def changed(a,b):
             return b is None or a[1]!=b[1] or any(x.mode!=y.mode or x.walking_mps!=y.walking_mps or x.accuracy!=y.accuracy or distance(x.point,y.point)>float(self.settings.get('movement_m',5)) for x,y in zip(a[0],b[0]))
         try:
-            if self._last_input is not None and not changed(self._last_input,snap):snap=self._last_input
+            if self._last_input is not None and not changed(self._last_input,snap):
+                snap=self._last_input
+                # Completed traffic snapshot remains pinned while stationary.
+                if any(snap[1]) and not self.settings.get('traffic_refresh_stationary',False) and self.data and self.data.get('route_available') and not self.data.get('search_pending'):
+                    return schedule(self.data,[p.stationary for p in snap[0]],self.data)
             result=await self.hass.async_add_executor_job(calculate,snap,False);check();latest=self.snapshot()
             if generation!=self._generation:raise SearchSuperseded
             if changed(snap,latest):

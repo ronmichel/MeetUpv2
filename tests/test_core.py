@@ -253,3 +253,13 @@ def test_connected_parking_aisle_is_valid_strict_car_target():
     r=solve(n,[src(n,a,'car',1.)],t)
     assert r and r.seconds==pytest.approx(20+40/(10/3.6),abs=.01)
     assert sum(step[3] for step in r.routes[0].steps if step[0]=='walk')<.001
+
+
+def test_target_direct_radius_between_25_and_max_snap():
+    p=xy(0);a,b=xy(-100,60),xy(100,60);c,d=xy(-100,40),xy(100,40)
+    n=compile_network(osm([a,b,c,d],[((1,2),{'highway':'footway'}),((3,4),{'foot':'no'})]))
+    t=prepare_target(n,ConnectorGuard(n),p,100.)
+    assert t.walk[0].meters==pytest.approx(60.,abs=.01)
+    assert t.parking_cuts[0].meters==pytest.approx(40.,abs=.01)
+    r=solve(n,[src(n,c,'car',1.)],t)
+    assert r and r.seconds==pytest.approx(100/(30/3.6)+40/1.4,abs=.01)

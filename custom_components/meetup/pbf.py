@@ -6,7 +6,8 @@ or incomplete coverage fail closed and allow Overpass fallback.
 from pathlib import Path
 from hashlib import sha256
 import json,os,sqlite3,struct,zlib,tempfile,logging
-from threading import Lock,Thread
+from threading import Lock,Thread,Event
+from contextlib import closing
 from time import monotonic
 from .tiles import canonical
 
@@ -179,7 +180,7 @@ def covered(bbox,shapes):
 
 
 class PBFIndex:
-    SCHEMA=2
+    SCHEMA=3
     _lock=Lock()
     _building=set()
     _retry={}
@@ -190,36 +191,55 @@ class PBFIndex:
             names=(stem,stem.removesuffix('-latest'))
             coverage=next((self.pbf.with_name(n+ext) for n in names for ext in ('.geojson','.poly','.json') if self.pbf.with_name(n+ext).is_file()),None)
         if not coverage:raise ValueError('PBF coverage sidecar missing')
-        self.shapes=polygons(coverage)
+        self.coverage=Path(coverage);self._coverage_digest=None;self._coverage_stat=None;self._cancel=Event()
+        self._refresh_coverage()
+    def _refresh_coverage(self):
+        st=self.coverage.stat();signature=(st.st_mtime_ns,st.st_ctime_ns,st.st_size)
+        if signature!=self._coverage_stat:
+            digest=sha256(self.coverage.read_bytes()).hexdigest()
+            shapes=polygons(self.coverage)
+            self.shapes=shapes;self._coverage_digest=digest;self._coverage_stat=signature
+    def close(self):self._cancel.set()
+    def _check(self):
+        if self._cancel.is_set():raise InterruptedError('PBF indexing cancelled')
     def start(self):
         """One background build per index, independent of routing cancellation."""
+        if self._cancel.is_set() or self.ready():return
         key=str(self.index.resolve())
         with self._lock:
             if key in self._building or monotonic()<self._retry.get(key,0):return
             self._building.add(key)
         def run():
-            try:self.build()
+            try:self.build(self._check)
+            except InterruptedError:pass
             except Exception:
-                logging.getLogger(__name__).exception('PBF index build failed; using Overpass')
+                if self._cancel.is_set():return
+                logging.getLogger(__name__).warning('PBF index build failed; using Overpass')
                 with self._lock:self._retry[key]=monotonic()+300
             finally:
                 with self._lock:self._building.discard(key)
         Thread(target=run,name='meetup-pbf-index',daemon=True).start()
     @property
     def version(self):
-        st=self.pbf.stat()
-        return sha256(canonical([self.SCHEMA,str(self.pbf.resolve()),st.st_size,st.st_mtime_ns])).hexdigest()
-    def covers(self,bbox):return covered(bbox,self.shapes)
+        self._refresh_coverage();st=self.pbf.stat()
+        return sha256(canonical([self.SCHEMA,str(self.pbf.resolve()),st.st_size,st.st_mtime_ns,self._coverage_digest])).hexdigest()
+    def covers(self,bbox):
+        self._refresh_coverage();return covered(bbox,self.shapes)
     def ready(self):
         try:
-            with sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro',uri=True) as db:return db.execute('select version from meta').fetchone()==(self.version,)
+            with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro',uri=True)) as db:return db.execute('select version from meta').fetchone()==(self.version,)
         except sqlite3.Error:return False
     def build(self,cancel=None):
         version=self.version
         if self.ready():return
         self.index.parent.mkdir(parents=True,exist_ok=True);fd,name=tempfile.mkstemp(suffix='.sqlite',dir=self.index.parent);os.close(fd)
         try:
-            with sqlite3.connect(name) as db:
+            with closing(sqlite3.connect(name)) as db:
+                if cancel:
+                    def progress():
+                        try:cancel();return 0
+                        except Exception:return 1
+                    db.set_progress_handler(progress,10000)
                 db.executescript('''pragma journal_mode=off;pragma synchronous=off;
                   create table nodes(id integer primary key,lat real,lon real,data text);
                   create table ways(id integer primary key,data text);
@@ -227,6 +247,8 @@ class PBFIndex:
                   create table rels(id integer primary key,data text);
                   create table members(way integer,rel integer);
                   create table meta(version text);
+                  create table incomplete(way integer primary key);
+                  create virtual table incomplete_space using rtree(id,minlat,maxlat,minlon,maxlon);
                   create virtual table way_boxes using rtree(id,minlat,maxlat,minlon,maxlon);''')
                 # Pass 1: retain routing ways/relations and their node IDs only.
                 ways=[];refs=[];rels=[];members=[]
@@ -259,9 +281,12 @@ class PBFIndex:
                 store(batch)
                 db.execute('create index nodes_coord on nodes(lat,lon)')
                 db.execute('insert into way_boxes select refs.way,min(lat),max(lat),case when max(lon)-min(lon)>180 then -180 else min(lon) end,case when max(lon)-min(lon)>180 then 180 else max(lon) end from refs join nodes on nodes.id=refs.node group by refs.way')
+                db.execute('insert into incomplete select distinct refs.way from refs left join nodes on nodes.id=refs.node where nodes.id is null')
+                # Missing coordinates cannot bound a segment: the safe extent is global.
+                db.execute('insert into incomplete_space select way,-90,90,-180,180 from incomplete')
                 db.execute('insert into meta values(?)',(version,));db.commit()
-            st=self.pbf.stat();actual=sha256(canonical([self.SCHEMA,str(self.pbf.resolve()),st.st_size,st.st_mtime_ns])).hexdigest()
-            if actual!=version:raise ValueError('PBF changed during indexing')
+            if cancel:cancel()
+            if self.version!=version:raise ValueError('PBF changed during indexing')
             os.replace(name,self.index)
         finally:
             if os.path.exists(name):os.unlink(name)
@@ -271,7 +296,8 @@ class PBFIndex:
             if build:self.build(cancel)
             elif not self.ready():raise ValueError('PBF index pending')
             s,w,n,e=bbox
-            with sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro',uri=True) as db:
+            with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro',uri=True)) as db:
+                if db.execute('select 1 from incomplete_space where minlat<=? and maxlat>=? and minlon<=? and maxlon>=? limit 1',(n,s,e,w)).fetchone():raise ValueError('incomplete_extract')
                 db.execute('create temp table selected(id integer primary key)')
                 # R-tree candidates include crossing ways even when neither
                 # endpoint lies inside; test each original OSM segment.
@@ -288,6 +314,7 @@ class PBFIndex:
                 db.executemany('delete from selected where id=?',[(wid,) for (wid,) in db.execute('select id from selected') if wid not in keep])
                 rels=[json.loads(r[0]) for r in db.execute('select distinct rels.data from rels join members on rels.id=members.rel join selected on selected.id=members.way')]
                 db.executemany('insert or ignore into selected values(?)',((m['ref'],) for r in rels for m in r['members'] if m['type']=='way'))
+                if db.execute('select 1 from selected left join ways on ways.id=selected.id where ways.id is null limit 1').fetchone():raise ValueError('incomplete_restriction_members')
                 if cancel:cancel()
                 # Also retain standalone barriers inside the tile.
                 for (data,) in db.execute('select nodes.data from nodes where id in (select node from refs join selected on selected.id=refs.way) or (lat>=? and lat<=? and lon>=? and lon<=?)',(s,n,w,e)):yield json.loads(data)

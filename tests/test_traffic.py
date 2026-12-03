@@ -212,6 +212,75 @@ def test_upper_does_not_park_early_when_target_arrival_is_unknown():
     assert solve(n,sources,target,cost_views=[upper],parking_reference=reference) is None
 
 
+def test_shared_monthly_budgets_reset_on_utc_billing_day(tmp_path,monkeypatch):
+    from custom_components.meetup.traffic import client as tc
+    from datetime import datetime,timezone
+    import json
+    def stamp(y,m,d,h=0):return datetime(y,m,d,h,tzinfo=timezone.utc).timestamp()
+    monkeypatch.setattr(tc,'time',lambda:stamp(2026,12,2,23))
+    a=tc.TrafficClient.shared('test-key',tmp_path,vector_limit=1,raster_limit=2,reset_day=3)
+    b=tc.TrafficClient.shared('test-key',tmp_path,vector_limit=1,raster_limit=2,reset_day=3,strategy='raster')
+    assert a.account is b.account
+    a.account.reserve('vector')
+    with pytest.raises(FetchDeferred,match='request_budget'):b.account.reserve('vector')
+    b.account.reserve('raster');a.account.reserve('raster')
+    with pytest.raises(FetchDeferred,match='request_budget'):a.account.reserve('raster')
+    monkeypatch.setattr(tc,'time',lambda:stamp(2026,12,3))
+    a.account.reserve('vector');b.account.reserve('raster')
+    assert len(json.loads(a.account.ledger.read_text()))==2
+    assert 'test-key' not in str(a.account.ledger)
+    with pytest.raises(ValueError):tc.TrafficClient.shared('test-key',tmp_path,reset_day=4)
+    other=tc.TrafficClient.shared('other-key',tmp_path,vector_limit=1)
+    other.account.reserve('vector')
+
+
+def test_shared_traffic_fetch_and_pinned_ttl(tmp_path,monkeypatch):
+    from custom_components.meetup.traffic import client as tc
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    import json
+    clock=[100.]
+    monkeypatch.setattr(tc,'monotonic',lambda:clock[0])
+    a=tc.TrafficClient.shared('key',tmp_path,ttl=60);b=tc.TrafficClient.shared('key',tmp_path,ttl=60)
+    class Response:
+        headers={'Cache-Control':'max-age=300'}
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+        def read(self,n):return b'fixture'
+    class Opener:
+        calls=0
+        def open(self,*args,**kw):
+            self.calls+=1;return Response()
+    opener=Opener();a.account.opener=opener
+    monkeypatch.setattr(tc.mvt,'decode',lambda raw,tile:('decoded',))
+    key=(13,1,1);ra=a.begin();rb=b.begin()
+    barrier=Barrier(2)
+    def fetch(args):
+        client,run=args;barrier.wait();return client.fetch(run,'vector',key)
+    with ThreadPoolExecutor(2) as ex:assert list(ex.map(fetch,[(a,ra),(b,rb)]))==[('decoded',),('decoded',)]
+    assert opener.calls==1 and ra.requests+rb.requests==1
+    clock[0]+=61
+    assert a.fetch(ra,'vector',key)==('decoded',) and opener.calls==1
+    assert a.begin().get('vector',key) is None
+    a.cache.clear();assert a.account.ledger.is_file()
+    assert sum(v[0] for v in json.loads(a.account.ledger.read_text()).values())==1
+
+
+def test_pure_raster_never_requests_vector():
+    a,b=xy(0),xy(100)
+    n=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
+    target=prepare_target(n,ConnectorGuard(n),b,1.)
+    sources=[src(n,a,'car',1.)]
+    class Raster(FakeClient):
+        strategy='raster'
+        def fetch(self,run,kind,key,**kwargs):
+            assert kind=='raster'
+            run.requests+=1
+            run.snapshot[kind,key]=(512,bytes((255,193,5,255))*512*512)
+    client=Raster();r=evaluate(n,sources,target,[True],client,static=solve(n,sources,target))
+    assert r.nominal and r.nominal.seconds>10 and r.incomplete and r.upper is None
+    assert client.run.requests>0
+
 def test_distant_zero_drive_recovers_to_unmonitored_road(tmp_path):
     from custom_components.meetup.tile_grid import tile_bbox,point_tile,destination
     from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
@@ -232,3 +301,27 @@ def test_distant_zero_drive_recovers_to_unmonitored_road(tmp_path):
     assert r['route_available'] and r['traffic_gps_recovery_assumed'],r
     assert r['travel_seconds']==pytest.approx(100.,abs=.01)
     assert r['traffic_gps_recovery_sources']==[0] and not r['within_tolerance']
+
+
+def test_flexible_recovery_compares_joint_minimax_not_car_eta(tmp_path):
+    from custom_components.meetup.tile_grid import tile_bbox,point_tile,destination
+    from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
+    from custom_components.meetup.prepared import PreparedDisk
+    from custom_components.meetup.search import SearchEngine
+    from custom_components.meetup.proximity import Position
+    from time import time
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key)
+    a=destination(((s+n)/2,(w+e)/2),270,600)
+    b=destination(a,90,100);c=destination(a,0,20);d=destination(c,90,1000)
+    raw=osm([a,b,c,d],[((1,2),{'oneway':'yes','maxspeed':'36'}),((3,4),{'oneway':'yes','maxspeed':'36'}),((2,4),{'maxspeed':'36'})])
+    disk=TileDisk(tmp_path);disk.write(TileRecord(key,tuple(raw),time(),'test'))
+    def calculate(accuracy):
+        client=FakeClient((Feature((a,b),'residential',None,None,True,False),))
+        engine=SearchEngine(TileProvider(disk),PreparedDisk(tmp_path),client)
+        return engine.calculate((Position(a,'car',1.4,accuracy),Position(d,'walking',1.4,0.)),[True,False],radius=1.,car_recovery=50.,max_extensions=0,tolerance=.1)
+    original=calculate(0.);recovered=calculate(25.)
+    assert original['route_available'] and original['individual_seconds'][0]==0.,original
+    assert recovered['route_available'] and recovered['traffic_gps_recovery_assumed'],recovered
+    assert recovered['individual_seconds'][0]>0
+    assert recovered['travel_seconds']<original['travel_seconds']/2
+    assert not recovered['within_tolerance']

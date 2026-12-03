@@ -42,7 +42,7 @@ def prepare_target(network,guard,p,radius,*,zone=False,recovery=500.,cancel=None
         if not foot:
             foot=sorted((Attachment('walk',e,f,q,d,0.) for e,f,q,d in network.walk_index.radius(p,pi*R,cancel)),key=lambda a:(a.meters,a.edge,a.fraction))
         fallback=bool(foot)
-    direct_radius=(min(radius,25.) if foot[0].meters<=radius else foot[0].meters) if foot else radius
+    direct_radius=max(min(radius,25.),foot[0].meters) if foot else radius
     direct=tuple(a for a in safe_stops(network,guard,p,direct_radius,cancel)
                  if a.meters<=1e-6 or network.car_to_walk_edge[a.edge]<0)
     if not foot and not direct:

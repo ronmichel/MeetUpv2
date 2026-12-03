@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 from threading import RLock
+from weakref import WeakKeyDictionary
 from hashlib import sha256
 import gzip,json,os,tempfile,time
 from .tile_grid import CACHE_SCHEMA,tile_bbox
@@ -30,17 +31,42 @@ class TileRecord:
 
 
 class TileDisk:
-    def __init__(self,root):self.root=Path(root)/CACHE_SCHEMA;self.lock=RLock()
+    _shared={}
+    def __init__(self,root,max_mib=256):
+        self.root=Path(root)/CACHE_SCHEMA;self.max_bytes=int(max_mib*1024*1024)
+        self.lock,self.active=self._shared.setdefault(str(self.root.resolve()),(RLock(),WeakKeyDictionary()))
+    def protect(self,keys):
+        with self.lock:
+            keys=frozenset(keys);removed=self.active.get(self,frozenset())-keys;self.active[self]=keys
+            if removed:self.prune()
+    def prune(self,extra=()):
+        with self.lock:
+            protected=set(extra).union(*self.active.values());limit=min([self.max_bytes]+[disk.max_bytes for disk in self.active])
+            paths=[];total=0
+            for path in self.root.glob('*.json.gz'):
+                try:
+                    st=path.stat();key=tuple(map(int,path.name.removesuffix('.json.gz').split('_')))
+                    total+=st.st_size
+                    if key not in protected:paths.append((st.st_mtime_ns,path,st.st_size))
+                except (OSError,ValueError):continue
+            for _,path,size in sorted(paths):
+                if total<=limit:break
+                try:path.unlink();total-=size
+                except OSError:pass
     def path(self,key):return self.root/f'{key[0]}_{key[1]}.json.gz'
     def read(self,key):
         try:
-            with self.lock,gzip.open(self.path(key),'rb') as f:data=json.loads(f.read(256*1024*1024+1))
+            with self.lock:
+                with gzip.open(self.path(key),'rb') as f:raw=f.read(256*1024*1024+1)
+                if len(raw)>256*1024*1024:return None
+                data=json.loads(raw);os.utime(self.path(key),None)
             if data['schema']!=CACHE_SCHEMA or tuple(data['key'])!=tuple(key):return None
             return TileRecord(tuple(key),tuple(data['elements']),float(data['fetched']),data['source'],data.get('source_version',''))
         except (OSError,ValueError,TypeError,KeyError,EOFError):return None
     def write(self,record):
         data=dict(schema=CACHE_SCHEMA,key=record.key,elements=record.elements,fetched=record.fetched,source=record.source,source_version=record.source_version)
-        with self.lock:atomic_write(self.path(record.key),gzip.compress(canonical(data),compresslevel=1,mtime=0))
+        with self.lock:
+            atomic_write(self.path(record.key),gzip.compress(canonical(data),compresslevel=1,mtime=0));self.prune((record.key,))
     def clear(self):
         import shutil
         with self.lock:
@@ -55,19 +81,26 @@ def records_key(records):
 
 
 class TileProvider:
-    def __init__(self,disk,overpass=None,pbf=None,ttl=24*3600):
-        self.disk=disk;self.overpass=overpass;self.pbf=pbf;self.ttl=ttl
+    def __init__(self,disk,overpass=None,pbf=None,ttl=7*86400):
+        self.disk=disk;self.overpass=overpass;self.pbf=pbf;self.ttl=ttl;self.repair_after={}
     def get(self,key,*,cache_only=False,cancel=None):
         if cancel:cancel()
         old=self.disk.read(key)
         # A local PBF is a data source, not a routing policy. Its coverage
         # and version determine only whether it can supply this raw tile.
-        if self.pbf and self.pbf.covers(tile_bbox(key)):
+        if old and old.source=='pbf':
             try:
-                if old and old.source=='pbf' and old.source_version==self.pbf.version:return old
+                if not self.pbf or old.source_version!=self.pbf.version or not self.pbf.covers(tile_bbox(key)):old=None
+            except (OSError,ValueError):old=None
+        if old and old.source_version=='conflict-repair' and time.time()-old.fetched<=self.ttl:return old
+        if self.pbf:
+            try:
+                if not self.pbf.covers(tile_bbox(key)):raise ValueError('outside PBF coverage')
+                if old and old.source=='pbf':return old
                 if self.pbf.ready():
                     version=self.pbf.version
                     rec=TileRecord(key,tuple(self.pbf.tile(tile_bbox(key),cancel=cancel,build=False)),time.time(),'pbf',version)
+                    if self.pbf.version!=version:raise ValueError('PBF changed during tile read')
                     self.disk.write(rec);return rec
                 if not cache_only:self.pbf.start()
             except (OSError,ValueError):pass
@@ -79,3 +112,11 @@ class TileProvider:
         except (OSError,ValueError):
             if old:return old
             raise
+
+    def repair(self,key,*,cache_only=False,cancel=None):
+        if cache_only or not self.overpass or time.monotonic()<self.repair_after.get(key,0):return None
+        self.repair_after[key]=time.monotonic()+300
+        try:
+            rec=TileRecord(key,tuple(self.overpass.tile(tile_bbox(key),cancel=cancel)),time.time(),'overpass','conflict-repair')
+            self.disk.write(rec);return rec
+        except (OSError,ValueError):return None

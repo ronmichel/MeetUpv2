@@ -24,11 +24,12 @@ class TrafficSession:
     """One pinned HTTP snapshot and quota across changing graph generations."""
     run:object
     attempted:set=field(default_factory=set)
+    exhausted:set=field(default_factory=set)
     started:float|None=None
     failure:str|None=None
 
 
-def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_fetch=lambda:True,cache_only=False,cancel=None,max_requests=9,time_budget=5.,session=None,coverage=None):
+def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_fetch=lambda:True,cache_only=False,cancel=None,max_requests=20,time_budget=15.,session=None,coverage=None):
     if len(flags)!=len(sources):raise ValueError('traffic/source dimension')
     session=session or TrafficSession(client.begin())
     run=session.run
@@ -36,7 +37,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
     start=session.started
     # Arc IDs are generation-local. Rematch the pinned tile payloads after
     # an OSM expansion; never carry old arc observations onto a new CSR.
-    matcher=Matcher(network,getattr(client,'zoom',13));observations={};reason='optimality_unproven';lower=nominal=upper=None
+    matcher=Matcher(network,getattr(client,'zoom',13),getattr(client,'strategy','vector'));observations={};reason='optimality_unproven';lower=nominal=upper=None
     def views(kind):
         view=TrafficCostView(network.car,observations,kind)
         return tuple(view if f else None for f in flags)
@@ -56,6 +57,8 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
             up=solve(network,sources,target,cost_views=uv,cancel=cancel,coverage=coverage,parking_reference=reference) if reference else None
         else:up=lo if same_costs(lv,uv) else nom if same_costs(nv,uv) else static if static_usable(uv) else solve(network,sources,target,cost_views=uv,cancel=cancel,coverage=coverage)
         return lo,nom,up,nv
+    strategy=getattr(client,'strategy','vector')
+    from ..csr_graph import ROADS
     def needs(result):
         weights={}
         if result:
@@ -63,7 +66,12 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
                 if not f:continue
                 for a in set(route.arcs):
                     keys=matcher.tiles(a)
-                    kind='raster' if getattr(client,'strategy','vector') in ('raster_first','hybrid') and raster_candidate(network,a) and not any(run.get('vector',k) is not None for k in keys) and any(run.get('raster',k) is None for k in keys) else 'vector'
+                    raster_first=strategy=='raster_first' or strategy=='hybrid' and ROADS[network.car.arc_road[a]] not in ('motorway','motorway_link','trunk','trunk_link','primary','primary_link')
+                    kind='raster' if strategy=='raster' or raster_first and raster_candidate(network,a) and not any(run.get('vector',k) is not None for k in keys) and any(run.get('raster',k) is None for k in keys) else 'vector'
+                    if kind in session.exhausted:
+                        if strategy in ('hybrid','raster_first') and kind=='vector' and raster_candidate(network,a) and 'raster' not in session.exhausted:kind='raster'
+                        elif strategy in ('hybrid','raster_first') and kind=='raster' and 'vector' not in session.exhausted:kind='vector'
+                        else:continue
                     for key in keys:
                         if run.get(kind,key) is None and (kind,key) not in session.attempted:weights[kind,key]=max(weights.get((kind,key),0.),route.seconds)
         return weights
@@ -76,7 +84,8 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         lower,nominal,upper,nominal_views=solve_views()
         if lower is None:reason='traffic_no_route';break
         needed=needs(lower)
-        for k,v in needs(nominal).items():needed[k]=max(needed.get(k,0.),v)
+        for witness in (nominal,upper):
+            for k,v in needs(witness).items():needed[k]=max(needed.get(k,0.),v)
         new_arcs={a for result in (lower,nominal) if result for f,r in zip(flags,result.routes) if f for a in r.arcs if a not in observations}
         if new_arcs:
             for a in new_arcs:observations[a]=matcher.observe(a,run)
@@ -86,8 +95,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         if run.requests>=max_requests or monotonic()-start>=time_budget:reason='refresh_limit';break
         if not before_fetch():reason='osm_first';break
         try:
-            only_green=bool(observations) and all(o.known for o in observations.values()) and any(o.state=='raster_green' for o in observations.values())
-            for kind,k in sorted(needed,key=lambda k:(-needed[k],k))[:min(1 if only_green else 3,max_requests-run.requests)]:
+            for kind,k in sorted(needed,key=lambda k:(-needed[k],k))[:min(3,max_requests-run.requests)]:
                 remaining=time_budget-(monotonic()-start)
                 if remaining<=0:raise FetchDeferred('time_limit')
                 session.attempted.add((kind,k))
@@ -95,7 +103,10 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
                 if run.get(kind,k) is None:raise FetchDeferred('no_tile_progress')
                 for a in list(observations):
                     if kind=='raster' or k in matcher.tiles(a):observations[a]=matcher.observe(a,run)
-        except FetchDeferred as exc:reason=session.failure=str(exc);break
+        except FetchDeferred as exc:
+            reason=session.failure=str(exc)
+            if reason=='request_budget':session.exhausted.add(kind);continue
+            break
     # Recompute after the final pinned acquisition, even if a later tile
     # hit quota. No replacing an expired tile in this Run.
     for a in list(observations):observations[a]=matcher.observe(a,run)
@@ -137,19 +148,20 @@ def _start_evidence(network,root,matcher,run,probe=None):
     return 'open' if 'open' in states else 'blocked' if states and all(x=='blocked' for x in states) else 'unknown'
 
 
-def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,session,client,previous=(),cancel=None,*,cache_only=False,max_requests=9,time_budget=5.,near_radius=100.):
+def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,session,client,previous=(),cancel=None,*,cache_only=False,max_requests=20,time_budget=15.,near_radius=100.):
     """A single conditional public-road GPS correction; never charge a walk."""
     from ..csr_graph import GPS
     from ..snapping import Attachment
     from ..tile_grid import distance
     matcher=Matcher(network,getattr(client,'zoom',13));out=list(sources);changed=[]
     c=network.car
+    if getattr(client,'strategy','vector')=='raster':return tuple(out),()
     def probe(keys):
         for k in sorted(keys):
             if cancel:cancel()
             if session.run.get('vector',k) is not None or ('vector',k) in session.attempted:continue
             remaining=time_budget-(monotonic()-session.started) if session.started is not None else time_budget
-            if session.run.requests>=max_requests or remaining<=0 or session.failure:return
+            if session.run.requests>=max_requests or remaining<=0 or 'vector' in session.exhausted or session.failure and session.failure!='request_budget':return
             session.attempted.add(('vector',k))
             try:client.fetch(session.run,'vector',k,timeout=min(8.,remaining),cache_only=cache_only)
             except FetchDeferred as exc:session.failure=str(exc);return

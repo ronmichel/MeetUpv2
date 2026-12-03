@@ -1,8 +1,12 @@
 """Bounded HTTP acquisition and persistent rolling 24-hour budgets."""
 from pathlib import Path
+from hashlib import sha256
 from threading import RLock
 from urllib.request import Request,urlopen
 from urllib.parse import urlencode,urlsplit
+from urllib.error import HTTPError
+from email.utils import parsedate_to_datetime
+from datetime import timezone
 import json,time
 from .tiles import atomic_write,canonical
 
@@ -11,9 +15,18 @@ class FetchDeferred(ValueError):
     pass
 
 
+def retry_after(value,default=30.):
+    try:
+        if str(value).strip().isdigit():return max(0.,float(value))
+        dt=parsedate_to_datetime(value)
+        if dt.tzinfo is None:dt=dt.replace(tzinfo=timezone.utc)
+        return max(0.,dt.timestamp()-time.time())
+    except (ValueError,TypeError,OverflowError):return default
+
+
 class Budget:
     _locks={}
-    def __init__(self,path,requests=100,bytes_limit=100_000_000,period=86400):
+    def __init__(self,path,requests=24,bytes_limit=10*1024*1024,period=86400):
         self.path=Path(path);self.requests=requests;self.bytes_limit=bytes_limit;self.period=period;self.lock=self._locks.setdefault(str(self.path.resolve()),RLock())
     def _rows(self):
         try:rows=json.loads(self.path.read_text())
@@ -38,9 +51,22 @@ class Budget:
 
 
 class OverpassPool:
-    def __init__(self,endpoints,budget,timeout=30):
-        self.endpoints=tuple(endpoints);self.budget=budget;self.timeout=timeout;self.cooldown={}
-        if not self.endpoints or any(urlsplit(x).scheme!='https' for x in self.endpoints):raise ValueError('HTTPS Overpass endpoints required')
+    def __init__(self,endpoints,budget,timeout=30,max_response_mib=10):
+        self.endpoints=tuple(endpoints);self.budget=budget;self.timeout=timeout;self.max_response=int(max_response_mib*1024*1024);self.state_path=budget.path.with_name('overpass-backoff.json')
+        if not self.endpoints or any(urlsplit(x).scheme!='https' or not urlsplit(x).hostname or urlsplit(x).username or urlsplit(x).password for x in self.endpoints):raise ValueError('HTTPS Overpass endpoints required')
+    def _state(self):
+        try:
+            data=json.loads(self.state_path.read_text())
+            return data if isinstance(data,dict) and all(isinstance(v,list) and len(v)==2 and all(isinstance(n,(int,float)) for n in v) for v in data.values()) else {}
+        except (OSError,ValueError):return {}
+    def _mark(self,endpoint,delay=None):
+        with self.budget.lock:
+            state=self._state();endpoint=sha256(endpoint.encode()).hexdigest()
+            if delay is None:state.pop(endpoint,None)
+            else:
+                failures=min(10,state.get(endpoint,[0,0])[1]+1)
+                state[endpoint]=[time.time()+max(delay,min(3600,30*2**(failures-1))),failures]
+            atomic_write(self.state_path,canonical(state))
     def tile(self,bbox,*,cancel=None):
         box=','.join(f'{x:.10f}' for x in bbox)
         # Full way + all node references, and all turn relations touching
@@ -49,18 +75,22 @@ class OverpassPool:
         errors=[]
         for endpoint in self.endpoints:
             if cancel:cancel()
-            if self.cooldown.get(endpoint,0)>time.time():continue
-            reservation=self.budget.reserve(32*1024*1024);count=reservation[1]
+            with self.budget.lock:
+                if self._state().get(sha256(endpoint.encode()).hexdigest(),[0,0])[0]>time.time():continue
+            reservation=self.budget.reserve(self.max_response);count=0
             try:
                 req=Request(endpoint,data=urlencode({'data':query}).encode(),headers={'User-Agent':'MeetUpv2/0.1','Accept':'application/json'})
                 with urlopen(req,timeout=self.timeout+5) as r:
+                    count=reservation[1] # unknown partial read is charged conservatively
                     raw=r.read(reservation[1]+1);count=len(raw)
                 if count>reservation[1]:raise FetchDeferred('download_budget')
                 body=json.loads(raw)
                 if body.get('remark') or not isinstance(body.get('elements'),list):raise ValueError('incomplete_overpass_response')
                 if cancel:cancel()
-                return body['elements']
+                self._mark(endpoint);return body['elements']
+            except HTTPError as exc:
+                self._mark(endpoint,retry_after((exc.headers or {}).get('Retry-After')));errors.append('http');exc.close()
             except (OSError,ValueError) as exc:
-                self.cooldown[endpoint]=time.time()+30;errors.append(type(exc).__name__)
+                self._mark(endpoint,30);errors.append(type(exc).__name__)
             finally:self.budget.settle(reservation,count)
         raise FetchDeferred('overpass_unavailable' if errors else 'overpass_cooldown')

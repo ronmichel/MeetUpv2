@@ -45,3 +45,9 @@ python scripts/benchmark.py --side 225 --spacing 36
 ```
 
 Initial local Python 3.13 validation: 50 tests passed, including 24 seeded pruned/unpruned comparisons, paid direct boarding across separately mapped walkways, guarded connectors, strict emergency fallback, turn restrictions, continuous terminals, partial closures, fixed reverse batches, binary PBF and CSR snapshot fixtures, MVT/PNG decoding, traffic fallback, scope-safe map stop, and sensitivity timeout. No live TomTom/Overpass requests were made. See `VALIDATION.md` for measured performance and remaining work.
+
+## Infrastructure (package 2)
+
+PBF paths and optional coverage/index paths resolve relative to the HA config directory; the default SQLite directory is `/media/meetup` if present, otherwise `/config/meetup_cache`. PBF is an optional accelerator; coverage digest changes invalidate the index. Missing node coordinates imply an unbounded extract gap, so the extract is rejected and Overpass supplies the tile. Index builds are cancellable on unload. Raw tiles have a default 7-day lifetime and 256 MiB soft LRU cap; active tiles across entries remain protected. Overpass defaults to 24 requests / 10 MiB per UTC-rolling 24 hours with persistent server cooldowns and configurable HTTPS fallback endpoints.
+
+TomTom accounts share a bounded daily quota ledger, RAM cache and acquisition lock by API key. Vector and raster limits default to 190,000 requests each per UTC billing month (day 1–28); identical keys require identical quota settings. Failed HTTP attempts count. Configured TTL (60–300 s) never overrides shorter server cache permissions; in-refresh tiles stay pinned. Pure raster is an estimate only, not a closure or upper-bound authority. Completed stationary traffic results are retained without new requests unless enabled or explicitly recalculated. Cache clearing preserves quota ledgers and the PBF index.

@@ -32,8 +32,9 @@ class SearchEngine:
     def _invalidate_graph_memos(self):
         self.key=None;self.network=None;self.guard=None;self.open_index=None;self.static_memo=None;self.proof_memo=None
     def clear(self):
-        self.records.clear();self._invalidate_graph_memos();self.previous_point=None;self.previous_modes=None;self.previous_vehicle.clear();self.provider.disk.clear();self.prepared.clear()
+        self.records.clear();self.provider.disk.protect(());self._invalidate_graph_memos();self.previous_point=None;self.previous_modes=None;self.previous_vehicle.clear();self.provider.disk.clear();self.prepared.clear()
     def activate(self,cancel=None):
+        self.provider.disk.protect(self.records)
         key=records_key(self.records)
         if self.key==key:return
         if cancel:cancel()
@@ -64,6 +65,11 @@ class SearchEngine:
             if tuple(changed)!=sources:
                 sources=tuple(changed)
                 result=solve(self.network,sources,target,cancel=cancel,coverage=coverage)
+            if result is None and target and target.walk and coverage.clearance(target.point)>target.radius+SAFETY:
+                alternatives=recovery_walk_roots(self.network,self.guard,target.walk[0],target.point,target.radius,coverage,cancel)
+                if alternatives:
+                    target=replace(target,walk=target.walk+alternatives,recovered=True)
+                    result=solve(self.network,sources,target,cancel=cancel,coverage=coverage)
         row=(sources,target,result);self.static_memo=(key,row);return row
     def calculate(self,positions,flags,*,radius=100.,car_recovery=500.,target_recovery=500.,max_area=400.,tolerance=10.,cache_only=False,cancel=None,max_extensions=3,source_ids=()):
         if cancel:cancel()
@@ -77,21 +83,25 @@ class SearchEngine:
         if self.records and not any(k in self.records or k in Coverage(frozenset(self.records)).frontier() for k in seeds):
             self.records={};self._invalidate_graph_memos()
         if Coverage(frozenset(self.records)).area>max_area:self.records={};self._invalidate_graph_memos()
+        self.provider.disk.protect(seeds|set(self.records))
         missing=[];reason=None
         for k in sorted(seeds|set(self.records)):
             if cancel:cancel()
             old=self.records.get(k)
             changed_pbf=False
-            if old and old.source=='pbf' and self.provider.pbf:
-                try:changed_pbf=old.source_version!=self.provider.pbf.version
-                except OSError:changed_pbf=True
+            if old and old.source=='pbf':
+                try:changed_pbf=not self.provider.pbf or old.source_version!=self.provider.pbf.version or not self.provider.pbf.covers(tile_bbox(k))
+                except (OSError,ValueError):changed_pbf=True
             if old and time()-old.fetched<=self.provider.ttl and not changed_pbf:continue
             try:r=self.provider.get(k,cache_only=cache_only,cancel=cancel)
             except (OSError,ValueError) as e:r=None;reason=str(e)
             if r is not None:self.records[k]=r
-            elif k in seeds and old is None:missing.append(k)
+            elif changed_pbf or old is None:
+                self.records.pop(k,None)
+                if k in seeds:missing.append(k)
+        self.provider.disk.protect(seeds|set(self.records))
         if missing:return dict(status='waiting_for_osm_tiles',route_available=False,search_pending=True,missing_tiles=len(missing),reason=reason)
-        remaining=max(0,max_extensions)
+        remaining=max(0,max_extensions);repair_budget=2
         previous=tuple(self.previous_vehicle.get(source_ids[i]) for i in mobile) if len(source_ids)==len(positions) else ()
         enabled=tuple(flags[i] and positions[i].mode in ('car','taxi') for i in mobile)
         session=TrafficSession(self.client.begin()) if any(enabled) and self.client is not None else None
@@ -99,6 +109,16 @@ class SearchEngine:
         while True:
             if cancel:cancel()
             coverage=Coverage(frozenset(self.records));self.activate(cancel)
+            if repair_budget and not self.network.clean and any(x.startswith('conflicting_') for x in self.network.issues):
+                seen={};conflicts=set()
+                for k,record in self.records.items():
+                    for x in record.elements:
+                        identity=(x['type'],x['id']);prior=seen.setdefault(identity,(k,x))
+                        if prior[1]!=x:conflicts.update((prior[0],k))
+                for k in sorted(conflicts)[:repair_budget]:
+                    repair_budget-=1;r=self.provider.repair(k,cache_only=cache_only,cancel=cancel)
+                    if r is not None:self.records[k]=r
+                self.activate(cancel)
             sources=();target=None;meta={}
             try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel,previous)
             except SnapError as e:result=None;reason=str(e)
@@ -145,7 +165,7 @@ class SearchEngine:
                     evidence_count=len(session.run.snapshot)
                     recovered,changed=recover_blocked(self.network,sources,target,enabled,tuple(positions[i].accuracy for i in mobile),car_recovery,traffic,session,self.client,previous,cancel,cache_only=cache_only,near_radius=radius)
                     # No Cartesian recovery search. Compare the single
-                    # candidate per affected source against its own ETA.
+                    # candidate against the actual fixed or flexible objective.
                     accepted=[];baseline=result
                     # If the joint result is absent, apply all independently
                     # confirmed corrections once. Otherwise try each alone.
@@ -155,7 +175,7 @@ class SearchEngine:
                         alternative=solve(self.network,candidate,target,cancel=cancel,coverage=coverage)
                         if alternative:
                             retry=evaluate(self.network,candidate,target,enabled,self.client,static=alternative,tolerance=tolerance,session=session,cache_only=cache_only,cancel=cancel,coverage=coverage)
-                            if retry.nominal and (traffic.nominal is None or all(retry.nominal.individual_seconds[i]<traffic.nominal.individual_seconds[i]-1e-8 for i in trial)):
+                            if retry.nominal and (traffic.nominal is None or (retry.nominal.seconds<traffic.nominal.seconds-1e-8 if target is None else all(retry.nominal.individual_seconds[i]<traffic.nominal.individual_seconds[i]-1e-8 for i in trial))):
                                 sources,traffic,baseline=candidate,retry,alternative;accepted.extend(mobile[i] for i in trial)
                                 evidence_count=len(session.run.snapshot)
                     if len(session.run.snapshot)!=evidence_count:
@@ -209,12 +229,12 @@ class SearchEngine:
                 try:r=self.provider.get(k,cache_only=cache_only,cancel=cancel)
                 except (OSError,ValueError) as e:r=None;reason=str(e)
                 if r is None:continue
-                self.records[k]=r;area+=tile_area(k);loaded+=1
+                self.records[k]=r;self.provider.disk.protect(self.records);area+=tile_area(k);loaded+=1
             if not loaded:
                 reason=reason or 'osm_unavailable';blocked=True;continue
             reason=None
         coverage=Coverage(frozenset(self.records))
-        common=dict(map_cache_expired=any(time()-r.fetched>self.provider.ttl for r in self.records.values()),search_pending=pending,search_area_km2=coverage.area,loaded_tiles=len(self.records),clean=self.network.clean,map_issues=self.network.issues,map_deferred=optional_stop,map_reason=reason,traffic_map_deferred=reason=='traffic_map_deferred')
+        common=dict(map_cache_expired=any(r.source!='pbf' and time()-r.fetched>self.provider.ttl for r in self.records.values()),search_pending=pending,search_area_km2=coverage.area,loaded_tiles=len(self.records),clean=self.network.clean,map_issues=self.network.issues,map_deferred=optional_stop,map_reason=reason,traffic_map_deferred=reason=='traffic_map_deferred')
         if result is None:
             if traffic is not None:return dict(status='traffic_route_unavailable',traffic_reason=traffic.reason,route_available=False,**common)
             return dict(status='search_area_exhausted' if optional_stop else 'no_common_path' if not pending else 'waiting_for_osm_tiles',route_available=False,**common)

@@ -64,6 +64,17 @@ def test_real_pbf_binary_full_way_and_coverage(tmp_path):
     assert any(x['id']==2 and x['lon']>e for x in elements)
     assert compile_network(elements).clean
     assert list(idx.tile((s,w,n,e)))==elements
+    before=idx.version;coverage.write_text(coverage.read_text()+' ')
+    assert idx.version!=before and not idx.ready()
+    idx.build();assert idx.ready()
+    # Missing reference cannot be safely located, so the extract fails closed.
+    bad=field(1,100)+field(2,pack([1]))+field(3,pack([2]))+field(8,pack([zz(1),zz(2)]))
+    path.write_bytes(blob(b'OSMData',field(1,stringtable)+field(2,field(2,dense)+field(3,bad))))
+    with pytest.raises(ValueError,match='incomplete_extract'):list(idx.tile((s,w,n,e)))
+    class Fallback:
+        def tile(self,bbox,**kw):return []
+    provider=TileProvider(TileDisk(tmp_path),Fallback(),idx)
+    assert provider.get(key).source=='overpass'
     hole=(((w+e)/2-.001,(s+n)/2-.001),((w+e)/2+.001,(s+n)/2-.001),((w+e)/2+.001,(s+n)/2+.001),((w+e)/2-.001,(s+n)/2+.001))
     assert not covered((s,w,n,e),((tuple(map(tuple,polygon[0])),hole),))
 
@@ -97,3 +108,102 @@ def test_pbf_segment_intersection_includes_boundary_and_rejects_bbox_false_posit
     assert segment_hits((-1.,.5),(2.,.5),box)
     assert segment_hits((-1.,0.),(0.,0.),box)
     assert not segment_hits((-1.,.5),(.5,2.),box)
+
+def test_lru_preserves_active_tiles_across_instances(tmp_path):
+    a=TileDisk(tmp_path,max_mib=0);b=TileDisk(tmp_path,max_mib=0)
+    a.protect({(1,1)});a.write(TileRecord((1,1),(),time.time(),'test'))
+    b.write(TileRecord((1,2),(),time.time(),'test'))
+    b.write(TileRecord((1,3),(),time.time(),'test'))
+    assert a.read((1,1)) is not None and b.read((1,2)) is None
+    a.protect(());b.prune();assert a.read((1,1)) is None
+
+
+def test_overpass_retry_after_persists(tmp_path,monkeypatch):
+    from custom_components.meetup.overpass import OverpassPool,retry_after
+    from email.utils import formatdate
+    assert retry_after('120')==120
+    assert 58<=retry_after(formatdate(time.time()+60,usegmt=True))<=60
+    budget=Budget(tmp_path/'budget.json')
+    url='https://example.com/api'
+    p=OverpassPool([url],budget);p._mark(url,120)
+    from hashlib import sha256
+    assert OverpassPool([url],budget)._state()[sha256(url.encode()).hexdigest()][0]>=time.time()+119
+    with pytest.raises(FetchDeferred,match='overpass_cooldown'):OverpassPool([url],budget).tile((0,0,1,1))
+
+
+def test_pbf_cancel_and_connection_lifecycle(tmp_path,monkeypatch):
+    from custom_components.meetup import pbf
+    import sqlite3
+    path=tmp_path/'sample.pbf';path.write_bytes(blob(b'OSMHeader',field(4,b'OsmSchema-V0.6')))
+    area=tmp_path/'area.poly';area.write_text('area\n1\n0 0\n1 0\n1 1\n0 1\nEND\nEND\n')
+    idx=PBFIndex(path,tmp_path/'index.sqlite',area)
+    connections=[];connect=sqlite3.connect
+    def track(*args,**kw):
+        db=connect(*args,**kw);connections.append(db);return db
+    monkeypatch.setattr(pbf.sqlite3,'connect',track)
+    idx.build();assert idx.ready()
+    list(idx.tile((.2,.2,.3,.3)))
+    for db in connections:
+        with pytest.raises(sqlite3.ProgrammingError):db.execute('select 1')
+    idx.close()
+    with pytest.raises(InterruptedError):idx._check()
+
+
+def test_stale_pbf_disk_tile_cannot_be_used_after_version_change(tmp_path):
+    class Pending:
+        version='new'
+        def covers(self,bbox):return True
+        def ready(self):return False
+        def start(self):pass
+    key=point_tile(xy(0));disk=TileDisk(tmp_path)
+    disk.write(TileRecord(key,(),time.time(),'pbf','old'))
+    assert TileProvider(disk,pbf=Pending()).get(key,cache_only=True) is None
+
+
+def test_overpass_429_does_not_consume_download_budget_before_fallback(tmp_path,monkeypatch):
+    from custom_components.meetup import overpass
+    from urllib.error import HTTPError
+    from io import BytesIO
+    urls=['https://first.example/api','https://second.example/api']
+    seen=[]
+    class Response(BytesIO):
+        pass
+    def open_(req,**kw):
+        seen.append(req.full_url)
+        if req.full_url==urls[0]:raise HTTPError(req.full_url,429,'busy',{'Retry-After':'120'},BytesIO())
+        return Response(b'{"elements":[]}')
+    monkeypatch.setattr(overpass,'urlopen',open_)
+    budget=Budget(tmp_path/'budget.json',2,100)
+    pool=overpass.OverpassPool(urls,budget)
+    assert pool.tile((0,0,1,1))==[] and seen==urls
+    rows=json.loads(budget.path.read_text())
+    assert len(rows)==2 and sum(x[1] for x in rows)==len(b'{"elements":[]}')
+
+
+def test_conflicting_tiles_are_repaired_with_cooldown(tmp_path):
+    from custom_components.meetup.search import SearchEngine
+    from custom_components.meetup.proximity import Position
+    from custom_components.meetup.tile_grid import destination
+    k=point_tile(xy(0));s,w,n,e=tile_bbox(k);boundary=((s+n)/2,e)
+    a=destination(boundary,270,100);b=destination(boundary,90,100);j=point_tile(b)
+    correct=osm([a,b],[((1,2),{'maxspeed':'36'})]);bad=osm([a,b],[((1,2),{'maxspeed':'10'})])
+    disk=TileDisk(tmp_path)
+    disk.write(TileRecord(k,tuple(correct),time.time(),'pbf','fixture'))
+    disk.write(TileRecord(j,tuple(bad),time.time(),'overpass'))
+    class Local:
+        version='fixture'
+        def covers(self,bbox):return True
+        def ready(self):return True
+        def tile(self,bbox,**kw):return correct
+    class Remote:
+        calls=0
+        def tile(self,bbox,**kw):
+            self.calls+=1;return correct
+    remote=Remote()
+    engine=SearchEngine(TileProvider(disk,remote,Local()),PreparedDisk(tmp_path))
+    # Seed both records to model a conflict in already active tiles.
+    engine.records={k:disk.read(k),j:disk.read(j)}
+    r=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),[False,False],radius=1.,max_extensions=0)
+    assert r['route_available'] and r['clean'] and remote.calls==2
+    assert all(x.source_version=='conflict-repair' for x in engine.records.values())
+    assert engine.provider.repair(k) is None and remote.calls==2
