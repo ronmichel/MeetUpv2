@@ -64,9 +64,9 @@ def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_
             walkers=[(k,s) for k,s in roots.items() if s.mode=='walking']
             if walkers:
                 from .csr_overlay import TransferOverlay
-                from .zone_approach import ZoneApproach
+                from .zone_approach import TargetSnap
                 overlay=TransferOverlay(network,target.attachments+tuple(a for _,s in walkers for a in s.roots))
-                field=ZoneApproach(overlay,target,check,{overlay.node(a) for _,s in walkers for a in s.roots});calls+=1
+                field=TargetSnap(overlay,target,check,{overlay.node(a) for _,s in walkers for a in s.roots});calls+=1
                 for k,s in walkers:
                     t=min(a.seconds+field.walk_time(overlay.node(a),s.walking_mps) for a in s.roots)
                     if not isfinite(t):raise SnapError('incomplete_scenarios')
@@ -82,9 +82,9 @@ def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_
                     memo[k]=t
             taxis=[(k,s) for k,s in roots.items() if s.mode=='taxi']
             if taxis:
-                from .zone_approach import ZoneApproach
+                from .zone_approach import TargetSnap
                 overlay=make_overlay(network,tuple(s for _,s in taxis),target,tuple(views[k[0]] for k,_ in taxis))
-                field=ZoneApproach(overlay,target,check)
+                field=TargetSnap(overlay,target,check)
                 for k,s in taxis:
                     memo[k]=evaluate((s,),target,(views[k[0]],),(overlay,field)).seconds
             for (i,p),s in roots.items():

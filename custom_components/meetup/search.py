@@ -226,21 +226,20 @@ class SearchEngine:
         data=publish(result,positions,mobile,meta,traffic)
         data['held_previous_point']=held
         data['traffic_gps_recovery_assumed']=bool(recovered_traffic)
-        assumed=[i for i,r in zip(mobile,result.routes) if positions[i].mode=='taxi' and any(step[0]=='gps' and step[3]>.01 for step in r.steps)]
-        data['position_assumption_uncertain']=bool(recovered_traffic or assumed)
-        data['assumed_vehicle_sources']=assumed
+        fallback=any(s.mode=='taxi' and any(a.fallback for a in s.roots) for s in sources)
+        data['position_assumption_uncertain']=bool(recovered_traffic or fallback)
         data['target_air_fallback']=bool(target and target.air_fallback)
         distances=[None]*len(positions)
         for i,parking,route in zip(mobile,result.parkings,result.routes):
             if parking is not None:distances[i]=sum(step[3] for step in route.steps if step[0]=='walk')
         data['target_parking_walk_meters']=distances
         data.pop('target_frontier',None);data.pop('target_frontier_tiles',None)
-        if assumed or data['target_air_fallback']:
+        if fallback or data['target_air_fallback']:
             data.update(estimate=True,within_tolerance=False,conditional_map_within_tolerance=False)
             if data['status'] in ('optimal_model','within_tolerance'):data['status']='estimate'
         data['traffic_gps_recovery_sources']=list(recovered_traffic)
         data.update(common,car_start_fallback=[i for i,s in zip(mobile,sources) if any(a.fallback for a in s.roots)],snap_recovered=[i for i,s in zip(mobile,sources) if s.recovered],target_recovered=bool(target and target.recovered))
-        if recovered_traffic or assumed:data.update(unavailable('position_assumption_uncertain'))
+        if recovered_traffic or fallback:data.update(unavailable('position_assumption_uncertain'))
         elif pending or not meta.get('snap_covered') or not self.network.clean:data.update(unavailable('map_incomplete'))
         else:data.update(estimate(self.network,self.guard,coverage,sources,tuple(positions[i].accuracy for i in mobile),target,result,radius=radius,car_recovery=car_recovery,cost_views=views,cancel=cancel))
         return data

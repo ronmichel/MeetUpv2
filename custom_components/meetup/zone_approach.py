@@ -3,9 +3,9 @@ from dataclasses import dataclass
 from array import array
 from heapq import heappop,heappush
 from math import inf,isfinite,pi
-from .tile_grid import distance,R,SAFETY,strictly_covered,point_tile
+from .tile_grid import R,SAFETY,strictly_covered
 from .snapping import Attachment,safe_walk,safe_stops,SnapError
-from .csr_graph import STOP,GPS
+from .csr_graph import STOP
 
 TIE_METERS=.5
 
@@ -60,20 +60,12 @@ def prepare_target(network,guard,p,radius,*,zone=False,recovery=500.,cancel=None
     return Target(p,used,tuple(foot[:1]),tuple(a for a in direct if a.meters<=1e-6),direct,used>radius or fallback,False,fallback)
 
 
-def approach_nodes(overlay,target,sources):
-    """Compatibility helper: the field itself now grows only on demand."""
-    return {overlay.node(a) for s in sources if s.mode=='walking' for a in s.roots}
-
-
 @dataclass(frozen=True)
 class Parking:
     nodes:tuple
     meters:float
     checked_walk:tuple
-    uncertain:bool=False
     frontier:tuple=()
-    @property
-    def available(self):return bool(self.nodes)
 
 
 class TargetSnap:
@@ -187,9 +179,9 @@ class TargetSnap:
             d=min((x[0] for x in choices),default=inf)
             return Parking(tuple(n for cost,n in choices if isfinite(cost) and cost<=d+TIE_METERS),d,
                            tuple(o.point('walk',n) for cost,n in self.order if cost<=d+TIE_METERS))
-        best=inf;nodes=set();checked=[];frontier=set();unknown=False;visited=set();trapped=set();j=k=0
+        best=inf;nodes=set();checked=[];frontier=set();visited=set();trapped=set();j=k=0
         def consider(d,n):
-            nonlocal best,unknown
+            nonlocal best
             if n in visited or d>best+TIE_METERS:return
             visited.add(n)
             arrivals=tuple(a for a in o.car_in(n) if o.stop(a) and isfinite(o.arc_cost(a,view))
@@ -205,7 +197,6 @@ class TargetSnap:
                 if d+TIE_METERS<best:nodes.clear()
                 best=d
             nodes.add(n)
-            unknown|=ok is None
         # Merge direct-air and reverse-walk candidate streams by distance.
         while True:
             if self.cancel:self.cancel()
@@ -228,7 +219,7 @@ class TargetSnap:
                 for n in o.arc(a)[1:3]:
                     q=o.point('car',n)
                     if coverage is None or not strictly_covered(q,coverage.keys):frontier.add(q)
-        return Parking(tuple(sorted(nodes)),best,tuple(checked),unknown,tuple(sorted(frontier)))
+        return Parking(tuple(sorted(nodes)),best,tuple(checked),tuple(sorted(frontier)))
 
     @staticmethod
     def sealed(target,parking,coverage):
@@ -243,6 +234,3 @@ class TargetSnap:
     def complete(self,coverage,horizon=0.):
         return coverage.clearance(self.target.point)>self.target.radius+SAFETY
 
-
-# Existing sensitivity callers share this exact implementation.
-ZoneApproach=TargetSnap

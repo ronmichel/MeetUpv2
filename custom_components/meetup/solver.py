@@ -14,7 +14,7 @@ from math import floor,inf,isfinite,sqrt
 from .tile_grid import CAR_CAP,R,distance,interpolate,vector,cross,dot,unit
 from .csr_overlay import TransferOverlay
 from .ride_adapter import CarTaxiAdapter
-from .zone_approach import ZoneApproach,approach_nodes
+from .zone_approach import TargetSnap
 
 EPS=1e-8
 ACCESS,RIDE,EGRESS=0,1,2
@@ -289,7 +289,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         overlay,approach=_prepared
     else:
         overlay=make_overlay(network,sources,target,views)
-        approach=ZoneApproach(overlay,target,cancel,approach_nodes(overlay,target,sources)) if fixed else None
+        approach=TargetSnap(overlay,target,cancel) if fixed else None
     parkings=[(parking_reference[i] if parking_reference is not None else approach.select(src,views[i],coverage)) if fixed and src.mode=='car' else None for i,src in enumerate(sources)]
     parked_nodes=[None]*len(sources)
     adapters=[CarTaxiAdapter(overlay,v) for v in views]
@@ -423,13 +423,13 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
 
     for i,src in enumerate(sources):
         for a in src.roots:
-            n=overlay.node(a);connector=('gps' if src.mode=='car' or a.assumed_vehicle else 'walk',src.point,a.point,a.meters,None)
+            n=overlay.node(a);connector=('gps' if src.mode=='car' or a.fallback else 'walk',src.point,a.point,a.meters,None)
             ref=Ref(-1,(connector,) if a.meters>0 else ())
             if a.graph=='walk':
                 if fixed:terminal(i,'walk',n,a.seconds,ref)
                 if not fixed or src.mode!='walking':offer(i,ACCESS,n,a.seconds,ref)
             else:
-                strict=src.mode=='car' or a.assumed_vehicle
+                strict=src.mode=='car' or a.fallback
                 # A physically reached stoppable position is a real
                 # terminal. It is not a zero-distance ride state.
                 if any(network.car.arc_flags[x]&4 for x in network.car.arcs(a.edge)) or fixed and src.mode=='car' and n in parkings[i].nodes:
@@ -522,7 +522,7 @@ def fixed_car_batch(network,sources,target,view=None,cancel=None):
     speed=sources[0].walking_mps
     if any(s.mode!='car' or s.walking_mps!=speed for s in sources):raise ValueError('incompatible Car batch')
     overlay=make_overlay(network,sources,target,(view,)*len(sources))
-    approach=ZoneApproach(overlay,target,cancel)
+    approach=TargetSnap(overlay,target,cancel)
     groups={}
     for i,src in enumerate(sources):
         parking=approach.select(src,view)
