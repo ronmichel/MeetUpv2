@@ -28,11 +28,11 @@ def tile_distance(p,key):
 class SearchEngine:
     def __init__(self,provider,prepared,traffic_client=None):
         self.provider=provider;self.prepared=prepared;self.client=traffic_client
-        self.records={};self._invalidate_graph_memos();self.last_together=False;self.previous_point=None;self.previous_modes=None;self.previous_vehicle={};self.previous_span=None;self.near_groups=();self.group_sources=();self.witness_tiles=set()
+        self.records={};self._invalidate_graph_memos();self.last_together=False;self.previous_point=None;self.previous_modes=None;self.previous_vehicle={};self.map_span=None;self.near_groups=();self.group_sources=();self.witness_tiles=set()
     def _invalidate_graph_memos(self):
         self.key=None;self.network=None;self.guard=None;self.open_index=None;self.static_memo=None;self.proof_memo=None
     def clear(self):
-        self.records.clear();self.provider.disk.protect(());self._invalidate_graph_memos();self.previous_point=None;self.previous_modes=None;self.previous_vehicle.clear();self.previous_span=None;self.near_groups=();self.witness_tiles.clear();self.provider.disk.clear();self.prepared.clear()
+        self.records.clear();self.provider.disk.protect(());self._invalidate_graph_memos();self.previous_point=None;self.previous_modes=None;self.previous_vehicle.clear();self.map_span=None;self.near_groups=();self.witness_tiles.clear();self.provider.disk.clear();self.prepared.clear()
     def activate(self,cancel=None):
         self.provider.disk.protect(self.records)
         key=records_key(self.records)
@@ -44,14 +44,14 @@ class SearchEngine:
             if cancel:cancel()
             self.prepared.save(self.records,network)
         self._invalidate_graph_memos();self.key=key;self.network=network;self.guard=ConnectorGuard(network);self.open_index=OpenIndex.build(network,Coverage(frozenset(self.records)))
-    def _static(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=()):
-        key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous,self.near_groups)
+    def _static(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.):
+        key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous,self.near_groups,tolerance)
         if self.static_memo and self.static_memo[0]==key:return self.static_memo[1]
         pp=[positions[i] for i in mobile]
         sources=tuple(make_source(self.network,self.guard,p.point,p.mode,p.walking_mps,radius,recovery,cancel=cancel,previous=previous[j] if previous else None) for j,p in enumerate(pp))
         sources=tuple(replace(s,group=self.near_groups[i]) for i,s in zip(mobile,sources))
         target=prepare_target(self.network,self.guard,positions[anchor].point,radius,zone=positions[anchor].zone,recovery=target_recovery,cancel=cancel) if anchor is not None else None
-        result=solve(self.network,sources,target,cancel=cancel,coverage=coverage)
+        result=solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
         if result is None:
             # Add independent roots rather than replace them in a joint
             # branch ledger. A sealed normal component remains admissible.
@@ -65,12 +65,12 @@ class SearchEngine:
                     changed[i]=replace(src,roots=roots,recovered=True)
             if tuple(changed)!=sources:
                 sources=tuple(changed)
-                result=solve(self.network,sources,target,cancel=cancel,coverage=coverage)
+                result=solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
             if result is None and target and target.walk and coverage.clearance(target.point)>target.radius+SAFETY:
                 alternatives=recovery_walk_roots(self.network,self.guard,target.walk[0],target.point,target.radius,coverage,cancel)
                 if alternatives:
                     target=replace(target,walk=target.walk+alternatives,recovered=True)
-                    result=solve(self.network,sources,target,cancel=cancel,coverage=coverage)
+                    result=solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
         row=(sources,target,result);self.static_memo=(key,row);return row
     def map_current(self):
         for k,r in self.records.items():
@@ -92,15 +92,16 @@ class SearchEngine:
         if any(abs(p.point[0])>85.05112878 for p in positions):return dict(status='unsupported_geography',route_available=False)
         seeds={point_tile(p.point) for p in positions};max_area=max(max_area,sum(map(tile_area,seeds)))
         span=max(distance(a.point,b.point) for a in positions for b in positions)
-        if self.previous_span and span<self.previous_span/3 and len(self.records)>8:
+        if self.map_span and span<self.map_span/3 and len(self.records)>8:
             # Keep source tiles and their immediate neighborhood; the normal
             # frontier proof still decides which more distant tiles are needed.
             keep=seeds|Coverage(frozenset(seeds)).frontier()
-            self.records={k:r for k,r in self.records.items() if k in keep};self._invalidate_graph_memos()
-        self.previous_span=span
+            self.records={k:r for k,r in self.records.items() if k in keep};self._invalidate_graph_memos();self.map_span=span
         if self.records and not any(k in self.records or k in Coverage(frozenset(self.records)).frontier() for k in seeds):
-            self.records={};self._invalidate_graph_memos()
-        if Coverage(frozenset(self.records)).area>max_area:self.records={};self._invalidate_graph_memos()
+            self.records={};self._invalidate_graph_memos();self.map_span=None
+        if Coverage(frozenset(self.records)).area>max_area:self.records={};self._invalidate_graph_memos();self.map_span=None
+        if self.map_span is None or not self.records:self.map_span=span
+        initial_keys=set(self.records)
         # Cold local acquisition can warm a small straight corridor in one
         # batch; it is only a hint, never a search boundary or PBF policy.
         warm=set()
@@ -136,6 +137,7 @@ class SearchEngine:
                 self.records.pop(k,None)
                 if k in seeds:missing.append(k)
         self.provider.disk.protect(seeds|set(self.records))
+        if set(self.records)-initial_keys:self.map_span=max(self.map_span,span)
         if missing:return dict(status='waiting_for_osm_tiles',route_available=False,search_pending=True,missing_tiles=len(missing),reason=reason)
         remaining=max(0,max_extensions);repair_budget=2
         previous=tuple(self.previous_vehicle.get(source_ids[i]) for i in mobile) if len(source_ids)==len(positions) else ()
@@ -162,7 +164,7 @@ class SearchEngine:
                     if r is not None:self.records[k]=r
                 self.activate(cancel)
             sources=();target=None;meta={}
-            try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel,previous)
+            try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel,previous,tolerance)
             except SnapError as e:result=None;reason=str(e)
             domains=[radius+car_recovery if p.mode=='car' and not p.stationary else radius for p in positions]
             for i,s in zip(mobile,sources):
@@ -271,7 +273,7 @@ class SearchEngine:
                 try:r=self.provider.get(k,cache_only=cache_only,cancel=cancel)
                 except (OSError,ValueError) as e:r=None;reason=str(e)
                 if r is None:continue
-                self.records[k]=r;self.provider.disk.protect(self.records);area+=tile_area(k);loaded+=1
+                self.records[k]=r;self.provider.disk.protect(self.records);area+=tile_area(k);loaded+=1;self.map_span=max(self.map_span,span)
             if not loaded:
                 reason=reason or 'osm_unavailable';blocked=True;continue
             reason=None
@@ -312,6 +314,8 @@ class SearchEngine:
             self.witness_tiles={k for f,r in zip(enabled,result.routes) if f for a in r.arcs for k in matcher.tiles(a)}
         data=publish(result,positions,mobile,meta,traffic)
         data['near_groups']=list(self.near_groups)
+        data['grouped_route_approximation']=result.group_lower is not None
+        data['grouped_route_gap_seconds']=max(0.,result.seconds-result.group_lower) if result.group_lower is not None else 0.
         data['held_previous_point']=held
         data['traffic_gps_recovery_assumed']=bool(recovered_traffic)
         fallback=any(s.mode=='taxi' and any(a.fallback for a in s.roots) for s in sources)
