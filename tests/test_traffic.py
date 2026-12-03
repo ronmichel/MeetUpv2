@@ -325,3 +325,17 @@ def test_flexible_recovery_compares_joint_minimax_not_car_eta(tmp_path):
     assert recovered['individual_seconds'][0]>0
     assert recovered['travel_seconds']<original['travel_seconds']/2
     assert not recovered['within_tolerance']
+
+
+def test_matcher_reuses_only_identical_pinned_vector_payloads(monkeypatch):
+    a,b=xy(0),xy(100)
+    n=compile_network(osm([a,b],[((1,2),{'oneway':'yes'})]))
+    client=FakeClient();m=Matcher.shared(n,client)
+    for k in m.tiles(0):client.run.snapshot['vector',k]=()
+    first=m.observe(0,client.run)
+    assert first.state=='unmonitored'
+    assert Matcher.shared(n,client).observe(0,client.run) is first
+    for k in m.tiles(0):client.run.snapshot['vector',k]=(Feature((a,b),'residential',None,None,True,False),)
+    second=m.observe(0,client.run)
+    assert second is not first and TrafficCostView(n.car,{0:second}).cost(0)==inf
+    assert m.size<=m.limit

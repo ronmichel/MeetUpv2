@@ -37,7 +37,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
     start=session.started
     # Arc IDs are generation-local. Rematch the pinned tile payloads after
     # an OSM expansion; never carry old arc observations onto a new CSR.
-    matcher=Matcher(network,getattr(client,'zoom',13),getattr(client,'strategy','vector'));observations={};reason='optimality_unproven';lower=nominal=upper=None
+    matcher=Matcher.shared(network,client);observations={};reason='optimality_unproven';lower=nominal=upper=None
     def views(kind):
         view=TrafficCostView(network.car,observations,kind)
         return tuple(view if f else None for f in flags)
@@ -153,7 +153,7 @@ def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,sessi
     from ..csr_graph import GPS
     from ..snapping import Attachment
     from ..tile_grid import distance
-    matcher=Matcher(network,getattr(client,'zoom',13));out=list(sources);changed=[]
+    matcher=Matcher.shared(network,client);out=list(sources);changed=[]
     c=network.car
     if getattr(client,'strategy','vector')=='raster':return tuple(out),()
     def probe(keys):

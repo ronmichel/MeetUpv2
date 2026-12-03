@@ -76,8 +76,8 @@ class TrafficClient:
                 account=Account(directory/f'{account_id}.json',limits);cls._accounts[identity]=account
             elif account.limits!=limits:raise ValueError('same TomTom key requires identical monthly budget settings')
             return cls(key,account,**kwargs)
-    def __init__(self,key,account,*,cache_limit=512,strategy='vector',zoom=13,ttl=300):
-        self.key=key;self.account=account;self.strategy=strategy;self.zoom=int(zoom);self.ttl=int(ttl)
+    def __init__(self,key,account,*,cache_limit=512,strategy='vector',zoom=13,ttl=300,geometry_cache_mib=16):
+        self.key=key;self.account=account;self.strategy=strategy;self.zoom=int(zoom);self.ttl=int(ttl);self.geometry_cache_mib=geometry_cache_mib
         self.cache_limit=cache_limit;self.cache=account.cache;self.lock=account.lock
     def valid(self,key,tile,now):
         return tile.expires>now and tile.created+self.ttl>now and (self.strategy not in ('vector','raster') or key[0]==self.strategy)

@@ -1,5 +1,6 @@
 """Evidence and interval cost vectors. Unknown is never a verified upper."""
 from array import array
+from collections import OrderedDict
 from dataclasses import dataclass
 from math import inf,isfinite
 
@@ -145,7 +146,30 @@ class _SegmentIndex:
 
 class Matcher:
     """Match only arcs on a requested witness; reject parallel ambiguity."""
-    def __init__(self,network,zoom=13,strategy='vector'):self.network=network;self.required={};self.zoom=zoom;self.indices={};self.strategy=strategy
+    def __init__(self,network,zoom=13,strategy='vector',cache_mib=16):
+        self.network=network;self.required={};self.zoom=zoom;self.indices=OrderedDict();self.strategy=strategy
+        self.limit=max(0,int(cache_mib*1024*1024));self.size=0;self.observations=OrderedDict();self.generation=0
+    @classmethod
+    def shared(cls,network,client):
+        key=(getattr(client,'zoom',13),getattr(client,'strategy','vector'),getattr(client,'geometry_cache_mib',16))
+        cached=getattr(network,'_traffic_matcher',None)
+        if cached is None or cached[0]!=key:
+            cached=(key,cls(network,*key));network._traffic_matcher=cached
+        return cached[1]
+    def _index(self,key,features):
+        cached=self.indices.pop(key,None)
+        if cached is not None:
+            if cached[0] is features:self.indices[key]=cached;return cached
+            self.size-=cached[3]
+        index=_SegmentIndex(features);self.generation+=1
+        # Conservative accounting for rows, coordinates and cell references.
+        size=1024+256*len(index.rows)+256*len(index.cells)+40*sum(map(len,index.cells.values()))
+        cached=(features,index,self.generation,size)
+        if size<=self.limit:
+            self.indices[key]=cached;self.size+=size
+            while self.size>self.limit:
+                _,entry=self.indices.popitem(last=False);self.size-=entry[3]
+        return cached
     def tiles(self,arc):
         if arc not in self.required:
             c=self.network.car;self.required[arc]=segment_tiles(c.point(c.arc_u[arc]),c.point(c.arc_v[arc]),zoom=self.zoom)
@@ -175,14 +199,15 @@ class Matcher:
         if not any(p is not None for p in payload):
             if self.strategy=='raster':return raster_estimate(self.network,arc,run,self.zoom)
             return green_observation(self.network,arc,run,self.zoom) or Observation('unknown')
+        entries=[self._index(k,f) if f is not None else None for k,f in zip(required,payload)]
+        signature=(arc,tuple(e[2] if e else 0 for e in entries))
+        cached=self.observations.pop(signature,None)
+        if cached is not None:self.observations[signature]=cached;return cached
         hits=[];uncertain=False;base=c.arc_len[arc]/c.arc_base_time[arc]*3.6
         from ..tile_grid import distance
-        for key,features in zip(required,payload):
-            if features is None:continue
-            cached=self.indices.get(key)
-            if cached is None or cached[0] is not features:
-                cached=(features,_SegmentIndex(features));self.indices[key]=cached
-            for f,p,q in cached[1].candidates(a,b):
+        for entry in entries:
+            if entry is None:continue
+            for f,p,q in entry[1].candidates(a,b):
                 if not compatible(f,road):continue
                 overlap=_overlap(a,b,p,q)
                 if overlap is None:continue
@@ -206,14 +231,22 @@ class Matcher:
                 elif f.relative is not None:rate=max(1.,1/max(.02,f.relative))
                 else:uncertain=True;continue
                 hits.append((l,r,rate))
-        if not hits:return Observation('ambiguous') if uncertain else Observation('unmonitored',1,1,1) if full else Observation('unknown')
+        if not hits:return self._remember(signature,Observation('ambiguous') if uncertain else Observation('unmonitored',1,1,1) if full else Observation('unknown'))
         cuts=sorted({0.,1.}|{x for l,r,_ in hits for x in (l,r)});pieces=[];has_gap=False
         for l,r in zip(cuts,cuts[1:]):
             rates={v for a,b,v in hits if a<=l and b>=r}
             if not rates:has_gap=True;continue
             rate=max(rates);pieces.append((l,r,rate,rate,rate))
         full=full and not uncertain
-        return Observation('vector_fallback' if full and has_gap else 'vector' if full else 'partial_vector',1,1,1 if full else inf,tuple(pieces))
+        return self._remember(signature,Observation('vector_fallback' if full and has_gap else 'vector' if full else 'partial_vector',1,1,1 if full else inf,tuple(pieces)))
+    def _remember(self,key,value):
+        # Bounded by entry count and interval complexity; never reuse an
+        # observation after any required payload generation changes.
+        capacity=self.limit//1024
+        if capacity and len(value.pieces)<=8 and len(key[1])<=16:
+            self.observations[key]=value
+            while len(self.observations)>capacity:self.observations.popitem(last=False)
+        return value
 
 
 def _pixel(point,tile,size):

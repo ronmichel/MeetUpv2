@@ -75,7 +75,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         fallback=self.settings.get('overpass_fallbacks','auto')
         endpoints+=['https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter'] if fallback=='auto' else [u.strip() for u in fallback.split(',') if u.strip()]
         pool=OverpassPool(tuple(dict.fromkeys(endpoints)),Budget(root/'overpass-budget.json',int(self.settings.get('overpass_requests',24)),int(self.settings.get('overpass_bytes',10*1024*1024))),max_response_mib=self.settings.get('max_response_mib',10))
-        client=TrafficClient.shared(self.settings['tomtom_key'],root,vector_limit=int(self.settings.get('traffic_vector_limit',190000)),raster_limit=int(self.settings.get('traffic_raster_limit',190000)),reset_day=int(self.settings.get('traffic_reset_day',1)),strategy=self.settings.get('traffic_strategy','vector'),zoom=int(self.settings.get('traffic_zoom',13)),ttl=int(self.settings.get('traffic_ttl',300))) if self.settings.get('tomtom_key') else None
+        client=TrafficClient.shared(self.settings['tomtom_key'],root,vector_limit=int(self.settings.get('traffic_vector_limit',190000)),raster_limit=int(self.settings.get('traffic_raster_limit',190000)),reset_day=int(self.settings.get('traffic_reset_day',1)),strategy=self.settings.get('traffic_strategy','vector'),zoom=int(self.settings.get('traffic_zoom',13)),ttl=int(self.settings.get('traffic_ttl',300)),geometry_cache_mib=int(self.settings.get('traffic_geometry_cache_mib',16))) if self.settings.get('tomtom_key') else None
         return SearchEngine(TileProvider(TileDisk(root,self.settings.get('cache_max_mib',256)),pool,pbf,self.settings.get('cache_days',7)*86400),PreparedDisk(entry_root),client)
     def snapshot(self):
         positions=[]
@@ -101,7 +101,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 or any(x.mode!=y.mode or x.zone!=y.zone or x.walking_mps!=y.walking_mps or x.accuracy!=y.accuracy or distance(x.point,y.point)>float(self.settings.get('movement_m',5)) for x,y in zip(a[0],b[0])))
     async def _async_update_data(self):
         snap=self.snapshot()
-        if snap is None:return dict(status='waiting_for_gps',route_available=False)
+        if snap is None:
+            self._last_input=None;return dict(status='waiting_for_gps',route_available=False)
         generation=self._generation;source_ids=self.slots;self._event=Event();event=self._event
         def check():
             if event.is_set():raise SearchSuperseded
@@ -110,19 +111,22 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if self._closed:
                 if self._engine.provider.pbf:self._engine.provider.pbf.close()
                 return dict(status='gps_changed_recalculating',route_available=False)
-        def calculate(snapshot,cache_only):
-            with self._engine_lock:return self._engine.calculate(*snapshot,radius=float(self.settings.get('max_snap',100)),car_recovery=float(self.settings.get('car_gps_recovery_m',500)),target_recovery=float(self.settings.get('target_recovery_m',500)),max_area=float(self.settings.get('max_area',400)),tolerance=float(self.settings.get('optimization_tolerance',10)),cache_only=cache_only,cancel=check,source_ids=source_ids)
+        def calculate(snapshot,cache_only,traffic_cache_only=False):
+            with self._engine_lock:return self._engine.calculate(*snapshot,radius=float(self.settings.get('max_snap',100)),car_recovery=float(self.settings.get('car_gps_recovery_m',500)),target_recovery=float(self.settings.get('target_recovery_m',500)),max_area=float(self.settings.get('max_area',400)),tolerance=float(self.settings.get('optimization_tolerance',10)),cache_only=cache_only,cancel=check,source_ids=source_ids,traffic_cache_only=traffic_cache_only)
         try:
             stationary=self._last_input is not None and not self.changed(self._last_input,snap)
             pause=not self.settings.get('traffic_refresh_stationary',False)
-            if stationary:
-                snap=self._last_input
-                # A periodic maintenance pass still notices changed local PBF
-                # files and expired map tiles. It must not spend traffic quota
-                # while the inputs are stationary.
-                if (pause or not any(snap[1])) and self.data and self.data.get('route_available') and not self.data.get('search_pending') and not self.data.get('map_cache_expired') and monotonic()-self._last_calculated<60:
-                    return schedule(self.data,[p.stationary for p in snap[0]],self.data)
-            result=await self.hass.async_add_executor_job(calculate,snap,stationary and pause);check();latest=self.snapshot()
+            completed=stationary and self.data and self.data.get('route_available') and not self.data.get('search_pending')
+            if stationary:snap=self._last_input
+            if completed and (pause or not any(snap[1])):
+                current=not self.data.get('map_cache_expired')
+                if current and monotonic()-self._last_calculated>=60:
+                    def check_map():
+                        with self._engine_lock:return self._engine.map_current()
+                    current=await self.hass.async_add_executor_job(check_map);check()
+                    self._last_calculated=monotonic()
+                if current:return schedule(self.data,[p.stationary for p in snap[0]],self.data)
+            result=await self.hass.async_add_executor_job(calculate,snap,False,bool(completed and pause));check();latest=self.snapshot()
             if generation!=self._generation:raise SearchSuperseded
             if self.changed(snap,latest):
                 if latest is None:return dict(status='waiting_for_gps',route_available=False)
