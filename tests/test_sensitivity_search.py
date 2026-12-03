@@ -164,7 +164,7 @@ def test_target_reverse_walk_reports_uncovered_adjacent_tile():
     from custom_components.meetup.tile_grid import destination
     from custom_components.meetup.bounds import OpenIndex,proof
     key=point_tile(xy(0));s,w,n,e=tile_bbox(key);boundary=((s+n)/2,e)
-    a=destination(boundary,270,300);b=destination(boundary,90,30);p=destination(boundary,270,100)
+    a=destination(boundary,270,300);b=destination(boundary,90,30);p=destination(destination(boundary,270,100),0,100)
     network=compile_network(osm([a,b,p],[((1,2),{'foot':'no','maxspeed':'36'}),((2,3),{'highway':'footway'})]))
     source=src(network,a,'car',1.)
     target=prepare_target(network,ConnectorGuard(network),p,1.)
