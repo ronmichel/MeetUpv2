@@ -91,12 +91,13 @@ def test_first_exit_bound_uses_network_travel_time():
 
 def test_strict_car_target_field_does_not_visit_remote_walk_network():
     from custom_components.meetup.solver import make_overlay
-    from custom_components.meetup.zone_approach import TargetSnap,approach_nodes
+    from custom_components.meetup.zone_approach import TargetSnap
     n=compile_network(osm([xy(i*100) for i in range(50)],[(tuple(range(1,51)),{})]))
     s=src(n,xy(0),'car',1.)
     t=prepare_target(n,ConnectorGuard(n),xy(100),5.)
     o=make_overlay(n,[s],t,[None])
-    field=TargetSnap(o,t,required=approach_nodes(o,t,[s]))
+    field=TargetSnap(o,t)
+    assert field.select(s).nodes
     assert field.settled<10
     assert solve(n,[s],t).seconds==pytest.approx(fixed_car_batch(n,[s],t)[0])
 
@@ -187,3 +188,14 @@ def test_normal_taxi_has_no_vehicle_assumption(tmp_path):
     assert result['route_available'] and not result['position_assumption_uncertain']
     assert result['travel_seconds']==pytest.approx(10+10/1.4,abs=.001)
     assert result['car_start_fallback']==[]
+
+def test_emergency_taxi_fallback_is_explicitly_uncertain(tmp_path):
+    from custom_components.meetup.tile_grid import destination
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);a=((s+n)/2,(w+e)/2)
+    b=destination(a,90,100);c=destination(b,90,200)
+    raw=osm([a,b,c],[((1,2),{'highway':'motorway'}),((2,3),{'maxspeed':'36'})])
+    disk=TileDisk(tmp_path);disk.write(TileRecord(key,tuple(raw),time.time(),'test'))
+    engine=SearchEngine(TileProvider(disk),PreparedDisk(tmp_path))
+    result=engine.calculate((Position(a,'taxi',1.4,1.),Position(c,'stationary',1.4,0.,True)),[False,False],radius=20.,cache_only=True)
+    assert result['route_available'] and result['car_start_fallback']==[0]
+    assert result['position_assumption_uncertain'] and result['estimate'] and not result['within_tolerance']

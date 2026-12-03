@@ -55,7 +55,7 @@ def strict_car(network,p,radius,wide,*,fallback=False,cancel=None,previous=None)
     return Source(p,'car',0.,(Attachment('car',e,f,q,d,0.,fallback),),wide if d>radius else radius,competitors,d>radius)
 
 
-def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,walk_choice=0,cancel=None,previous=None):
+def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,cancel=None,previous=None):
     from dataclasses import replace
     if not 1/3.6<=walking_mps<=12/3.6:raise ValueError('walking speed outside 1–12 km/h')
     if radius<0 or car_recovery<0:raise ValueError('negative snap radius')
@@ -63,14 +63,16 @@ def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,walk
     if mode not in ('walking','taxi'):raise ValueError('invalid mobile mode')
     foot=safe_walk(network,guard,p,radius,cancel)
     direct=safe_stops(network,guard,p,min(radius,25.),cancel)[:1] if mode=='taxi' else []
-    roots=([foot[walk_choice]] if walk_choice<len(foot) else [])+direct
+    roots=foot[:1]+direct
     if not roots and mode=='taxi' and not foot:
         # A legal stop within max_snap is still a physical, paid approach.
         roots=safe_stops(network,guard,p,radius,cancel)[:1]
     if roots:
-        return Source(p,mode,walking_mps,tuple(replace(a,seconds=a.meters/walking_mps) for a in roots),recovered=walk_choice>0)
+        return Source(p,mode,walking_mps,tuple(replace(a,seconds=a.meters/walking_mps) for a in roots))
     if mode=='taxi' and not foot:
-        # Emergency only: neither safe walking nor safe stopping access.
+        # Do not reinterpret a guarded-out nearby path/stop as GPS drift.
+        if any(network.walk_index.radius(p,radius,cancel)) or any(any(network.car.arc_flags[a]&STOP for a in network.car.arcs(e)) for e,_,_,_ in network.car_index.radius(p,radius,cancel)):
+            raise SnapError('no_safe_walk_snap')
         vehicle=strict_car(network,p,radius,radius+car_recovery,fallback=True,cancel=cancel,previous=previous)
         return replace(vehicle,mode='taxi',walking_mps=walking_mps,recovered=True)
     raise SnapError('no_safe_walk_snap')

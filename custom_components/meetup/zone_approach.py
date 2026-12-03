@@ -63,7 +63,6 @@ def prepare_target(network,guard,p,radius,*,zone=False,recovery=500.,cancel=None
 @dataclass(frozen=True)
 class Parking:
     nodes:tuple
-    meters:float
     checked_walk:tuple
     frontier:tuple=()
 
@@ -74,7 +73,7 @@ class TargetSnap:
     The heap is shared by all sources on the same overlay. A source may
     resume it after an unreachable candidate without rebuilding the field.
     """
-    def __init__(self,overlay,target,cancel=None,required=None):
+    def __init__(self,overlay,target,cancel=None):
         self.overlay=overlay;self.target=target;self.cancel=cancel
         self.meters=array('d',[inf])*overlay.node_count('walk')
         self.next={};self.heap=[];self.goal={};self.done=set();self.order=[]
@@ -87,7 +86,6 @@ class TargetSnap:
             n=overlay.node(a)
             if a.meters<self.direct.get(n,inf):self.direct[n]=a.meters
         self.exact={n for n,d in self.direct.items() if d<=1e-6}
-        for n in required or ():self.ensure(n)
 
     @property
     def settled(self):return len(self.done)
@@ -171,13 +169,13 @@ class TargetSnap:
         main=any(c.gps_components[c.edge_u[a.edge]]==c.main_component_id for a in source.roots if a.graph=='car')
         direct=sorted((d,n) for n,d in self.direct.items())
         if self.target.meeting_only:
-            return Parking(tuple(sorted(self.exact)),0.,())
+            return Parking(tuple(sorted(self.exact)),())
         if not departures:
             # Zero-drive egress: a blocked vehicle can leave on foot from
             # its actual snapped position, even on a non-stoppable arc.
             choices=[(self.car_meters(n),n) for n in roots]
             d=min((x[0] for x in choices),default=inf)
-            return Parking(tuple(n for cost,n in choices if isfinite(cost) and cost<=d+TIE_METERS),d,
+            return Parking(tuple(n for cost,n in choices if isfinite(cost) and cost<=d+TIE_METERS),
                            tuple(o.point('walk',n) for cost,n in self.order if cost<=d+TIE_METERS))
         best=inf;nodes=set();checked=[];frontier=set();visited=set();trapped=set();j=k=0
         def consider(d,n):
@@ -219,7 +217,7 @@ class TargetSnap:
                 for n in o.arc(a)[1:3]:
                     q=o.point('car',n)
                     if coverage is None or not strictly_covered(q,coverage.keys):frontier.add(q)
-        return Parking(tuple(sorted(nodes)),best,tuple(checked),tuple(sorted(frontier)))
+        return Parking(tuple(sorted(nodes)),tuple(checked),tuple(sorted(frontier)))
 
     @staticmethod
     def sealed(target,parking,coverage):
@@ -231,6 +229,4 @@ class TargetSnap:
                 and all(strictly_covered(p,coverage.keys) for p in parking.checked_walk)
                 and all(strictly_covered(p,coverage.keys) for p in parking.frontier))
 
-    def complete(self,coverage,horizon=0.):
-        return coverage.clearance(self.target.point)>self.target.radius+SAFETY
 

@@ -66,7 +66,7 @@ def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_
                 from .csr_overlay import TransferOverlay
                 from .zone_approach import TargetSnap
                 overlay=TransferOverlay(network,target.attachments+tuple(a for _,s in walkers for a in s.roots))
-                field=TargetSnap(overlay,target,check,{overlay.node(a) for _,s in walkers for a in s.roots});calls+=1
+                field=TargetSnap(overlay,target,check);calls+=1
                 for k,s in walkers:
                     t=min(a.seconds+field.walk_time(overlay.node(a),s.walking_mps) for a in s.roots)
                     if not isfinite(t):raise SnapError('incomplete_scenarios')

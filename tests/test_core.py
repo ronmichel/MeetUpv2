@@ -59,7 +59,7 @@ def test_fallback_only_if_both_paid_domains_missing():
     s=src(n,a);assert len(s.roots)==1 and s.roots[0].fallback and s.roots[0].seconds==0
     assert src(n,xy(0,30),radius=10).roots[0].fallback
     n=compile_network(osm([xy(0,40),xy(100,40)],[((1,2),{'foot':'no'})]))
-    s=src(n,a);assert not s.roots[0].fallback and s.roots[0].seconds==pytest.approx(40/1.4)
+    s=src(n,a,radius=100);assert not s.roots[0].fallback and s.roots[0].seconds==pytest.approx(40/1.4)
     assert s.free_radius==0
 
 
@@ -208,3 +208,10 @@ def test_large_closure_pocket_reuses_failed_forward_labels():
     r=solve(n,[src(n,pts[0],'car',1.)],t,cost_views=[view])
     assert r and r.seconds==pytest.approx(.3+(len(pts)-2)*3/1.4,abs=.01)
     assert sum(step[3] for step in r.routes[0].steps if step[0]=='car')==pytest.approx(3.,abs=.001)
+
+def test_taxi_no_free_snap_through_wall_when_only_road_nearby():
+    from custom_components.meetup.snapping import SnapError
+    a,b,p,q=xy(0),xy(100),xy(-10,5),xy(110,5)
+    n=compile_network(osm([a,b,p,q],[((1,2),{'foot':'no'}),((3,4),{'highway':'','barrier':'wall'})]))
+    with pytest.raises(SnapError):
+        src(n,xy(20,8),radius=15)
