@@ -57,10 +57,10 @@ def point_tile(p,zoom=13):
     y=floor((1-log(tan(radians(a))+1/cos(radians(a)))/pi)*n/2)
     return max(0,min(n-1,y)),min(n-1,floor(b/360*n))
 
-def tile_bbox(key):
-    y,x=key
-    def lat(v):return degrees(atan(sinh(pi*(1-2*v/N))))
-    return lat(y+1),x*360/N-180,lat(y),(x+1)*360/N-180
+def tile_bbox(key,zoom=13):
+    y,x=key;n=1<<zoom
+    def lat(v):return degrees(atan(sinh(pi*(1-2*v/n))))
+    return lat(y+1),x*360/n-180,lat(y),(x+1)*360/n-180
 
 def neighbors(key):
     y,x=key

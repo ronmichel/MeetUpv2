@@ -297,7 +297,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         keys={};unique=[];mapping=[]
         for i,s in enumerate(sources):
             root=s.roots[0]
-            state=(s.mode,s.walking_mps,root.edge,root.fraction,root.point) if s.mode=='car' and len(s.roots)==1 else s
+            state=(s.mode,s.walking_mps,root.edge,root.fraction,root.point,root.seconds) if s.mode=='car' and len(s.roots)==1 else s
             key=(s.group if s.group is not None else ('individual',i),state,id(views[i]),parking_reference[i] if parking_reference is not None else None)
             if key not in keys:keys[key]=len(unique);unique.append(i)
             mapping.append(keys[key])
@@ -337,7 +337,9 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                 key=(target,src.walking_mps)
                 cache=getattr(overlay,'_potentials',None)
                 if cache is None or cache[0]!=target:cache=(target,{});overlay._potentials=cache
-                if key not in cache[1]:cache[1][key]=fixed_potential(overlay,target,src.walking_mps,cancel=cancel)
+                if key not in cache[1]:
+                    if len(cache[1])>=4:cache[1].pop(next(iter(cache[1])))
+                    cache[1][key]=fixed_potential(overlay,target,src.walking_mps,cancel=cancel)
                 potentials[src.walking_mps]=cache[1][key]
     balls=[]
     for src in sources:

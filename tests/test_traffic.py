@@ -339,3 +339,34 @@ def test_matcher_reuses_only_identical_pinned_vector_payloads(monkeypatch):
     second=m.observe(0,client.run)
     assert second is not first and TrafficCostView(n.car,{0:second}).cost(0)==inf
     assert m.size<=m.limit
+
+
+@pytest.mark.parametrize('zoom',[12,13,14])
+def test_repeat_traffic_search_preserves_witness_priority(tmp_path,zoom):
+    from custom_components.meetup.tile_grid import tile_bbox,point_tile,destination
+    from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
+    from custom_components.meetup.prepared import PreparedDisk
+    from custom_components.meetup.search import SearchEngine
+    from custom_components.meetup.proximity import Position
+    from time import time
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);a=((s+n)/2,(w+e)/2)
+    b=destination(a,90,100)
+    disk=TileDisk(tmp_path);disk.write(TileRecord(key,tuple(osm([a,b],[((1,2),{'maxspeed':'36'})])),time(),'test'))
+    client=FakeClient();client.zoom=zoom
+    engine=SearchEngine(TileProvider(disk),PreparedDisk(tmp_path),client)
+    positions=(Position(a,'car',1.4,0.),Position(b,'stationary',1.4,0.,True))
+    first=engine.calculate(positions,[True,False],radius=1.,car_recovery=0,max_extensions=0)
+    assert first['route_available'] and engine.witness_tiles,first
+    requests=client.run.requests
+    second=engine.calculate(positions,[True,False],radius=1.,car_recovery=0,max_extensions=0,traffic_cache_only=True)
+    assert second['route_available'] and second['travel_seconds']==pytest.approx(first['travel_seconds'])
+    assert client.run.requests==requests
+
+
+def test_disabled_geometry_cache_still_matches_correctly():
+    a,b=xy(0),xy(100)
+    n=compile_network(osm([a,b],[((1,2),{'oneway':'yes'})]))
+    m=Matcher(n,cache_mib=0);run=FakeRun()
+    for k in m.tiles(0):run.snapshot['vector',k]=()
+    assert m.observe(0,run).state=='unmonitored'
+    assert not m.indices and not m.observations and not m.required

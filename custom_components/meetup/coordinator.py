@@ -125,6 +125,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     def check_map():
                         with self._engine_lock:return self._engine.map_current()
                     current=await self.hass.async_add_executor_job(check_map);check()
+                    latest=self.snapshot()
+                    if self.changed(snap,latest):
+                        if latest is None:return dict(status='waiting_for_gps',route_available=False)
+                        snap=latest;completed=False;current=False
                     self._last_calculated=monotonic()
                 if current:return schedule(self.data,[p.stationary for p in snap[0]],self.data)
             result=await self.hass.async_add_executor_job(calculate,snap,False,bool(completed and pause));check();latest=self.snapshot()

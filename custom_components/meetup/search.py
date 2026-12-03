@@ -112,11 +112,13 @@ class SearchEngine:
                             for i in range(1,8):warm.add(point_tile(interpolate(p.point,q.point,i/8)))
             except (OSError,ValueError):pass
         warm-=seeds
+        self.provider.disk.protect(seeds|set(self.records))
         for k in sorted(warm,key=lambda k:min(tile_distance(p.point,k) for p in positions))[:max(0,8-len(seeds))]:
             if sum(map(tile_area,seeds|set(self.records)|{k}))>max_area:continue
             try:r=self.provider.get(k,cache_only=True,cancel=cancel)
             except (OSError,ValueError):r=None
-            if r is not None:self.records[k]=r
+            if r is not None:
+                self.records[k]=r;self.provider.disk.protect(seeds|set(self.records))
         self.provider.disk.protect(seeds|set(self.records))
         missing=[];reason=None
         for k in sorted(seeds|set(self.records)):
@@ -142,9 +144,8 @@ class SearchEngine:
         if session and self.previous_point is not None:
             # Prioritize only previous witness tiles still relevant to the
             # current witnesses; no speculative quota consumption.
-            from .tile_grid import tile_bbox as bounds
             for k in self.witness_tiles:
-                z,x,y=k;s,w,n,e=bounds((y,x),zoom=z)
+                z,x,y=k;s,w,n,e=tile_bbox((y,x),zoom=z)
                 if min(distance(p.point,((s+n)/2,(w+e)/2)) for p in positions)<=3000.:session.preferred.add(k)
         optional_stop=False;pending=True;result=None;meta={};sources=();target=None;traffic=None;views=None;blocked=False;recovered_traffic=()
         while True:

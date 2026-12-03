@@ -147,7 +147,7 @@ class _SegmentIndex:
 class Matcher:
     """Match only arcs on a requested witness; reject parallel ambiguity."""
     def __init__(self,network,zoom=13,strategy='vector',cache_mib=16):
-        self.network=network;self.required={};self.zoom=zoom;self.indices=OrderedDict();self.strategy=strategy
+        self.network=network;self.required=OrderedDict();self.zoom=zoom;self.indices=OrderedDict();self.strategy=strategy
         self.limit=max(0,int(cache_mib*1024*1024));self.size=0;self.observations=OrderedDict();self.generation=0
     @classmethod
     def shared(cls,network,client):
@@ -165,15 +165,20 @@ class Matcher:
         # Conservative accounting for rows, coordinates and cell references.
         size=1024+256*len(index.rows)+256*len(index.cells)+40*sum(map(len,index.cells.values()))
         cached=(features,index,self.generation,size)
-        if size<=self.limit:
+        if size<=self.limit//2:
             self.indices[key]=cached;self.size+=size
-            while self.size>self.limit:
+            while self.size>self.limit//2:
                 _,entry=self.indices.popitem(last=False);self.size-=entry[3]
         return cached
     def tiles(self,arc):
-        if arc not in self.required:
-            c=self.network.car;self.required[arc]=segment_tiles(c.point(c.arc_u[arc]),c.point(c.arc_v[arc]),zoom=self.zoom)
-        return self.required[arc]
+        cached=self.required.pop(arc,None)
+        if cached is None:
+            c=self.network.car;cached=segment_tiles(c.point(c.arc_u[arc]),c.point(c.arc_v[arc]),zoom=self.zoom)
+        capacity=self.limit//(4*2048)
+        if capacity and len(cached)<=16:
+            self.required[arc]=cached
+            while len(self.required)>capacity:self.required.popitem(last=False)
+        return cached
     def _adjacent_closure(self,arc,feature,l,r):
         """Suppress only proven junction spill from the same feature."""
         from ..csr_graph import ROADS,row
@@ -242,7 +247,7 @@ class Matcher:
     def _remember(self,key,value):
         # Bounded by entry count and interval complexity; never reuse an
         # observation after any required payload generation changes.
-        capacity=self.limit//1024
+        capacity=self.limit//(4*1024)
         if capacity and len(value.pieces)<=8 and len(key[1])<=16:
             self.observations[key]=value
             while len(self.observations)>capacity:self.observations.popitem(last=False)
