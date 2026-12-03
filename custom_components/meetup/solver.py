@@ -517,14 +517,44 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
 
 
 def fixed_car_batch(network,sources,target,view=None,cancel=None):
-    """Share target geometry and reverse walk across GPS perturbations."""
+    """Reuse the lazy target field and reverse car costs for shared stops."""
     if not sources:return ()
     speed=sources[0].walking_mps
     if any(s.mode!='car' or s.walking_mps!=speed for s in sources):raise ValueError('incompatible Car batch')
     overlay=make_overlay(network,sources,target,(view,)*len(sources))
     approach=ZoneApproach(overlay,target,cancel)
-    out=[]
-    for src in sources:
-        result=solve(network,[src],target,cost_views=[view],cancel=cancel,use_potential=False,_prepared=(overlay,approach))
-        out.append(result.seconds if result else inf)
+    groups={}
+    for i,src in enumerate(sources):
+        parking=approach.select(src,view)
+        groups.setdefault(parking.nodes,[]).append((i,src))
+    out=[inf]*len(sources)
+    for nodes,group in groups.items():
+        values=array('d',[inf])*overlay.arc_count;heap=[]
+        def offer(a,t):
+            if t<values[a]:values[a]=t;heappush(heap,(t,a))
+        for n in nodes:
+            t=approach.car_time(n,speed,True)
+            for a in overlay.car_in(n):
+                if overlay.stop(a) and isfinite(overlay.arc_cost(a,view)):offer(a,t)
+        required={a for _,src in group for root in src.roots for a in overlay.car_out(overlay.node(root)) if isfinite(overlay.arc_cost(a,view))}
+        settled=0
+        while heap and required:
+            t,a=heappop(heap)
+            if t!=values[a]:continue
+            required.discard(a);settled+=1
+            if cancel and settled%128==0:cancel()
+            cost=overlay.arc_cost(a,view)
+            for b in overlay.reverse_turns(a):
+                if isfinite(overlay.arc_cost(b,view)):offer(b,t+cost)
+        for i,src in group:
+            best=inf
+            for root in src.roots:
+                n=overlay.node(root)
+                if n in nodes:best=min(best,root.seconds+approach.car_time(n,speed,True))
+                for a in overlay.car_out(n):
+                    best=min(best,root.seconds+overlay.arc_cost(a,view)+values[a])
+            if not isfinite(best):
+                result=solve(network,[src],target,cost_views=[view],cancel=cancel,use_potential=False,_prepared=(overlay,approach))
+                best=result.seconds if result else inf
+            out[i]=best
     return tuple(out)

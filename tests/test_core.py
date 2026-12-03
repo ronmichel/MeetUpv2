@@ -162,7 +162,7 @@ def test_no_u_turn_between_distinct_ways():
 
 
 def test_strict_car_drives_to_closest_stop_even_if_walking_is_faster():
-    a,b,c,d=xy(0),xy(500),xy(500,1000),xy(50)
+    a,b,c,d=xy(0),xy(0,1000),xy(50,1000),xy(50)
     # The final road is close in walking distance but has a slow detour.
     n=compile_network(osm([a,b,c,d],[((1,2,3,4),{'maxspeed':'10','oneway':'yes'}),((1,4),{'highway':'footway'})]))
     target=prepare_target(n,ConnectorGuard(n),d,100.)
@@ -205,3 +205,13 @@ def test_foot_no_direct_target_connector_is_charged():
     r=solve(n,[src(n,a,'car',1.)],target)
     assert r and r.seconds==pytest.approx(10+4/1.4,abs=.001)
     assert r.routes[0].steps[-1][0]=='walk'
+
+
+def test_large_closure_pocket_reuses_failed_forward_labels():
+    pts=[xy(i*3) for i in range(525)]
+    n=compile_network(osm(pts,[(tuple(range(1,len(pts)+1)),{'oneway':'yes','maxspeed':'36'})]))
+    t=prepare_target(n,ConnectorGuard(n),pts[-1],1.)
+    view=TrafficCostView(n.car,{1:Observation('closed',inf,inf,inf)},'nominal')
+    r=solve(n,[src(n,pts[0],'car',1.)],t,cost_views=[view])
+    assert r and r.seconds==pytest.approx(.3+(len(pts)-2)*3/1.4,abs=.01)
+    assert sum(step[3] for step in r.routes[0].steps if step[0]=='car')==pytest.approx(3.,abs=.001)

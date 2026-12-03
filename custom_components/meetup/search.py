@@ -230,8 +230,14 @@ class SearchEngine:
         data['position_assumption_uncertain']=bool(recovered_traffic or assumed)
         data['assumed_vehicle_sources']=assumed
         data['target_air_fallback']=bool(target and target.air_fallback)
+        distances=[None]*len(positions)
+        for i,parking in zip(mobile,result.parkings):
+            if parking is not None:distances[i]=parking.meters
+        data['target_parking_walk_meters']=distances
         data.pop('target_frontier',None)
-        if assumed or data['target_air_fallback']:data.update(estimate=True,within_tolerance=False,status='estimate' if not traffic or not traffic.incomplete else data['status'])
+        if assumed or data['target_air_fallback']:
+            data.update(estimate=True,within_tolerance=False,conditional_map_within_tolerance=False)
+            if data['status'] in ('optimal_model','within_tolerance'):data['status']='estimate'
         data['traffic_gps_recovery_sources']=list(recovered_traffic)
         data.update(common,car_start_fallback=[i for i,s in zip(mobile,sources) if any(a.fallback for a in s.roots)],snap_recovered=[i for i,s in zip(mobile,sources) if s.recovered],target_recovered=bool(target and target.recovered))
         if recovered_traffic or assumed:data.update(unavailable('position_assumption_uncertain'))
