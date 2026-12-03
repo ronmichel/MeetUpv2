@@ -27,3 +27,41 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: home-assistant/actions/hassfest@master
+
+  # One-time first development release, only after all validation jobs pass.
+  release-initial:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [offline, hassfest]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: meetup-initial-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Publish first development release with review bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: v0.1.0
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import json; print(json.load(open("custom_components/meetup/manifest.json"))["version"])')"
+          if [[ "v$version" != "$RELEASE_TAG" ]]; then
+            echo "Initial-release version no longer current."
+            exit 0
+          fi
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Initial release already exists; leaving it unchanged."
+            exit 0
+          fi
+          python3 scripts/review_bundle.py
+          shopt -s nullglob
+          files=(dist/*.txt)
+          (( ${#files[@]} > 0 ))
+          gh release create "$RELEASE_TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "MeetUpv2 v0.1.0 — Development preview" --prerelease --notes-file RELEASE_NOTES_0.1.0.md

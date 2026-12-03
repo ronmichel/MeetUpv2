@@ -1,10 +1,82 @@
 {
   "config": {
-    "step": {"user": {"title": "MeetUp v2", "description": "Configure two to four coordinate sources. PBF and coverage files are optional and must be provided together.", "data": {"sources":"Coordinate sources","max_snap":"Snap radius (m)","car_gps_recovery_m":"Car recovery extension (m)","target_recovery_m":"Zone recovery radius (m)","optimization_tolerance":"Optimization tolerance (s)","max_area":"Maximum active map area (km²)","refresh_seconds":"Refresh interval (s)","movement_m":"Movement threshold (m)","pbf_path":"Local OSM PBF path","pbf_coverage":"Coverage polygon path","tomtom_key":"TomTom API key","overpass_requests":"Overpass requests per 24 hours","overpass_bytes":"Overpass bytes per 24 hours","traffic_strategy":"Traffic strategy","traffic_requests":"Traffic requests per 30 days"}}},
-    "error": {"invalid_sources":"Select two to four distinct sources and provide both optional PBF paths or neither."}
+    "step": {
+      "user": {
+        "title": "MeetUp v2",
+        "description": "Configure two to four coordinate sources. A local PBF is optional; its coverage polygon can be detected from a matching sidecar.",
+        "data": {
+          "sources": "Coordinate sources",
+          "max_snap": "Snap radius (m)",
+          "car_gps_recovery_m": "Car recovery extension (m)",
+          "target_recovery_m": "Zone recovery radius (m)",
+          "optimization_tolerance": "Optimization tolerance (s)",
+          "max_area": "Maximum active map area (km²)",
+          "refresh_seconds": "Refresh interval (s)",
+          "movement_m": "Movement threshold (m)",
+          "pbf_path": "Local OSM PBF path",
+          "pbf_coverage": "Coverage polygon path",
+          "tomtom_key": "TomTom API key",
+          "overpass_requests": "Overpass requests per 24 hours",
+          "overpass_bytes": "Overpass bytes per 24 hours",
+          "traffic_strategy": "Traffic strategy",
+          "traffic_requests": "Traffic requests per 30 days",
+          "traffic_zoom": "Traffic tile zoom"
+        }
+      }
+    },
+    "error": {
+      "invalid_sources": "Select two to four distinct sources. A coverage polygon requires a PBF file."
+    }
   },
   "options": {
-    "step": {"init": {"title":"MeetUp settings","description":"The number of source slots remains fixed for this entry."}},
-    "error": {"invalid_sources":"Keep the same number of distinct sources and provide both optional PBF paths or neither."}
+    "step": {
+      "init": {
+        "title": "MeetUp settings",
+        "description": "Configure two to four coordinate sources and routing settings.",
+        "data": {
+          "sources": "Coordinate sources",
+          "max_snap": "Snap radius (m)",
+          "car_gps_recovery_m": "Car recovery extension (m)",
+          "target_recovery_m": "Zone recovery radius (m)",
+          "optimization_tolerance": "Optimization tolerance (s)",
+          "max_area": "Maximum active map area (km²)",
+          "refresh_seconds": "Refresh interval (s)",
+          "movement_m": "Movement threshold (m)",
+          "pbf_path": "Local OSM PBF path",
+          "pbf_coverage": "Coverage polygon path",
+          "tomtom_key": "TomTom API key",
+          "overpass_requests": "Overpass requests per 24 hours",
+          "overpass_bytes": "Overpass bytes per 24 hours",
+          "traffic_strategy": "Traffic strategy",
+          "traffic_requests": "Traffic requests per 30 days",
+          "traffic_zoom": "Traffic tile zoom"
+        }
+      }
+    },
+    "error": {
+      "invalid_sources": "Select two to four distinct sources. A coverage polygon requires a PBF file."
+    }
+  },
+  "services": {
+    "recalculate": {
+      "name": "Recalculate",
+      "description": "Recalculate the meeting point using current coordinates.",
+      "fields": {
+        "entry_id": {
+          "name": "Config entry ID",
+          "description": "Optional; leave empty for all loaded MeetUp entries."
+        }
+      }
+    },
+    "clear_cache": {
+      "name": "Clear cache",
+      "description": "Clear raw map tiles, prepared graph and traffic cache, then recalculate. The PBF index is retained.",
+      "fields": {
+        "entry_id": {
+          "name": "Config entry ID",
+          "description": "Optional; leave empty for all loaded MeetUp entries."
+        }
+      }
+    }
   }
 }

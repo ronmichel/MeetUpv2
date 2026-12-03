@@ -5,7 +5,7 @@ from math import asin, atan, atan2, cos, degrees, floor, hypot, pi, radians, sin
 R=6371008.8
 N=8192
 SAFETY=2.0
-CACHE_SCHEMA='xyz13-v2'
+CACHE_SCHEMA='xyz13-v3'
 CAR_CAP=160/3.6
 
 def vector(p):
@@ -51,10 +51,11 @@ def destination(p,bearing,meters):
     lon=b+atan2(sin(t)*sin(d)*cos(a),cos(d)-sin(a)*sin(z))
     return degrees(z),(degrees(lon)+180)%360-180
 
-def point_tile(p):
+def point_tile(p,zoom=13):
+    n=1<<zoom
     a=max(-85.05112878,min(85.05112878,p[0]));b=(p[1]+180)%360
-    y=floor((1-log(tan(radians(a))+1/cos(radians(a)))/pi)*N/2)
-    return max(0,min(N-1,y)),min(N-1,floor(b/360*N))
+    y=floor((1-log(tan(radians(a))+1/cos(radians(a)))/pi)*n/2)
+    return max(0,min(n-1,y)),min(n-1,floor(b/360*n))
 
 def tile_bbox(key):
     y,x=key

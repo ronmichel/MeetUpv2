@@ -1,10 +1,12 @@
 """Home Assistant lifecycle; a frozen input snapshot crosses the executor boundary."""
 from datetime import timedelta
 from pathlib import Path
-from threading import Event
+from threading import Event,RLock
 from math import isfinite
 import logging
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator,UpdateFailed
+from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.core import callback
 from .tile_grid import distance
 from .proximity import Position
 from .presentation import schedule
@@ -25,18 +27,48 @@ class MeetingCoordinator(DataUpdateCoordinator):
     def __init__(self,hass,entry):
         self.entry=entry;self.settings={**entry.data,**entry.options};self.slots=tuple(self.settings['sources']);self.count=len(self.slots)
         self.modes=tuple(self.settings.get('modes',['walking']*self.count));self.speeds=tuple(self.settings.get('speeds',[5.]*self.count));self.traffic=tuple(self.settings.get('traffic',[False]*self.count))
-        self._event=Event();self._engine=None;self._generation=0;self._last_input=None
+        self._event=Event();self._engine=None;self._generation=0;self._last_input=None;self._engine_lock=RLock();self._unsub_sources=None
         super().__init__(hass,_LOGGER,name='MeetUpv2',update_interval=timedelta(seconds=max(5,int(self.settings.get('refresh_seconds',15)))),config_entry=entry)
     def cancel(self):self._generation+=1;self._event.set()
+    @callback
+    def _source_changed(self,event):
+        old,new=event.data.get('old_state'),event.data.get('new_state')
+        def coords(s):
+            if s is None or s.state in ('unknown','unavailable'):return None
+            return tuple(s.attributes.get(k) for k in ('latitude','longitude','gps_accuracy'))
+        if coords(old)!=coords(new):self.hass.async_create_task(self.async_request_refresh())
+    def bind_sources(self):
+        if self._unsub_sources:self._unsub_sources()
+        self._unsub_sources=async_track_state_change_event(self.hass,list(self.slots),self._source_changed)
+    def close(self):
+        self.cancel()
+        if self._unsub_sources:self._unsub_sources();self._unsub_sources=None
+    @callback
+    def apply_slots(self,settings):
+        old=self.slots;self.cancel();self._last_input=None;self.settings=settings
+        self.slots=tuple(settings['sources']);self.modes=tuple(settings['modes']);self.speeds=tuple(settings['speeds']);self.traffic=tuple(settings['traffic'])
+        if old!=self.slots:self.bind_sources()
+        self.async_update_listeners()
+    async def recalculate(self,clear=False):
+        self.cancel();self._last_input=None
+        if clear:
+            def purge():
+                with self._engine_lock:
+                    if self._engine is not None:
+                        self._engine.clear()
+                        if self._engine.client:
+                            with self._engine.client.lock:self._engine.client.cache.clear()
+            await self.hass.async_add_executor_job(purge)
+        await self.async_request_refresh()
     def _build(self):
         root=Path(self.hass.config.path('meetupv2'));entry_root=root/self.entry.entry_id
         pbf=None
-        if self.settings.get('pbf_path') and self.settings.get('pbf_coverage'):
-            try:pbf=PBFIndex(self.settings['pbf_path'],root/'pbf-index.sqlite',self.settings['pbf_coverage'])
+        if self.settings.get('pbf_path'):
+            try:pbf=PBFIndex(self.settings['pbf_path'],root/'pbf-index.sqlite',self.settings.get('pbf_coverage'))
             except (OSError,ValueError):_LOGGER.warning('Local PBF unavailable; using Overpass fallback')
-        pool=OverpassPool(tuple(self.settings.get('overpass_urls') or ('https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter')),
+        pool=OverpassPool(tuple(self.settings.get('overpass_urls') or ('https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter')),
             Budget(root/'overpass-budget.json',int(self.settings.get('overpass_requests',100)),int(self.settings.get('overpass_bytes',100_000_000))))
-        client=TrafficClient(self.settings['tomtom_key'],Budget(root/'traffic-budget.json',int(self.settings.get('traffic_requests',10000)),int(self.settings.get('traffic_bytes',1_000_000_000)),period=30*86400),strategy=self.settings.get('traffic_strategy','vector')) if self.settings.get('tomtom_key') else None
+        client=TrafficClient(self.settings['tomtom_key'],Budget(root/'traffic-budget.json',int(self.settings.get('traffic_requests',10000)),int(self.settings.get('traffic_bytes',1_000_000_000)),period=30*86400),strategy=self.settings.get('traffic_strategy','vector'),zoom=int(self.settings.get('traffic_zoom',13))) if self.settings.get('tomtom_key') else None
         return SearchEngine(TileProvider(TileDisk(root),pool,pbf),PreparedDisk(entry_root),client)
     def snapshot(self):
         positions=[]
@@ -63,7 +95,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if event.is_set():raise SearchSuperseded
         if self._engine is None:self._engine=await self.hass.async_add_executor_job(self._build)
         def calculate(snapshot,cache_only):
-            return self._engine.calculate(*snapshot,radius=float(self.settings.get('max_snap',100)),car_recovery=float(self.settings.get('car_gps_recovery_m',500)),target_recovery=float(self.settings.get('target_recovery_m',500)),max_area=float(self.settings.get('max_area',400)),tolerance=float(self.settings.get('optimization_tolerance',10)),cache_only=cache_only,cancel=check)
+            with self._engine_lock:return self._engine.calculate(*snapshot,radius=float(self.settings.get('max_snap',100)),car_recovery=float(self.settings.get('car_gps_recovery_m',500)),target_recovery=float(self.settings.get('target_recovery_m',500)),max_area=float(self.settings.get('max_area',400)),tolerance=float(self.settings.get('optimization_tolerance',10)),cache_only=cache_only,cancel=check)
         def changed(a,b):
             return b is None or a[1]!=b[1] or any(x.mode!=y.mode or x.walking_mps!=y.walking_mps or x.accuracy!=y.accuracy or distance(x.point,y.point)>float(self.settings.get('movement_m',5)) for x,y in zip(a[0],b[0]))
         try:
@@ -82,7 +114,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         except (OSError,ValueError) as exc:raise UpdateFailed(type(exc).__name__) from None
     async def update_slot(self,key,i,value):
         if not 0<=i<self.count:raise ValueError('invalid slot')
-        self.cancel();opts=dict(self.entry.options);values=list(getattr(self,{'sources':'slots','modes':'modes','speeds':'speeds','traffic':'traffic'}[key]));values[i]=value;opts[key]=values
-        # Reload applies all slot settings atomically. No migration or
-        # mode-specific state-dependent entity identifiers.
+        opts=dict(self.entry.options);values=list(getattr(self,{'sources':'slots','modes':'modes','speeds':'speeds','traffic':'traffic'}[key]));values[i]=value;opts[key]=values
+        settings={**self.entry.data,**opts}
+        # Apply in memory before notifying config-entry listeners.
+        self.apply_slots(settings)
         self.hass.config_entries.async_update_entry(self.entry,options=opts)
+        await self.async_request_refresh()

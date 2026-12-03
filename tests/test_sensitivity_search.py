@@ -78,3 +78,35 @@ def test_conditional_model_certification_is_not_global(tmp_path):
     p=proof(network,OpenIndex.build(network,coverage),sources,None,r,coverage,(10.,10.),.01)
     assert p['within_tolerance'] and p['proof_scope']=='conditional_stable_snap_full_way'
     assert not p['global_certified']
+
+def test_first_exit_bound_uses_network_travel_time():
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.solver import first_exit_lower
+    a,b,c=xy(0),xy(1000),xy(100,50)
+    n=compile_network(osm([a,b,c],[((1,2,3),{'maxspeed':'36'})]))
+    source=src(n,a,'car',1.)
+    idx=OpenIndex((),(2,))
+    assert first_exit_lower(n,idx,[source],None,500.)>150.
+    assert first_exit_lower(n,idx,[source],None,500.,max_visits=0)==0.
+
+def test_strict_car_target_field_does_not_visit_remote_walk_network():
+    from custom_components.meetup.solver import make_overlay
+    from custom_components.meetup.zone_approach import ZoneApproach,approach_nodes
+    n=compile_network(osm([xy(i*100) for i in range(50)],[(tuple(range(1,51)),{})]))
+    s=src(n,xy(0),'car',1.)
+    t=prepare_target(n,ConnectorGuard(n),xy(100),5.)
+    o=make_overlay(n,[s],t,[None])
+    field=ZoneApproach(o,t,required=approach_nodes(o,t,[s]))
+    assert field.settled<10
+    assert solve(n,[s],t).seconds==pytest.approx(fixed_car_batch(n,[s],t)[0])
+
+
+def test_shared_taxi_target_field_matches_single_source():
+    from custom_components.meetup.solver import make_overlay
+    from custom_components.meetup.zone_approach import ZoneApproach
+    n=compile_network(osm([xy(0),xy(100),xy(200)],[((1,2,3),{})]))
+    sources=[src(n,xy(0)),src(n,xy(100))]
+    t=prepare_target(n,ConnectorGuard(n),xy(200),5.)
+    o=make_overlay(n,sources,t,[None,None]);field=ZoneApproach(o,t)
+    for s in sources:
+        assert solve(n,[s],t,_prepared=(o,field)).seconds==pytest.approx(solve(n,[s],t).seconds)

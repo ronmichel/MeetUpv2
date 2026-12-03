@@ -50,7 +50,7 @@ def blob(kind,payload):
 
 
 def test_real_pbf_binary_full_way_and_coverage(tmp_path):
-    a=xy(0);key=point_tile(a);s,w,n,e=tile_bbox(key);p=((s+n)/2,(w+e)/2);q=((s+n)/2,e+.01)
+    a=xy(0);key=point_tile(a);s,w,n,e=tile_bbox(key);p=((s+n)/2,w-.01);q=((s+n)/2,e+.01)
     lats=[round(x[0]*1e7) for x in (p,q)];lons=[round(x[1]*1e7) for x in (p,q)]
     dense=field(1,pack([zz(1),zz(1)]))+field(8,pack([zz(lats[0]),zz(lats[1]-lats[0])]))+field(9,pack([zz(lons[0]),zz(lons[1]-lons[0])]))+field(10,b'\0\0')
     way=field(1,100)+field(2,pack([1]))+field(3,pack([2]))+field(8,pack([zz(1),zz(1)]))
@@ -77,3 +77,23 @@ def test_spatial_snapshot_restores_without_rebuilding_bvh(monkeypatch):
     loaded=decode(blob,b'z'*32)
     assert list(loaded.car_index.radius(a,20.))==expected
     assert loaded.walk_index.lo is loaded.car_index.lo
+
+def test_pbf_background_provider_does_not_build_in_search(tmp_path):
+    class Pending:
+        version='test'
+        def covers(self,bbox):return True
+        def ready(self):return False
+        def start(self):self.started=True
+        def tile(self,*args,**kwargs):raise AssertionError('must not block on index')
+    class Fallback:
+        def tile(self,bbox,**kwargs):return []
+    p=Pending();provider=TileProvider(TileDisk(tmp_path),Fallback(),p)
+    assert provider.get(point_tile(xy(0))).source=='overpass'
+    assert p.started
+
+def test_pbf_segment_intersection_includes_boundary_and_rejects_bbox_false_positive():
+    from custom_components.meetup.pbf import segment_hits
+    box=(0.,0.,1.,1.)
+    assert segment_hits((-1.,.5),(2.,.5),box)
+    assert segment_hits((-1.,0.),(0.,0.),box)
+    assert not segment_hits((-1.,.5),(.5,2.),box)

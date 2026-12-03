@@ -73,3 +73,40 @@ def test_png_types(color,pixel,rgba):
     blob=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',256,256,8,color,0,0,0))+chunk(b'IDAT',zlib.compress(raw))+chunk(b'IEND',b'')
     size,out=png_decode(blob);assert size==256 and out==rgba*(256*256)
     with pytest.raises(ValueError):png_decode(blob[:-1]+bytes([blob[-1]^1]))
+
+def test_seam_overlap_prefers_slower_rate_and_zoom():
+    a,b=xy(0),xy(100)
+    n=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
+    matcher=Matcher(n,15);run=FakeRun()
+    features=(Feature((a,b),'residential',.5,18.,False,False),
+              Feature((a,b),'residential',.4,14.4,False,False))
+    for k in matcher.tiles(0):
+        assert k[0]==15
+        run.snapshot['vector',k]=features
+    o=matcher.observe(0,run)
+    assert o.known
+    assert TrafficCostView(n.car,{0:o}).cost(0)==pytest.approx(25.)
+    assert all(len(entry[1].rows)==2 for entry in matcher.indices.values())
+    assert matcher.observe(0,run)==o
+
+
+def test_sparse_traffic_view_preserves_unknown_and_disabled():
+    n=compile_network(osm([xy(0),xy(100),xy(200)],[((1,2,3),{})]))
+    c=n.car
+    upper=TrafficCostView(c,{0:Observation('unmonitored',1,1,1)},'upper')
+    assert upper.cost(0)==c.arc_base_time[0] and upper.cost(1)==inf
+    assert upper.states=={0:'unmonitored'}
+    assert not upper.complete([1])
+    disabled=TrafficCostView(c,{},'upper',enabled=False)
+    assert disabled.costs==c.arc_base_time and disabled.complete([1])
+
+def test_endpoint_spill_does_not_discard_real_closure():
+    a,b=xy(0),xy(100)
+    n=compile_network(osm([a,b],[((1,2),{'oneway':'yes'})]))
+    matcher=Matcher(n);run=FakeRun()
+    spill=Feature((xy(-50),xy(1)),'residential',None,None,True,True)
+    real=Feature((xy(40),xy(60)),'residential',None,None,True,True)
+    for k in matcher.tiles(0):run.snapshot['vector',k]=(spill,real)
+    o=matcher.observe(0,run)
+    assert not o.known
+    assert TrafficCostView(n.car,{0:o}).cost(0)==inf

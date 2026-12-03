@@ -65,8 +65,11 @@ class TileProvider:
         if self.pbf and self.pbf.covers(tile_bbox(key)):
             try:
                 if old and old.source=='pbf' and old.source_version==self.pbf.version:return old
-                rec=TileRecord(key,tuple(self.pbf.tile(tile_bbox(key),cancel=cancel)),time.time(),'pbf',self.pbf.version)
-                self.disk.write(rec);return rec
+                if self.pbf.ready():
+                    version=self.pbf.version
+                    rec=TileRecord(key,tuple(self.pbf.tile(tile_bbox(key),cancel=cancel,build=False)),time.time(),'pbf',version)
+                    self.disk.write(rec);return rec
+                if not cache_only:self.pbf.start()
             except (OSError,ValueError):pass
         if old and (cache_only or time.time()-old.fetched<=self.ttl):return old
         if cache_only or not self.overpass:return old

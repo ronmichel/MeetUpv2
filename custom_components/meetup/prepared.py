@@ -4,11 +4,13 @@ from dataclasses import fields
 from hashlib import sha256
 from pathlib import Path
 import json,struct,sys,zlib
+from math import isfinite,inf
+from operator import gt
 from .csr_graph import WalkCSR,CarCSR,CSRNetwork,SpatialIndex
 from .tiles import atomic_write,records_key
 
 MAGIC=b'MUPR\x05'
-FORMAT='csr-v2'
+FORMAT='csr-v3'
 MAX_BYTES=512*1024*1024
 
 
@@ -40,19 +42,19 @@ def _validate(w,c,m):
     for g in (w,c):
         n=len(g.osm_id);e=len(g.edge_u)
         if len(g.lat)!=n or len(g.lon)!=n or len(g.edge_v)!=e or len(g.edge_len)!=e or len(g.edge_way)!=e:raise ValueError('bad graph dimensions')
-        if any(x>=n for x in g.edge_u) or any(x>=n for x in g.edge_v) or any(not 0<x<float('inf') for x in g.edge_len):raise ValueError('bad edge data')
+        if max(g.edge_u,default=-1)>=n or max(g.edge_v,default=-1)>=n or min(g.edge_len,default=inf)<=0 or not all(map(isfinite,g.edge_len)):raise ValueError('bad edge data')
     def index(offsets,values,n,limit):
-        if len(offsets)!=n+1 or offsets[0]!=0 or offsets[-1]!=len(values) or any(a>b for a,b in zip(offsets,offsets[1:])) or any(v>=limit for v in values):raise ValueError('bad CSR index')
+        if len(offsets)!=n+1 or offsets[0]!=0 or offsets[-1]!=len(values) or any(map(gt,offsets,offsets[1:])) or max(values,default=-1)>=limit:raise ValueError('bad CSR index')
     nw,nc,na=len(w.osm_id),len(c.osm_id),len(c.arc_edge)
     for o,v in ((w.adj_offsets,w.adj_edges),(w.rev_offsets,w.rev_edges),(w.incidence_offsets,w.incidence_edges)):index(o,v,nw,len(w.edge_u))
     for a in (c.arc_u,c.arc_v,c.arc_len,c.arc_base_time,c.arc_road,c.arc_flags):
         if len(a)!=na:raise ValueError('bad arc dimensions')
-    if any(v>=nc for v in c.arc_u) or any(v>=nc for v in c.arc_v) or any(e>=len(c.edge_u) for e in c.arc_edge) or any(not 0<t<float('inf') for t in c.arc_base_time):raise ValueError('bad arc data')
+    if max(c.arc_u,default=-1)>=nc or max(c.arc_v,default=-1)>=nc or max(c.arc_edge,default=-1)>=len(c.edge_u) or min(c.arc_base_time,default=inf)<=0 or not all(map(isfinite,c.arc_base_time)):raise ValueError('bad arc data')
     index(c.turn_offsets,c.turn_targets,na,na);index(c.turn_rev_offsets,c.turn_rev_targets,na,na);index(c.node_out_offsets,c.node_out_arcs,nc,na);index(c.node_in_offsets,c.node_in_arcs,nc,na);index(c.edge_arc_offsets,c.edge_arcs,len(c.edge_u),na)
     if len(c.gps_components)!=nc or len(w.edge_flags)!=len(w.edge_u):raise ValueError('bad components')
     for name,length,limit in (('walk_to_car_node',nw,nc),('car_to_walk_node',nc,nw),('car_to_walk_edge',len(c.edge_u),len(w.edge_u))):
         a=m[name]
-        if len(a)!=length or any(v< -1 or v>=limit for v in a):raise ValueError('bad cross map')
+        if len(a)!=length or min(a,default=-1)<-1 or max(a,default=-1)>=limit:raise ValueError('bad cross map')
     if len(m['car_to_walk_same_dir'])!=len(c.edge_u):raise ValueError('bad direction map')
 
 

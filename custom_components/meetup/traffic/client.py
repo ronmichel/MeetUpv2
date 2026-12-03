@@ -30,8 +30,8 @@ class Run:
 
 
 class TrafficClient:
-    def __init__(self,key,budget,*,cache_limit=512,strategy='vector'):
-        self.key=key;self.budget=budget;self.strategy=strategy;self.cache_limit=cache_limit;self.cache={};self.lock=RLock();self.disabled=False;self.backoff=0.;self.opener=build_opener(_NoRedirect())
+    def __init__(self,key,budget,*,cache_limit=512,strategy='vector',zoom=13):
+        self.key=key;self.budget=budget;self.strategy=strategy;self.zoom=int(zoom);self.cache_limit=cache_limit;self.cache={};self.lock=RLock();self.disabled=False;self.backoff=0.;self.opener=build_opener(_NoRedirect())
     def begin(self):
         with self.lock:return Run(self)
     def fetch(self,run,kind,tile,*,timeout=8.,cache_only=False):
