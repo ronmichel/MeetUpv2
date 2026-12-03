@@ -6,7 +6,7 @@ certificate from a selected snap/finite transfer model alone.
 """
 from dataclasses import dataclass
 from math import inf,ceil,isfinite,radians,cos
-from .tile_grid import CAR_CAP,R,SAFETY,distance,interpolate,strictly_covered
+from .tile_grid import CAR_CAP,R,SAFETY,distance,interpolate,strictly_covered,point_tile
 from .csr_graph import row
 
 
@@ -117,7 +117,7 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
     zero=(0.,)*len(sources) if fixed else 0.
     graph,complete=outside_graph_lower(network,index,sources,target,result=result,cancel=cancel,per_source=fixed,free_radii=free) if sealed else (zero,False)
     U=result.seconds
-    target_frontier=()
+    target_frontier=();target_tiles=()
     target_sealed=True
     if fixed:
         from .zone_approach import TargetSnap,Parking
@@ -125,6 +125,7 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
         target_sealed=all(TargetSnap.sealed(target,p,coverage) for p in parkings)
         points={p for parking in result.parkings if parking for p in parking.checked_walk+parking.frontier}
         target_frontier=tuple(sorted(p for p in points if not strictly_covered(p,coverage.keys)))
+        target_tiles=tuple(sorted({point_tile((p[0]+a,p[1]+b)) for p in target_frontier for a in (-2e-6,2e-6) for b in (-2e-6,2e-6)}&coverage.frontier()))
         target_sealed=target_sealed and not target_frontier
         sealed=sealed and target_sealed
     # Conditional stable attachments and complete-way incidence only.
@@ -147,6 +148,6 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
                 graph_outside_lower_seconds=graph_value if isfinite(graph_value) else None,graph_outside_complete=complete,
                 outside_lower_seconds=outside if isfinite(outside) else None,outside_infinite=not isfinite(outside),
                 outside_source_lower_seconds=tuple(v if isfinite(v) else None for v in outside_by_source) if fixed else None,
-                snap_covered=sealed,target_snap_sealed=target_sealed,target_frontier=target_frontier,conditional_map_within_tolerance=certified,
+                snap_covered=sealed,target_snap_sealed=target_sealed,target_frontier=target_frontier,target_frontier_tiles=target_tiles,conditional_map_within_tolerance=certified,
                 within_tolerance=certified,global_certified=False,
                 proof_scope=('conditional_stable_snap_restriction_model' if network.issues else 'conditional_stable_snap_full_way') if certified else 'physical_lower_only',frontier_scores=scores)

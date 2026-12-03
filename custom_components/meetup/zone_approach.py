@@ -24,26 +24,31 @@ class Target:
     def attachments(self):return self.walk+self.exact_car+self.parking_cuts
 
 
-def prepare_target(network,guard,p,radius,*,zone=False,recovery=500.):
+def prepare_target(network,guard,p,radius,*,zone=False,recovery=500.,cancel=None):
     """One anchor; an unbounded loaded-map connector is an estimate."""
-    foot=safe_walk(network,guard,p,radius)
+    foot=safe_walk(network,guard,p,radius,cancel)
     used=radius
     if not foot and zone and recovery>radius:
-        used=recovery;foot=safe_walk(network,guard,p,used)
+        used=recovery;foot=safe_walk(network,guard,p,used,cancel)
     fallback=False
     if not foot and len(network.walk.edge_len):
         # The rare last resort scans the loaded graph, never the PBF extent.
-        foot=safe_walk(network,guard,p,pi*R)
+        r=min(pi*R,max(1.,2*used))
+        while not foot:
+            if cancel:cancel()
+            foot=safe_walk(network,guard,p,r,cancel)
+            if r>=pi*R:break
+            r=min(pi*R,2*r)
         if not foot:
-            foot=sorted((Attachment('walk',e,f,q,d,0.) for e,f,q,d in network.walk_index.radius(p,pi*R)),key=lambda a:(a.meters,a.edge,a.fraction))
+            foot=sorted((Attachment('walk',e,f,q,d,0.) for e,f,q,d in network.walk_index.radius(p,pi*R,cancel)),key=lambda a:(a.meters,a.edge,a.fraction))
         fallback=bool(foot)
-    direct=tuple(a for a in safe_stops(network,guard,p,radius)
+    direct=tuple(a for a in safe_stops(network,guard,p,radius,cancel)
                  if a.meters<=1e-6 or network.car_to_walk_edge[a.edge]<0)
     if not foot and not direct:
-        direct=tuple(safe_stops(network,guard,p,pi*R)[:1])
+        direct=tuple(safe_stops(network,guard,p,pi*R,cancel)[:1])
         if not direct:
             c=network.car
-            candidates=(Attachment('car',e,f,q,d,0.) for e,f,q,d in network.car_index.radius(p,pi*R) if any(c.arc_flags[a]&STOP for a in c.arcs(e)))
+            candidates=(Attachment('car',e,f,q,d,0.) for e,f,q,d in network.car_index.radius(p,pi*R,cancel) if any(c.arc_flags[a]&STOP for a in c.arcs(e)))
             nearest=min(candidates,key=lambda a:(a.meters,a.edge,a.fraction),default=None)
             direct=(nearest,) if nearest else ()
         fallback=bool(direct)

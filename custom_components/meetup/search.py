@@ -48,7 +48,7 @@ class SearchEngine:
         if self.static_memo and self.static_memo[0]==key:return self.static_memo[1]
         pp=[positions[i] for i in mobile]
         sources=tuple(make_source(self.network,self.guard,p.point,p.mode,p.walking_mps,radius,recovery,cancel=cancel,previous=previous[j] if previous else None) for j,p in enumerate(pp))
-        target=prepare_target(self.network,self.guard,positions[anchor].point,radius,zone=positions[anchor].zone,recovery=target_recovery) if anchor is not None else None
+        target=prepare_target(self.network,self.guard,positions[anchor].point,radius,zone=positions[anchor].zone,recovery=target_recovery,cancel=cancel) if anchor is not None else None
         result=solve(self.network,sources,target,cancel=cancel,coverage=coverage)
         if result is None:
             # Add independent roots rather than replace them in a joint
@@ -128,7 +128,7 @@ class SearchEngine:
                 snap=any(need and tile_distance(p.point,k)<=r+SAFETY for p,r,need in zip(positions,domains,snap_needed))
                 repair_distance=min((tile_distance(p,k) for p in component_points),default=inf)
                 repair_distances[k]=repair_distance
-                repair=repair_distance<=SAFETY
+                repair=k in meta.get('target_frontier_tiles',()) or repair_distance<=SAFETY
                 rank=meta.get('frontier_scores',{}).get(k,min(tile_distance(p.point,k) for p in positions))
                 candidates.append((0 if repair else 1 if snap else 2,rank,k))
             if component_points and candidates:
@@ -184,7 +184,7 @@ class SearchEngine:
             if traffic is not None:
                 frontier=meta.get('target_frontier',())
                 if frontier:
-                    candidates=[(0 if any(tile_distance(p,k)<=SAFETY for p in frontier) else priority,rank,k) for priority,rank,k in candidates]
+                    candidates=[(0 if k in meta.get('target_frontier_tiles',()) or any(tile_distance(p,k)<=SAFETY for p in frontier) else priority,rank,k) for priority,rank,k in candidates]
                     mandatory=mandatory or any(priority==0 for priority,_,_ in candidates)
                 candidates.sort(key=lambda x:(x[0],meta.get('frontier_scores',{}).get(x[2],x[1]),x[2]))
             # Load a ranked frontier batch before rebuilding the CSR once.
@@ -231,10 +231,10 @@ class SearchEngine:
         data['assumed_vehicle_sources']=assumed
         data['target_air_fallback']=bool(target and target.air_fallback)
         distances=[None]*len(positions)
-        for i,parking in zip(mobile,result.parkings):
-            if parking is not None:distances[i]=parking.meters
+        for i,parking,route in zip(mobile,result.parkings,result.routes):
+            if parking is not None:distances[i]=sum(step[3] for step in route.steps if step[0]=='walk')
         data['target_parking_walk_meters']=distances
-        data.pop('target_frontier',None)
+        data.pop('target_frontier',None);data.pop('target_frontier_tiles',None)
         if assumed or data['target_air_fallback']:
             data.update(estimate=True,within_tolerance=False,conditional_map_within_tolerance=False)
             if data['status'] in ('optimal_model','within_tolerance'):data['status']='estimate'

@@ -158,3 +158,31 @@ def test_walk_recovery_keeps_normal_root_and_distinct_components(tmp_path):
     assert result['route_available'] and result['snap_recovered']==[0,1],result
     sources=engine.static_memo[1][0]
     assert all(len(s.roots)==2 for s in sources)
+
+
+def test_target_reverse_walk_reports_uncovered_adjacent_tile():
+    from custom_components.meetup.tile_grid import destination
+    from custom_components.meetup.bounds import OpenIndex,proof
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);boundary=((s+n)/2,e)
+    a=destination(boundary,270,300);b=destination(boundary,90,30);p=destination(boundary,270,100)
+    network=compile_network(osm([a,b,p],[((1,2),{'foot':'no','maxspeed':'36'}),((2,3),{'highway':'footway'})]))
+    source=src(network,a,'car',1.)
+    target=prepare_target(network,ConnectorGuard(network),p,1.)
+    coverage=Coverage(frozenset({key}))
+    r=solve(network,[source],target,coverage=coverage)
+    assert r and r.seconds>0
+    meta=proof(network,OpenIndex.build(network,coverage),[source],target,r,coverage,(1.,),.1)
+    assert not meta['target_snap_sealed']
+    assert point_tile(b) in meta['target_frontier_tiles']
+
+
+def test_taxi_assumed_vehicle_is_published_as_uncertain(tmp_path):
+    from custom_components.meetup.tile_grid import destination
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);a=((s+n)/2,(w+e)/2)
+    b=destination(a,90,100);p=destination(a,0,10)
+    raw=osm([a,b],[((1,2),{'maxspeed':'36'})])
+    disk=TileDisk(tmp_path);disk.write(TileRecord(key,tuple(raw),time.time(),'test'))
+    engine=SearchEngine(TileProvider(disk),PreparedDisk(tmp_path))
+    result=engine.calculate((Position(p,'taxi',1.4,1.),Position(b,'stationary',1.4,0.,True)),[False,False],radius=20.,cache_only=True)
+    assert result['route_available'] and result['position_assumption_uncertain']
+    assert result['assumed_vehicle_sources']==[0] and result['estimate'] and not result['within_tolerance']
