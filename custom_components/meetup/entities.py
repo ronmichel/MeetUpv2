@@ -60,10 +60,15 @@ class Metric(Base,SensorEntity):
             self._attr_device_class=SensorDeviceClass.ENUM;self._attr_options=options;self._attr_translation_key=key
     @property
     def native_value(self):
+        if self.key=='position_quality' and self.active:
+            p=self.coordinator.source_position(self.i)
+            return 'unknown' if p is None or p.accuracy is None else 'good' if p.accurate else 'low'
         v=self.field(self.key)
         return round(v,3) if isinstance(v,float) else v
     @property
-    def available(self):return super().available and self.field(self.key) is not None
+    def available(self):
+        if self.key=='position_quality':return self.active and self.coordinator.slots[self.i]!=UNASSIGNED
+        return super().available and self.field(self.key) is not None
     @property
     def extra_state_attributes(self):
         base=super().extra_state_attributes or {}

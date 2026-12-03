@@ -55,3 +55,7 @@ Offline fixtures verify real binary PBF ingestion, coverage sidecar invalidation
 ## Package 3 — performance
 
 Benchmark enlarged to 103,040 directed vehicle arcs. Tests cover fingerprint reuse, generation-safe geometry reuse, unchanged stationary scheduling (stubbed HA coordinator), 10/15 m grouping with exact route reuse, fixed-overlay reuse, stationary target GPS uncertainty, repeat traffic searches at zoom 12–14 and disabled geometry cache. Nearby non-equivalent starts remain independent. Prior witness tiles are prefetched only when the current static witness still needs them, with no speculative traffic downloads. Geometry cache accounting is approximate, not a hard process RSS cap. The three-Taxi sensitivity benchmark is a local synthetic route on a large graph, not a guarantee for regional routes, live TomTom, or HA hardware. Timeout continues to suppress partial sensitivity values.
+
+## Package 4 — Home Assistant
+
+Offline tests verify four-slot preference persistence, atomic pending publication, cancellation of superseded mode results, stale GPS/zone exception, integration-only registry visibility, translated enum coverage and timestamp cleanup. Coordinator tests use HA API stubs; actual HA entity registry, service authorization, tracker lifecycle and recorder behavior still require native HA validation. No routing changes, no new production modules or dependencies.

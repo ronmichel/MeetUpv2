@@ -53,8 +53,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
     def apply_slots(self,settings):
         settings=slot_settings(settings);old=(self.slots,self.count);self.cancel();self._last_input=None;self.settings=settings
         self.slots=tuple(settings['sources']);self.count=settings['source_count'];self.modes=tuple(settings['modes']);self.speeds=tuple(settings['speeds']);self.traffic=tuple(settings['traffic'])
-        if old!=(self.slots,self.count):self.bind_sources();self.sync_visibility()
         self.async_set_updated_data(pending_data('waiting_for_sources' if UNASSIGNED in self.slots[:self.count] else 'gps_changed_recalculating'))
+        if old!=(self.slots,self.count):self.bind_sources();self.sync_visibility()
     @callback
     def sync_visibility(self):
         from homeassistant.helpers import entity_registry as er
@@ -179,7 +179,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 if self.changed(snap,self.snapshot()):
                     if self.snapshot() is None:return self.waiting()
                     if not result.get('route_available') and self.data and self.data.get('route_available'):
-                        return {**self.data,'gps_snapshot_superseded':True}
+                        return schedule({**self.data,'gps_snapshot_superseded':True},[p.stationary for p in self._last_input[0]] if self._last_input else [p.stationary for p in snap[0]],self.data)
                     result['gps_snapshot_superseded']=True
             self._last_input=snap;self._last_calculated=monotonic()
             result['source_points']=[p.point for p in snap[0]];result['travel_modes']=[p.mode for p in snap[0]]

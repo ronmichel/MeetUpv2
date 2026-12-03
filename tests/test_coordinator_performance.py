@@ -73,7 +73,7 @@ def test_dynamic_slots_invalidate_before_publishing_and_preserve_preferences(mon
     async def run():
         await c.update_count(4)
         assert c.count==4 and c.modes[2:] == ('taxi','stationary') and c.speeds[2:]==(3,2)
-        assert events==['bind','visibility','publish','persist','refresh']
+        assert events==['publish','bind','visibility','persist','refresh']
         await c.update_count(2);await c.update_count(4)
         assert c.traffic[2] and c.slots[3]=='person.d'
         await c.update_slot('sources',2,UNASSIGNED)
@@ -101,3 +101,46 @@ def test_gps_age_zone_and_draft_snapshot(monkeypatch):
     assert len(c.snapshot()[0])==2
     c.slots=(UNASSIGNED,*c.slots[1:])
     assert c.snapshot() is None and c.waiting()['status']=='waiting_for_sources'
+
+
+def test_old_refresh_cannot_publish_after_mode_change(monkeypatch):
+    from custom_components.meetup.presentation import slot_settings
+    module=load_coordinator(monkeypatch)
+    c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
+    settings=slot_settings(dict(sources=['person.a','person.b'],source_count=2))
+    c.settings=settings;c.slots=tuple(settings['sources']);c.count=2;c.modes=tuple(settings['modes']);c.speeds=tuple(settings['speeds']);c.traffic=tuple(settings['traffic'])
+    c._last_input=None;c._generation=0;c._event=module.Event();c._closed=False;c._engine_lock=RLock()
+    c.data={'route_available':True,'paths':['old','old']}
+    c.snapshot=lambda:((Position(xy(0),c.modes[0],1.4,5.),Position(xy(100),c.modes[1],1.4,5.)),c.traffic[:c.count])
+    c.async_set_updated_data=lambda data:setattr(c,'data',data)
+    c._engine=SimpleNamespace(calculate=lambda *a,**kw:{'route_available':True,'paths':['old','old']})
+    async def executor(fn,*args):
+        data=fn(*args)
+        c.apply_slots({**settings,'modes':['car','walking','walking','walking']})
+        return data
+    c.hass=SimpleNamespace(async_add_executor_job=executor)
+    data=asyncio.run(c._async_update_data())
+    assert c.modes[0]=='car' and data is c.data and not data['route_available'] and 'paths' not in data
+
+
+def test_registry_hides_only_inactive_slots_and_preserves_user_choice(monkeypatch):
+    module=load_coordinator(monkeypatch)
+    from enum import StrEnum
+    class Hider(StrEnum):
+        INTEGRATION='integration'
+        USER='user'
+    rows=[SimpleNamespace(platform='meetup',unique_id=f'entry_path_{i}',entity_id=f'sensor.path_{i}',hidden_by=None) for i in range(1,5)]
+    rows[1].hidden_by=Hider.USER
+    def update(entity_id,hidden_by):
+        next(r for r in rows if r.entity_id==entity_id).hidden_by=hidden_by
+    registry=SimpleNamespace(async_update_entity=update)
+    er=ModuleType('homeassistant.helpers.entity_registry')
+    er.RegistryEntryHider=Hider;er.async_get=lambda hass:registry;er.async_entries_for_config_entry=lambda r,e:rows
+    monkeypatch.setitem(sys.modules,er.__name__,er)
+    monkeypatch.setattr(sys.modules['homeassistant.helpers'],'entity_registry',er,raising=False)
+    c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
+    c.hass=object();c.entry=SimpleNamespace(entry_id='entry');c.count=2
+    c.sync_visibility()
+    assert [r.hidden_by for r in rows]==[None,Hider.USER,Hider.INTEGRATION,Hider.INTEGRATION]
+    c.count=4;c.sync_visibility()
+    assert [r.hidden_by for r in rows]==[None,Hider.USER,None,None]
