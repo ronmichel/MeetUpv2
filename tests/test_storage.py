@@ -209,6 +209,18 @@ def test_conflicting_tiles_are_repaired_with_cooldown(tmp_path):
     assert engine.provider.repair(k) is None and remote.calls==2
 
 
+def test_records_key_reuses_content_fingerprints(monkeypatch):
+    from custom_components.meetup import tiles
+    from dataclasses import replace
+    k=(1,2);row=TileRecord(k,({'type':'node','id':1,'lat':1.,'lon':2.},),1.,'test')
+    refreshed=replace(row,fetched=2.,source='overpass')
+    changed=replace(row,elements=({'type':'node','id':1,'lat':2.,'lon':2.},))
+    def forbidden(*args):raise AssertionError('serializing tile during key lookup')
+    monkeypatch.setattr(tiles,'canonical',forbidden)
+    assert tiles.records_key({k:row})==tiles.records_key({k:refreshed})
+    assert tiles.records_key({k:row})!=tiles.records_key({k:changed})
+    assert len(row.fingerprint)==32
+
 def test_overpass_download_limit_stops_without_backoff(tmp_path,monkeypatch):
     from custom_components.meetup import overpass
     from io import BytesIO

@@ -327,6 +327,71 @@ def test_flexible_recovery_compares_joint_minimax_not_car_eta(tmp_path):
     assert not recovered['within_tolerance']
 
 
+def test_matcher_reuses_only_identical_pinned_vector_payloads(monkeypatch):
+    a,b=xy(0),xy(100)
+    n=compile_network(osm([a,b],[((1,2),{'oneway':'yes'})]))
+    client=FakeClient();m=Matcher.shared(n,client)
+    for k in m.tiles(0):client.run.snapshot['vector',k]=()
+    first=m.observe(0,client.run)
+    assert first.state=='unmonitored'
+    assert Matcher.shared(n,client).observe(0,client.run) is first
+    for k in m.tiles(0):client.run.snapshot['vector',k]=(Feature((a,b),'residential',None,None,True,False),)
+    second=m.observe(0,client.run)
+    assert second is not first and TrafficCostView(n.car,{0:second}).cost(0)==inf
+    assert m.size<=m.limit
+
+
+@pytest.mark.parametrize('zoom',[12,13,14])
+def test_repeat_traffic_search_preserves_witness_priority(tmp_path,zoom):
+    from custom_components.meetup.tile_grid import tile_bbox,point_tile,destination
+    from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
+    from custom_components.meetup.prepared import PreparedDisk
+    from custom_components.meetup.search import SearchEngine
+    from custom_components.meetup.proximity import Position
+    from time import time
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);a=((s+n)/2,(w+e)/2)
+    b=destination(a,90,100)
+    disk=TileDisk(tmp_path);disk.write(TileRecord(key,tuple(osm([a,b],[((1,2),{'maxspeed':'36'})])),time(),'test'))
+    client=FakeClient();client.zoom=zoom
+    engine=SearchEngine(TileProvider(disk),PreparedDisk(tmp_path),client)
+    positions=(Position(a,'car',1.4,0.),Position(b,'stationary',1.4,0.,True))
+    first=engine.calculate(positions,[True,False],radius=1.,car_recovery=0,max_extensions=0)
+    assert first['route_available'] and engine.witness_tiles,first
+    requests=client.run.requests
+    second=engine.calculate(positions,[True,False],radius=1.,car_recovery=0,max_extensions=0,traffic_cache_only=True)
+    assert second['route_available'] and second['travel_seconds']==pytest.approx(first['travel_seconds'])
+    assert client.run.requests==requests
+
+
+def test_disabled_geometry_cache_still_matches_correctly():
+    a,b=xy(0),xy(100)
+    n=compile_network(osm([a,b],[((1,2),{'oneway':'yes'})]))
+    m=Matcher(n,cache_mib=0);run=FakeRun()
+    for k in m.tiles(0):run.snapshot['vector',k]=()
+    assert m.observe(0,run).state=='unmonitored'
+    assert not m.indices and not m.observations and not m.required
+
+
+def test_witness_prefetch_shares_quota_and_skips_unneeded_tiles(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    a,b=xy(0),xy(100)
+    n=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
+    sources=[src(n,a,'car')];target=prepare_target(n,ConnectorGuard(n),b,1.)
+    static=solve(n,sources,target);client=FakeClient();m=Matcher.shared(n,client)
+    session=scheduler.TrafficSession(client.begin(),preferred=set(m.tiles(0))|{(13,0,0)})
+    calls=[];original=scheduler.solve
+    def trace(*args,**kwargs):
+        calls.append('solve');return original(*args,**kwargs)
+    monkeypatch.setattr(scheduler,'solve',trace)
+    original_fetch=client.fetch
+    def fetch(run,kind,key,**kwargs):
+        calls.append(('fetch',key));return original_fetch(run,kind,key,**kwargs)
+    client.fetch=fetch
+    r=scheduler.evaluate(n,sources,target,[True],client,static=static,session=session,max_requests=1)
+    assert r.nominal and session.prefetched and client.run.requests==1
+    assert calls[0][0]=='fetch' and calls[0][1] in m.tiles(0)
+    assert ('fetch',(13,0,0)) not in calls
+
 def test_account_reload_updates_limits_without_gc_and_keeps_usage(tmp_path):
     from custom_components.meetup.traffic.client import TrafficClient
     a=TrafficClient.shared('key',tmp_path,entry_id='one',vector_limit=3)

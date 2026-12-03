@@ -1,5 +1,5 @@
 """Clean-slate raw tile store and one provider-independent tile interface."""
-from dataclasses import dataclass
+from dataclasses import dataclass,field
 from pathlib import Path
 from threading import RLock
 from weakref import WeakKeyDictionary
@@ -28,6 +28,9 @@ class TileRecord:
     fetched:float
     source:str
     source_version:str=''
+    fingerprint:bytes=field(init=False,repr=False,compare=False)
+    def __post_init__(self):
+        object.__setattr__(self,'fingerprint',sha256(canonical([self.key,self.elements])).digest())
 
 
 class TileDisk:
@@ -78,7 +81,7 @@ class TileDisk:
 def records_key(records):
     h=sha256(CACHE_SCHEMA.encode())
     for key,record in sorted(records.items()):
-        h.update(canonical([key,record.elements]));h.update(b'\0')
+        h.update(record.fingerprint)
     return h.digest()
 
 

@@ -5,7 +5,7 @@ from math import ceil,isfinite
 from time import monotonic
 from .tile_grid import destination,distance,SAFETY
 from .snapping import make_source,Attachment,SnapError,safe_walk,safe_stops
-from .zone_approach import Target
+from .zone_approach import Target,prepare_target
 from .solver import solve,fixed_car_batch,make_overlay
 
 
@@ -33,8 +33,8 @@ def exact_target(network,guard,p,cancel=None):
     return Target(p,0.,walk,car,(),meeting_only=True)
 
 
-def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_recovery,cost_views=None,cancel=None,time_budget=.5,clock=monotonic):
-    if len(accuracy)!=len(sources) or any(a is None or not isfinite(a) or a<0 for a in accuracy):return unavailable('accuracy_unknown')
+def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_recovery,cost_views=None,cancel=None,time_budget=.5,clock=monotonic,target_accuracy=0.):
+    if len(accuracy)!=len(sources) or any(a is None or not isfinite(a) or a<0 for a in tuple(accuracy)+((target_accuracy,) if target is not None else ())):return unavailable('accuracy_unknown')
     deadline=clock()+time_budget;calls=0
     def check():
         if cancel:cancel()
@@ -45,17 +45,24 @@ def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_
         if r is None:raise SnapError('incomplete_scenarios')
         return r
     try:
-        points=tuple(s.point for s in sources);cases=tuple(dict.fromkeys(scenarios(points,accuracy)));unique=[set(q[i] for q in cases) for i in range(len(sources))]
+        points=tuple(s.point for s in sources);moving_target=target is not None and target_accuracy>0
+        cases=tuple(dict.fromkeys(scenarios(points+(target.point,) if moving_target else points,tuple(accuracy)+(target_accuracy,) if moving_target else accuracy)))
+        unique=[set(q[i] for q in cases) for i in range(len(sources))]
         roots={}
         for i,coords in enumerate(unique):
             old=sources[i];r=radius+car_recovery if old.mode=='car' or any(a.fallback for a in old.roots) else radius
+            clearance=coverage.clearance(old.point)
             for p in sorted(coords):
                 check()
-                if coverage.clearance(p)<=r+SAFETY:return unavailable('incomplete_scenarios')
+                # Clearance is a conservative distance to the map boundary;
+                # nearby perturbations can reuse a lower bound from center.
+                clear=clearance-distance(old.point,p)
+                if clear<=r+SAFETY:clear=coverage.clearance(p)
+                if clear<=r+SAFETY:return unavailable('incomplete_scenarios')
                 if p==old.point:roots[i,p]=old
                 else:roots[i,p]=make_source(network,guard,p,old.mode,old.walking_mps,radius,car_recovery,cancel=check)
                 # A perturbed fallback can require a wider domain than center.
-                if coverage.clearance(p)<=max(r,roots[i,p].free_radius)+SAFETY:return unavailable('incomplete_scenarios')
+                if clear<=max(r,roots[i,p].free_radius)+SAFETY and coverage.clearance(p)<=max(r,roots[i,p].free_radius)+SAFETY:return unavailable('incomplete_scenarios')
         check();views=tuple(cost_views or (None,)*len(sources));at=[];optimal=[];displacement=0.
         if target is not None:
             memo={}
@@ -91,7 +98,22 @@ def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_
                 if (i,p) not in memo:memo[i,p]=evaluate((s,),target,(views[i],)).seconds
             center=max(memo[i,p] for i,p in enumerate(points))
             if abs(center-result.seconds)>1e-5:return unavailable('nominal_mismatch')
-            for q in cases:at.append(max(memo[i,p] for i,p in enumerate(q)))
+            shifted={}
+            if moving_target:
+                for q in cases:
+                    check();p=q[-1]
+                    if p==target.point:continue
+                    if p not in shifted:
+                        goal=prepare_target(network,guard,p,radius,cancel=check)
+                        if goal.air_fallback or coverage.clearance(p)<=goal.radius+SAFETY:raise SnapError('incomplete_scenarios')
+                        shifted[p]=(goal,{})
+                    goal,values=shifted[p]
+                    for i,sp in enumerate(q[:-1]):
+                        if (i,sp) not in values:values[i,sp]=evaluate((roots[i,sp],),goal,(views[i],)).seconds
+                    displacement=max(displacement,distance(target.point,p))
+            for q in cases:
+                values=shifted[q[-1]][1] if moving_target and q[-1]!=target.point else memo
+                at.append(max(values[i,p] for i,p in enumerate(q[:len(sources)])))
             optimal=at
         else:
             goal=exact_target(network,guard,result.point,check);center=evaluate(sources,goal,views).seconds

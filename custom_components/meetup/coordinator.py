@@ -3,13 +3,14 @@ from datetime import timedelta
 from pathlib import Path
 from threading import Event,RLock
 from math import isfinite
+from time import monotonic
 import logging
 from hashlib import sha256
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator,UpdateFailed
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.core import callback
 from .tile_grid import distance
-from .proximity import Position
+from .proximity import Position,classify,nearby_groups
 from .presentation import schedule
 from .tiles import TileDisk,TileProvider
 from .prepared import PreparedDisk
@@ -28,16 +29,12 @@ class MeetingCoordinator(DataUpdateCoordinator):
     def __init__(self,hass,entry):
         self.entry=entry;self.settings={**entry.data,**entry.options};self.slots=tuple(self.settings['sources']);self.count=len(self.slots)
         self.modes=tuple(self.settings.get('modes',['walking']*self.count));self.speeds=tuple(self.settings.get('speeds',[5.]*self.count));self.traffic=tuple(self.settings.get('traffic',[False]*self.count))
-        self._closed=False;self._event=Event();self._engine=None;self._generation=0;self._last_input=None;self._engine_lock=RLock();self._unsub_sources=None
+        self._closed=False;self._event=Event();self._engine=None;self._generation=0;self._last_input=None;self._last_calculated=0.;self._engine_lock=RLock();self._unsub_sources=None
         super().__init__(hass,_LOGGER,name='MeetUpv2',update_interval=timedelta(seconds=max(5,int(self.settings.get('refresh_seconds',15)))),config_entry=entry)
     def cancel(self):self._generation+=1;self._event.set()
     @callback
     def _source_changed(self,event):
-        old,new=event.data.get('old_state'),event.data.get('new_state')
-        def coords(s):
-            if s is None or s.state in ('unknown','unavailable'):return None
-            return tuple(s.attributes.get(k) for k in ('latitude','longitude','gps_accuracy'))
-        if coords(old)!=coords(new):self.hass.async_create_task(self.async_request_refresh())
+        if not self._closed and self.changed(self._last_input,self.snapshot()):self.hass.async_create_task(self.async_request_refresh())
     def bind_sources(self):
         if self._unsub_sources:self._unsub_sources()
         self._unsub_sources=async_track_state_change_event(self.hass,list(self.slots),self._source_changed)
@@ -86,7 +83,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         endpoints=overpass_endpoints(self.settings.get('overpass_url'),self.settings.get('overpass_fallbacks','auto'))
         pool=OverpassPool(endpoints,Budget(root/'overpass-budget.json',int(self.settings.get('overpass_requests',24)),int(self.settings.get('overpass_bytes',10*1024*1024))),max_response_mib=self.settings.get('max_response_mib',10))
         try:
-            client=TrafficClient.shared(self.settings['tomtom_key'],root,entry_id=self.entry.entry_id,cancel=check_open,vector_limit=int(self.settings.get('traffic_vector_limit',190000)),raster_limit=int(self.settings.get('traffic_raster_limit',190000)),reset_day=int(self.settings.get('traffic_reset_day',1)),strategy=self.settings.get('traffic_strategy','vector'),zoom=int(self.settings.get('traffic_zoom',13)),ttl=int(self.settings.get('traffic_ttl',300))) if self.settings.get('tomtom_key') else None
+            client=TrafficClient.shared(self.settings['tomtom_key'],root,entry_id=self.entry.entry_id,cancel=check_open,vector_limit=int(self.settings.get('traffic_vector_limit',190000)),raster_limit=int(self.settings.get('traffic_raster_limit',190000)),reset_day=int(self.settings.get('traffic_reset_day',1)),strategy=self.settings.get('traffic_strategy','vector'),zoom=int(self.settings.get('traffic_zoom',13)),ttl=int(self.settings.get('traffic_ttl',300)),geometry_cache_mib=int(self.settings.get('traffic_geometry_cache_mib',16))) if self.settings.get('tomtom_key') else None
         except BaseException:
             if pbf:pbf.close()
             raise
@@ -110,10 +107,17 @@ class MeetingCoordinator(DataUpdateCoordinator):
             mode='stationary' if zone else self.modes[i]
             positions.append(Position(p,mode,self.speeds[i]/3.6,accuracy,zone))
         return tuple(positions),tuple(self.traffic)
+    def changed(self,a,b):
+        if a is None or b is None:return a is not b
+        together=bool(self.data and self.data.get('status')=='co_located')
+        return (a[1]!=b[1] or len(a[0])!=len(b[0]) or classify(a[0],together)!=classify(b[0],together)
+                or nearby_groups(a[0],a[1],(self.data or {}).get('near_groups',()))!=nearby_groups(b[0],b[1],(self.data or {}).get('near_groups',()))
+                or any(x.mode!=y.mode or x.zone!=y.zone or x.walking_mps!=y.walking_mps or x.accuracy!=y.accuracy or distance(x.point,y.point)>float(self.settings.get('movement_m',5)) for x,y in zip(a[0],b[0])))
     async def _async_update_data(self):
         if self._closed:return dict(status='gps_changed_recalculating',route_available=False)
         snap=self.snapshot()
-        if snap is None:return dict(status='waiting_for_gps',route_available=False)
+        if snap is None:
+            self._last_input=None;return dict(status='waiting_for_gps',route_available=False)
         generation=self._generation;source_ids=self.slots;self._event=Event();event=self._event
         def check():
             if event.is_set():raise SearchSuperseded
@@ -126,23 +130,32 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 return dict(status='gps_changed_recalculating',route_available=False)
             self._engine=engine
         engine=self._engine
-        def calculate(snapshot,cache_only):
-            with self._engine_lock:return engine.calculate(*snapshot,radius=float(self.settings.get('max_snap',100)),car_recovery=float(self.settings.get('car_gps_recovery_m',500)),target_recovery=float(self.settings.get('target_recovery_m',500)),max_area=float(self.settings.get('max_area',400)),tolerance=float(self.settings.get('optimization_tolerance',10)),cache_only=cache_only,cancel=check,source_ids=source_ids)
-        def changed(a,b):
-            return b is None or a[1]!=b[1] or any(x.mode!=y.mode or x.walking_mps!=y.walking_mps or x.accuracy!=y.accuracy or distance(x.point,y.point)>float(self.settings.get('movement_m',5)) for x,y in zip(a[0],b[0]))
+        def calculate(snapshot,cache_only,traffic_cache_only=False):
+            with self._engine_lock:return engine.calculate(*snapshot,radius=float(self.settings.get('max_snap',100)),car_recovery=float(self.settings.get('car_gps_recovery_m',500)),target_recovery=float(self.settings.get('target_recovery_m',500)),max_area=float(self.settings.get('max_area',400)),tolerance=float(self.settings.get('optimization_tolerance',10)),cache_only=cache_only,cancel=check,source_ids=source_ids,traffic_cache_only=traffic_cache_only)
         try:
-            if self._last_input is not None and not changed(self._last_input,snap):
-                snap=self._last_input
-                # Completed traffic snapshot remains pinned while stationary.
-                if any(snap[1]) and not self.settings.get('traffic_refresh_stationary',False) and self.data and self.data.get('route_available') and not self.data.get('search_pending'):
-                    return schedule(self.data,[p.stationary for p in snap[0]],self.data)
-            result=await self.hass.async_add_executor_job(calculate,snap,False);check();latest=self.snapshot()
+            stationary=self._last_input is not None and not self.changed(self._last_input,snap)
+            pause=not self.settings.get('traffic_refresh_stationary',False)
+            completed=stationary and self.data and self.data.get('route_available') and not self.data.get('search_pending')
+            if stationary:snap=self._last_input
+            if completed and (pause or not any(snap[1])):
+                current=not self.data.get('map_cache_expired')
+                if current and monotonic()-self._last_calculated>=60:
+                    def check_map():
+                        with self._engine_lock:return engine.map_current()
+                    current=await self.hass.async_add_executor_job(check_map);check()
+                    latest=self.snapshot()
+                    if self.changed(snap,latest):
+                        if latest is None:return dict(status='waiting_for_gps',route_available=False)
+                        snap=latest;completed=False;current=False
+                    self._last_calculated=monotonic()
+                if current:return schedule(self.data,[p.stationary for p in snap[0]],self.data)
+            result=await self.hass.async_add_executor_job(calculate,snap,False,bool(completed and pause));check();latest=self.snapshot()
             if generation!=self._generation:raise SearchSuperseded
-            if changed(snap,latest):
+            if self.changed(snap,latest):
                 if latest is None:return dict(status='waiting_for_gps',route_available=False)
                 snap=latest;result=await self.hass.async_add_executor_job(calculate,snap,True);check()
-                if generation!=self._generation or changed(snap,self.snapshot()):raise SearchSuperseded
-            self._last_input=snap
+                if generation!=self._generation or self.changed(snap,self.snapshot()):raise SearchSuperseded
+            self._last_input=snap;self._last_calculated=monotonic()
             result['source_points']=[p.point for p in snap[0]];result['travel_modes']=[p.mode for p in snap[0]]
             result['traffic_enabled']=list(snap[1]);result['gps_accuracy_m']=[p.accuracy for p in snap[0]]
             return schedule(result,[p.stationary for p in snap[0]],self.data)

@@ -30,7 +30,8 @@
           "traffic_raster_limit": "Monatliches Raster-Anfragelimit",
           "traffic_reset_day": "UTC-Abrechnungstag (1–28)",
           "traffic_ttl": "Verkehrs-Cache-Laufzeit (s)",
-          "traffic_refresh_stationary": "Verkehr im Stillstand aktualisieren"
+          "traffic_refresh_stationary": "Verkehr im Stillstand aktualisieren",
+          "traffic_geometry_cache_mib": "Traffic-Geometriecache (MiB)"
         }
       }
     },
@@ -71,7 +72,8 @@
           "traffic_raster_limit": "Monatliches Raster-Anfragelimit",
           "traffic_reset_day": "UTC-Abrechnungstag (1–28)",
           "traffic_ttl": "Verkehrs-Cache-Laufzeit (s)",
-          "traffic_refresh_stationary": "Verkehr im Stillstand aktualisieren"
+          "traffic_refresh_stationary": "Verkehr im Stillstand aktualisieren",
+          "traffic_geometry_cache_mib": "Traffic-Geometriecache (MiB)"
         }
       }
     },

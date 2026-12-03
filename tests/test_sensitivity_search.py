@@ -236,3 +236,52 @@ def test_isolated_target_courtyard_recovers_to_public_road(tmp_path,mode):
     assert route.routes[0].steps[-1][3]==pytest.approx(15.,abs=.1)
     coverage=Coverage(frozenset({key}))
     assert snap_covered(engine.network,OpenIndex.build(engine.network,coverage),sources,target,coverage,(25.,))
+
+
+def test_stationary_target_accuracy_is_sampled():
+    a,b=xy(0),xy(200)
+    n=compile_network(osm([a,b],[((1,2),{})]));g=ConnectorGuard(n)
+    sources=[src(n,xy(20),'walking')]
+    target=prepare_target(n,g,b,10.)
+    result=solve(n,sources,target)
+    coverage=Coverage(frozenset({point_tile(a)}))
+    out=estimate(n,g,coverage,sources,[0.],target,result,radius=10,car_recovery=0,target_accuracy=5.)
+    assert out['uncertainty_status']=='estimated',out
+    assert out['uncertainty_scenarios']==9 and 5<=out['meeting_accuracy_m']<=6
+    assert out['time_uncertainty_seconds']>=3
+    assert estimate(n,g,coverage,sources,[0.],target,result,radius=10,car_recovery=0,target_accuracy=None)['uncertainty_status']=='accuracy_unknown'
+
+
+def test_fixed_overlay_cache_reuses_only_identical_split_topology():
+    from custom_components.meetup.solver import make_overlay
+    a,b=xy(0),xy(200);n=compile_network(osm([a,b],[((1,2),{})]))
+    sources=[src(n,a,'car')];target=prepare_target(n,ConnectorGuard(n),b,5.)
+    first=make_overlay(n,sources,target,[None])
+    assert make_overlay(n,sources,target,[None]) is first
+    v=TrafficCostView(n.car,{0:Observation('vector',1,1,1,((.2,.3,inf,inf,inf),))})
+    assert make_overlay(n,sources,target,[v]) is not first
+    assert solve(n,sources,target).seconds==pytest.approx(solve(n,sources,target,use_potential=False).seconds)
+
+
+def test_nearby_group_hysteresis_and_exact_route_reuse():
+    from custom_components.meetup.proximity import nearby_groups
+    a,b,c=xy(0),xy(200),xy(100)
+    positions=(Position(xy(-3,1),'car',1.4,5.),Position(xy(-3,-1),'car',1.4,5.),Position(c,'walking',1.4,5.))
+    flags=(True,True,False)
+    groups=nearby_groups(positions,flags)
+    assert groups==(0,0,None)
+    moved=(positions[0],replace(positions[1],point=xy(-3,13)),positions[2])
+    assert nearby_groups(moved,flags)==(None,None,None)
+    assert nearby_groups(moved,flags,groups)==groups
+    assert nearby_groups(positions,(True,False,False))==(None,None,None)
+    n=compile_network(osm([a,b],[((1,2),{'maxspeed':'36'})]))
+    sources=tuple(src(n,p.point,p.mode,10.) for p in positions)
+    grouped=tuple(replace(s,group=groups[i]) for i,s in enumerate(sources))
+    target=prepare_target(n,ConnectorGuard(n),b,5.)
+    baseline=solve(n,sources,target);r=solve(n,grouped,target)
+    assert r.individual_seconds==pytest.approx(baseline.individual_seconds)
+    assert r.routes[0].steps[0][1]==positions[0].point and r.routes[1].steps[0][1]==positions[1].point
+    assert r.settled_phase1<baseline.settled_phase1
+    free=solve(n,sources);gfree=solve(n,grouped)
+    assert gfree.individual_seconds==pytest.approx(free.individual_seconds)
+    assert distance(gfree.point,free.point)<1e-5

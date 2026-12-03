@@ -271,12 +271,18 @@ def make_overlay(network,sources,target,views):
     for view in views:
         if view:
             for a,pieces in view.pieces.items():boundaries[a].extend(pieces)
-    overlay=TransferOverlay(network,tuple(a for s in sources for a in s.roots)+(target.attachments if target else ()),SimpleNamespace(pieces=boundaries) if boundaries else None)
+    attachments=tuple(a for s in sources for a in s.roots)+(target.attachments if target else ())
+    if target is not None:
+        key=(tuple(sorted({(a.graph,a.edge,a.fraction) for a in attachments})),tuple(sorted((a,tuple(sorted({f for l,r,_ in pieces for f in (l,r)}))) for a,pieces in boundaries.items())))
+        cached=getattr(network,'_fixed_overlay',None)
+        if cached is not None and cached[0]==key:return cached[1]
+    overlay=TransferOverlay(network,attachments,SimpleNamespace(pieces=boundaries) if boundaries else None)
     overlay.cost_view=None
+    if target is not None:network._fixed_overlay=(key,overlay)
     return overlay
 
 
-def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=True,geometric=True,use_potential=None,_prepared=None,coverage=None,parking_reference=None):
+def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=True,geometric=True,use_potential=None,_prepared=None,coverage=None,parking_reference=None,_weights=None):
     """Exact on the compiled finite transfer topology; no geographic claim."""
     if not sources:raise ValueError('no mobile sources')
     if cancel:cancel()
@@ -284,12 +290,41 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     if not 1<=len(sources)<=4:raise ValueError('one to four mobile sources required')
     views=tuple(cost_views or (None,)*len(sources))
     if len(views)!=len(sources):raise ValueError('traffic/source dimension')
+    # Collapse only equivalent routing states, not distinct paid starts.
+    # Multiplicity remains in the minimax sum tie-break and routes expand
+    # back to the physical sources with their individual GPS connectors.
+    if _weights is None and any(s.group is not None for s in sources):
+        keys={};unique=[];mapping=[]
+        for i,s in enumerate(sources):
+            root=s.roots[0]
+            state=(s.mode,s.walking_mps,root.edge,root.fraction,root.point,root.seconds) if s.mode=='car' and len(s.roots)==1 else s
+            key=(s.group if s.group is not None else ('individual',i),state,id(views[i]),parking_reference[i] if parking_reference is not None else None)
+            if key not in keys:keys[key]=len(unique);unique.append(i)
+            mapping.append(keys[key])
+        if len(unique)<len(sources) and (fixed or len(unique)>1):
+            r=solve(network,[sources[i] for i in unique],target,cost_views=[views[i] for i in unique],cancel=cancel,use_grid=use_grid,geometric=geometric,use_potential=use_potential,_prepared=_prepared,coverage=coverage,parking_reference=tuple(parking_reference[i] for i in unique) if parking_reference is not None else None,_weights=tuple(mapping.count(i) for i in range(len(unique))))
+            if r is None:return None
+            routes=[]
+            for i,j in enumerate(mapping):
+                route=r.routes[j];s=sources[i];root=s.roots[0]
+                if s.mode=='car':
+                    steps=route.steps[1:] if route.steps and route.steps[0][0]=='gps' else route.steps
+                    prefix=(('gps',s.point,root.point,root.meters,None),) if root.meters>0 else ()
+                    route=replace(route,steps=prefix+steps)
+                routes.append(route)
+            return replace(r,routes=tuple(routes),parkings=tuple(r.parkings[j] for j in mapping),parked_nodes=tuple(r.parked_nodes[j] for j in mapping))
+    weights=_weights or (1,)*len(sources)
     if _prepared is not None:
         if not fixed:raise ValueError('prepared approach requires fixed target')
         overlay,approach=_prepared
     else:
         overlay=make_overlay(network,sources,target,views)
-        approach=TargetSnap(overlay,target,cancel) if fixed else None
+        approach=None
+        if fixed:
+            cached=getattr(overlay,'_target_snap',None)
+            if cached is None or cached.target!=target:
+                cached=TargetSnap(overlay,target,cancel);overlay._target_snap=cached
+            approach=cached;approach.cancel=cancel
     parkings=[(parking_reference[i] if parking_reference is not None else approach.select(src,views[i],coverage)) if fixed and src.mode=='car' else None for i,src in enumerate(sources)]
     parked_nodes=[None]*len(sources)
     adapters=[CarTaxiAdapter(overlay,v) for v in views]
@@ -299,7 +334,13 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     if fixed and geometric and len(network.car.arc_edge)>=1000 and (use_potential is True or use_potential is None and max(distance(s.point,target.point) for s in sources)>=1500.):
         for src in sources:
             if (src.mode=='car' or src.mode=='taxi' and use_potential is True) and src.walking_mps not in potentials:
-                potentials[src.walking_mps]=fixed_potential(overlay,target,src.walking_mps,cancel=cancel)
+                key=(target,src.walking_mps)
+                cache=getattr(overlay,'_potentials',None)
+                if cache is None or cache[0]!=target:cache=(target,{});overlay._potentials=cache
+                if key not in cache[1]:
+                    if len(cache[1])>=4:cache[1].pop(next(iter(cache[1])))
+                    cache[1][key]=fixed_potential(overlay,target,src.walking_mps,cancel=cancel)
+                potentials[src.walking_mps]=cache[1][key]
     balls=[]
     for src in sources:
         center=src.roots[0].point
@@ -325,7 +366,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
 
     def better(t,rows,p):
         nonlocal best,U
-        score=(t,sum(x[0] for x in rows),p)
+        score=(t,sum(x[0]*w for x,w in zip(rows,weights)),p)
         if best is None or t<U-EPS or abs(t-U)<=EPS and score[1:]<best[0][1:]:
             best=(score,tuple(rows));U=t
 

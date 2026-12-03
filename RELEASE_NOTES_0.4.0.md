@@ -1,0 +1,3 @@
+# MeetUpv2 v0.4.0 — Performance and GPS sensitivity
+
+Package 3: cached tile fingerprints, stationary refresh shortcut, bounded traffic geometry and fixed-target caches, relevant witness prefetch, local corridor warm-up and map compaction, exact equivalent-state grouping, verified traffic hysteresis and stationary-target GPS sensitivity. Includes all v0.3.1 fixes. 119 offline tests passed before release preparation. No new runtime modules or dependencies. Synthetic 103,040-arc benchmark meets the four performance targets; regional and live HA/TomTom validation remain open. No migration from legacy MeetUp.

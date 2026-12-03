@@ -2,7 +2,7 @@
 from dataclasses import replace
 from math import inf,isfinite
 from time import time
-from .tile_grid import Coverage,SAFETY,point_tile,tile_bbox,tile_area,distance
+from .tile_grid import Coverage,SAFETY,point_tile,tile_bbox,tile_area,distance,interpolate
 from .tiles import records_key
 from .csr_graph import compile_network
 from .connector import ConnectorGuard
@@ -12,7 +12,7 @@ from .solver import solve
 from .bounds import OpenIndex,proof,outside_for_result
 from .traffic.scheduler import evaluate,TrafficSession,recover_blocked
 from .uncertainty import estimate,unavailable
-from .proximity import classify
+from .proximity import classify,nearby_groups
 from .presentation import publish
 
 
@@ -28,11 +28,11 @@ def tile_distance(p,key):
 class SearchEngine:
     def __init__(self,provider,prepared,traffic_client=None):
         self.provider=provider;self.prepared=prepared;self.client=traffic_client
-        self.records={};self._invalidate_graph_memos();self.last_together=False;self.previous_point=None;self.previous_modes=None;self.previous_vehicle={}
+        self.records={};self._invalidate_graph_memos();self.last_together=False;self.previous_point=None;self.previous_modes=None;self.previous_vehicle={};self.previous_span=None;self.near_groups=();self.group_sources=();self.witness_tiles=set()
     def _invalidate_graph_memos(self):
         self.key=None;self.network=None;self.guard=None;self.open_index=None;self.static_memo=None;self.proof_memo=None
     def clear(self):
-        self.records.clear();self.provider.disk.protect(());self._invalidate_graph_memos();self.previous_point=None;self.previous_modes=None;self.previous_vehicle.clear();self.provider.disk.clear();self.prepared.clear()
+        self.records.clear();self.provider.disk.protect(());self._invalidate_graph_memos();self.previous_point=None;self.previous_modes=None;self.previous_vehicle.clear();self.previous_span=None;self.near_groups=();self.witness_tiles.clear();self.provider.disk.clear();self.prepared.clear()
     def activate(self,cancel=None):
         self.provider.disk.protect(self.records)
         key=records_key(self.records)
@@ -45,10 +45,11 @@ class SearchEngine:
             self.prepared.save(self.records,network)
         self._invalidate_graph_memos();self.key=key;self.network=network;self.guard=ConnectorGuard(network);self.open_index=OpenIndex.build(network,Coverage(frozenset(self.records)))
     def _static(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=()):
-        key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous)
+        key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous,self.near_groups)
         if self.static_memo and self.static_memo[0]==key:return self.static_memo[1]
         pp=[positions[i] for i in mobile]
         sources=tuple(make_source(self.network,self.guard,p.point,p.mode,p.walking_mps,radius,recovery,cancel=cancel,previous=previous[j] if previous else None) for j,p in enumerate(pp))
+        sources=tuple(replace(s,group=self.near_groups[i]) for i,s in zip(mobile,sources))
         target=prepare_target(self.network,self.guard,positions[anchor].point,radius,zone=positions[anchor].zone,recovery=target_recovery,cancel=cancel) if anchor is not None else None
         result=solve(self.network,sources,target,cancel=cancel,coverage=coverage)
         if result is None:
@@ -71,8 +72,18 @@ class SearchEngine:
                     target=replace(target,walk=target.walk+alternatives,recovered=True)
                     result=solve(self.network,sources,target,cancel=cancel,coverage=coverage)
         row=(sources,target,result);self.static_memo=(key,row);return row
-    def calculate(self,positions,flags,*,radius=100.,car_recovery=500.,target_recovery=500.,max_area=400.,tolerance=10.,cache_only=False,cancel=None,max_extensions=3,source_ids=()):
+    def map_current(self):
+        for k,r in self.records.items():
+            if r.source=='pbf':
+                try:
+                    if not self.provider.pbf or r.source_version!=self.provider.pbf.version or not self.provider.pbf.covers(tile_bbox(k)):return False
+                except (OSError,ValueError):return False
+            elif time()-r.fetched>self.provider.ttl:return False
+        return True
+    def calculate(self,positions,flags,*,radius=100.,car_recovery=500.,target_recovery=500.,max_area=400.,tolerance=10.,cache_only=False,cancel=None,max_extensions=3,source_ids=(),traffic_cache_only=False):
         if cancel:cancel()
+        self.near_groups=nearby_groups(positions,flags,self.near_groups if self.group_sources==tuple(source_ids) else ())
+        self.group_sources=tuple(source_ids)
         state,mobile,anchor=classify(positions,self.last_together);self.last_together=state=='co_located'
         if state=='stationary_conflict':return dict(status=state,route_available=False)
         if state=='co_located':
@@ -80,9 +91,34 @@ class SearchEngine:
             return dict(status=state,route_available=True,estimate=False,travel_seconds=0.,individual_seconds=[0.]*len(positions),latitude=p[0],longitude=p[1],path_km=[0.]*len(positions),paths=[None]*len(positions),within_tolerance=True)
         if any(abs(p.point[0])>85.05112878 for p in positions):return dict(status='unsupported_geography',route_available=False)
         seeds={point_tile(p.point) for p in positions};max_area=max(max_area,sum(map(tile_area,seeds)))
+        span=max(distance(a.point,b.point) for a in positions for b in positions)
+        if self.previous_span and span<self.previous_span/3 and len(self.records)>8:
+            # Keep source tiles and their immediate neighborhood; the normal
+            # frontier proof still decides which more distant tiles are needed.
+            keep=seeds|Coverage(frozenset(seeds)).frontier()
+            self.records={k:r for k,r in self.records.items() if k in keep};self._invalidate_graph_memos()
+        self.previous_span=span
         if self.records and not any(k in self.records or k in Coverage(frozenset(self.records)).frontier() for k in seeds):
             self.records={};self._invalidate_graph_memos()
         if Coverage(frozenset(self.records)).area>max_area:self.records={};self._invalidate_graph_memos()
+        # Cold local acquisition can warm a small straight corridor in one
+        # batch; it is only a hint, never a search boundary or PBF policy.
+        warm=set()
+        if not self.records and self.provider.pbf and not cache_only:
+            try:
+                if self.provider.pbf.ready():
+                    for p in positions:
+                        for q in positions:
+                            for i in range(1,8):warm.add(point_tile(interpolate(p.point,q.point,i/8)))
+            except (OSError,ValueError):pass
+        warm-=seeds
+        self.provider.disk.protect(seeds|set(self.records))
+        for k in sorted(warm,key=lambda k:min(tile_distance(p.point,k) for p in positions))[:max(0,8-len(seeds))]:
+            if sum(map(tile_area,seeds|set(self.records)|{k}))>max_area:continue
+            try:r=self.provider.get(k,cache_only=True,cancel=cancel)
+            except (OSError,ValueError):r=None
+            if r is not None:
+                self.records[k]=r;self.provider.disk.protect(seeds|set(self.records))
         self.provider.disk.protect(seeds|set(self.records))
         missing=[];reason=None
         for k in sorted(seeds|set(self.records)):
@@ -105,6 +141,12 @@ class SearchEngine:
         previous=tuple(self.previous_vehicle.get(source_ids[i]) for i in mobile) if len(source_ids)==len(positions) else ()
         enabled=tuple(flags[i] and positions[i].mode in ('car','taxi') for i in mobile)
         session=TrafficSession(self.client.begin()) if any(enabled) and self.client is not None else None
+        if session and self.previous_point is not None:
+            # Prioritize only previous witness tiles still relevant to the
+            # current witnesses; no speculative quota consumption.
+            for k in self.witness_tiles:
+                z,x,y=k;s,w,n,e=tile_bbox((y,x),zoom=z)
+                if min(distance(p.point,((s+n)/2,(w+e)/2)) for p in positions)<=3000.:session.preferred.add(k)
         optional_stop=False;pending=True;result=None;meta={};sources=();target=None;traffic=None;views=None;blocked=False;recovered_traffic=()
         while True:
             if cancel:cancel()
@@ -160,10 +202,10 @@ class SearchEngine:
             traffic=None;views=None;recovered_traffic=()
             if session is not None and result and (static_ready or terminal):
                 traffic=evaluate(self.network,sources,target,enabled,self.client,static=result,tolerance=tolerance,
-                    session=session,cache_only=cache_only,cancel=cancel,coverage=coverage)
+                    session=session,cache_only=cache_only or traffic_cache_only,cancel=cancel,coverage=coverage)
                 if traffic.nominal is None or any(f and s.mode=='car' and not r.arcs for f,s,r in zip(enabled,sources,traffic.nominal.routes)):
                     evidence_count=len(session.run.snapshot)
-                    recovered,changed=recover_blocked(self.network,sources,target,enabled,tuple(positions[i].accuracy for i in mobile),car_recovery,traffic,session,self.client,previous,cancel,cache_only=cache_only,near_radius=radius)
+                    recovered,changed=recover_blocked(self.network,sources,target,enabled,tuple(positions[i].accuracy for i in mobile),car_recovery,traffic,session,self.client,previous,cancel,cache_only=cache_only or traffic_cache_only,near_radius=radius)
                     # No Cartesian recovery search. Compare the single
                     # candidate against the actual fixed or flexible objective.
                     accepted=[];baseline=result
@@ -174,12 +216,12 @@ class SearchEngine:
                         candidate=tuple(recovered[i] if i in trial else src for i,src in enumerate(sources))
                         alternative=solve(self.network,candidate,target,cancel=cancel,coverage=coverage)
                         if alternative:
-                            retry=evaluate(self.network,candidate,target,enabled,self.client,static=alternative,tolerance=tolerance,session=session,cache_only=cache_only,cancel=cancel,coverage=coverage)
+                            retry=evaluate(self.network,candidate,target,enabled,self.client,static=alternative,tolerance=tolerance,session=session,cache_only=cache_only or traffic_cache_only,cancel=cancel,coverage=coverage)
                             if retry.nominal and (traffic.nominal is None or (retry.nominal.seconds<traffic.nominal.seconds-1e-8 if target is None else all(retry.nominal.individual_seconds[i]<traffic.nominal.individual_seconds[i]-1e-8 for i in trial))):
                                 sources,traffic,baseline=candidate,retry,alternative;accepted.extend(mobile[i] for i in trial)
                                 evidence_count=len(session.run.snapshot)
                     if len(session.run.snapshot)!=evidence_count:
-                        traffic=evaluate(self.network,sources,target,enabled,self.client,static=baseline,tolerance=tolerance,session=session,cache_only=cache_only,cancel=cancel,coverage=coverage)
+                        traffic=evaluate(self.network,sources,target,enabled,self.client,static=baseline,tolerance=tolerance,session=session,cache_only=cache_only or traffic_cache_only,cancel=cancel,coverage=coverage)
                     recovered_traffic=tuple(accepted)
                 result=traffic.nominal;views=traffic.nominal_views
                 witness=traffic.upper or traffic.nominal
@@ -240,14 +282,22 @@ class SearchEngine:
             return dict(status='search_area_exhausted' if optional_stop else 'no_common_path' if not pending else 'waiting_for_osm_tiles',route_available=False,**common)
         held=False
         modes=tuple(p.mode for p in positions)
-        if target is None and not any(flags) and tolerance>0 and self.previous_point is not None and self.previous_modes==modes and distance(self.previous_point,result.point)>1e-5:
+        if target is None and (not any(enabled) or traffic and meta.get('within_tolerance') and not traffic.incomplete and not recovered_traffic) and tolerance>0 and self.previous_point is not None and self.previous_modes==modes and distance(self.previous_point,result.point)>1e-5:
             from .uncertainty import exact_target
             try:
-                candidate=solve(self.network,sources,exact_target(self.network,self.guard,self.previous_point,cancel),cancel=cancel)
-                if candidate is not None and candidate.seconds<=result.seconds+tolerance+1e-8 and (not meta['conditional_map_within_tolerance'] or candidate.seconds<=meta['conditional_lower_seconds']+tolerance+1e-8):
+                goal=exact_target(self.network,self.guard,self.previous_point,cancel)
+                candidate=solve(self.network,sources,goal,cost_views=views,cancel=cancel)
+                upper_candidate=None
+                if traffic and candidate and all(not f or v.complete(r.arcs) for f,v,r in zip(enabled,views,candidate.routes)):
+                    from .traffic.matching import TrafficCostView
+                    upper=TrafficCostView(self.network.car,traffic.observations,'upper')
+                    upper_candidate=solve(self.network,sources,goal,cost_views=tuple(upper if f else None for f in enabled),cancel=cancel)
+                witness=upper_candidate if traffic else candidate
+                if candidate is not None and witness is not None and candidate.seconds<=result.seconds+tolerance+1e-8 and (not meta['conditional_map_within_tolerance'] or witness.seconds<=meta['conditional_lower_seconds']+tolerance+1e-8):
                     result=candidate;held=True
-                    meta['conditional_gap_seconds']=max(0.,candidate.seconds-meta['conditional_lower_seconds'])
-                    meta['optimality_gap_seconds']=max(0.,candidate.seconds-meta['lower_bound_seconds'])
+                    meta['conditional_gap_seconds']=max(0.,witness.seconds-meta['conditional_lower_seconds'])
+                    if traffic:traffic=replace(traffic,nominal=candidate,upper=witness)
+                    if not traffic:meta['optimality_gap_seconds']=max(0.,candidate.seconds-meta['lower_bound_seconds'])
             except SnapError:pass
         if session is None and any(enabled) and any(f and r.arcs for f,r in zip(enabled,result.routes)):
             from types import SimpleNamespace
@@ -255,7 +305,13 @@ class SearchEngine:
             traffic=SimpleNamespace(nominal=result,lower=result,upper=None,incomplete=True,reason='no_api_key',requests=0)
         self.previous_point=result.point;self.previous_modes=modes
         if len(source_ids)==len(positions):self.previous_vehicle={source_ids[i]:s.roots[0].point for i,s in zip(mobile,sources) if s.mode=='car'}
+        self.witness_tiles=set()
+        if session:
+            from .traffic.matching import Matcher
+            matcher=Matcher.shared(self.network,self.client)
+            self.witness_tiles={k for f,r in zip(enabled,result.routes) if f for a in r.arcs for k in matcher.tiles(a)}
         data=publish(result,positions,mobile,meta,traffic)
+        data['near_groups']=list(self.near_groups)
         data['held_previous_point']=held
         data['traffic_gps_recovery_assumed']=bool(recovered_traffic)
         fallback=any(s.mode=='taxi' and any(a.fallback for a in s.roots) for s in sources)
@@ -273,5 +329,5 @@ class SearchEngine:
         data.update(common,car_start_fallback=[i for i,s in zip(mobile,sources) if any(a.fallback for a in s.roots)],snap_recovered=[i for i,s in zip(mobile,sources) if s.recovered],target_recovered=bool(target and target.recovered))
         if recovered_traffic or fallback:data.update(unavailable('position_assumption_uncertain'))
         elif pending or not meta.get('snap_covered') or not self.network.clean:data.update(unavailable('map_incomplete'))
-        else:data.update(estimate(self.network,self.guard,coverage,sources,tuple(positions[i].accuracy for i in mobile),target,result,radius=radius,car_recovery=car_recovery,cost_views=views,cancel=cancel))
+        else:data.update(estimate(self.network,self.guard,coverage,sources,tuple(positions[i].accuracy for i in mobile),target,result,radius=radius,car_recovery=car_recovery,cost_views=views,cancel=cancel,target_accuracy=positions[anchor].accuracy if anchor is not None else 0.))
         return data

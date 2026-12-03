@@ -30,7 +30,8 @@
           "traffic_raster_limit": "Monthly raster request limit",
           "traffic_reset_day": "UTC monthly billing day (1–28)",
           "traffic_ttl": "Traffic cache lifetime (s)",
-          "traffic_refresh_stationary": "Refresh traffic while stationary"
+          "traffic_refresh_stationary": "Refresh traffic while stationary",
+          "traffic_geometry_cache_mib": "Traffic geometry cache (MiB)"
         }
       }
     },
@@ -71,7 +72,8 @@
           "traffic_raster_limit": "Monthly raster request limit",
           "traffic_reset_day": "UTC monthly billing day (1–28)",
           "traffic_ttl": "Traffic cache lifetime (s)",
-          "traffic_refresh_stationary": "Refresh traffic while stationary"
+          "traffic_refresh_stationary": "Refresh traffic while stationary",
+          "traffic_geometry_cache_mib": "Traffic geometry cache (MiB)"
         }
       }
     },

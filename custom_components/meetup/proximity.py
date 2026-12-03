@@ -28,3 +28,22 @@ def classify(positions,previous_together=False):
         return 'co_located',mobile,anchor
     if not mobile:return 'stationary_conflict',mobile,anchor
     return 'routing',mobile,anchor
+
+
+def nearby_groups(positions,flags,previous=()):
+    """Complete-link proximity groups; no chaining or mixed routing modes."""
+    labels=[None]*len(positions)
+    if len(positions)<3:return tuple(labels)
+    previous=previous if len(previous)==len(positions) else labels
+    def compatible(i,j):
+        a,b=positions[i],positions[j]
+        limit=15 if previous[i] is not None and previous[i]==previous[j] else 10
+        return not a.stationary and not b.stationary and a.accurate and b.accurate and a.mode==b.mode and a.walking_mps==b.walking_mps and flags[i]==flags[j] and distance(a.point,b.point)<=limit
+    for i in range(len(positions)):
+        if labels[i] is not None:continue
+        group=[i]
+        for j in range(i+1,len(positions)):
+            if labels[j] is None and all(compatible(k,j) for k in group):group.append(j)
+        if len(group)>1:
+            for j in group:labels[j]=i
+    return tuple(labels)

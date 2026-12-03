@@ -33,6 +33,7 @@ def schema(defaults=None):
         opt('traffic_reset_day',1):vol.All(vol.Coerce(int),vol.Range(min=1,max=28)),
         opt('traffic_ttl',300):vol.All(vol.Coerce(int),vol.Range(min=60,max=300)),
         opt('traffic_refresh_stationary',False):bool,
+        opt('traffic_geometry_cache_mib',16):vol.All(vol.Coerce(int),vol.Range(min=0,max=128)),
     })
 
 
