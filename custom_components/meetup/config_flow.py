@@ -44,7 +44,9 @@ class MeetUpConfigFlow(config_entries.ConfigFlow,domain=DOMAIN):
 class MeetUpOptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(self,user_input=None):
         old={**self.config_entry.data,**self.config_entry.options}
-        if user_input is not None and valid(user_input) and len(user_input['sources'])==len(old['sources']):
-            for k in ('modes','speeds','traffic'):user_input[k]=old[k]
+        if user_input is not None and valid(user_input):
+            n=len(user_input['sources'])
+            for k,default in (('modes','walking'),('speeds',5.),('traffic',False)):
+                user_input[k]=(list(old.get(k,()))+[default]*n)[:n]
             return self.async_create_entry(title='',data=user_input)
         return self.async_show_form(step_id='init',data_schema=schema(old),errors={'base':'invalid_sources'} if user_input is not None else {})

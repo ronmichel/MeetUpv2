@@ -7,13 +7,16 @@ from homeassistant.components.number import NumberEntity
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.components.device_tracker.config_entry import TrackerEntity
 from homeassistant.components.device_tracker.const import SourceType
-from homeassistant.const import UnitOfTime,UnitOfLength,UnitOfSpeed
+from homeassistant.const import UnitOfTime,UnitOfLength,UnitOfSpeed,MATCH_ALL
+from homeassistant.helpers.device_registry import DeviceInfo
+from . import DOMAIN
 
 
 class Base(CoordinatorEntity):
     _attr_has_entity_name=False
     def __init__(self,c,key,name,index=None):
         super().__init__(c);self.i=index;self._attr_unique_id=f'{c.entry.entry_id}_{key}'+(f'_{index+1}' if index is not None else '')
+        self._attr_device_info=DeviceInfo(identifiers={(DOMAIN,c.entry.entry_id)},name='MeetUp',model='MeetUp v2')
         self._attr_name='MeetUp '+name+(f' {index+1}' if index is not None else '')
         self._attr_suggested_object_id='meetup_'+key+(f'_{index+1}' if index is not None else '')
     @property
@@ -29,6 +32,7 @@ class Base(CoordinatorEntity):
 
 
 class Metric(Base,SensorEntity):
+    _unrecorded_attributes=frozenset({MATCH_ALL})
     def __init__(self,c,key,name,field,index=None,unit=None,device_class=None):
         super().__init__(c,key,name,index);self.key=field;self._attr_native_unit_of_measurement=unit;self._attr_device_class=device_class
     @property

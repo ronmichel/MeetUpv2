@@ -4,18 +4,41 @@ DOMAIN='meetup'
 PLATFORMS=('sensor','select','number','switch','device_tracker')
 
 
+async def async_setup(hass,config):
+    import voluptuous as vol
+    from homeassistant.config_entries import ConfigEntryState
+    from homeassistant.exceptions import HomeAssistantError
+    async def service(call):
+        entries=[e for e in hass.config_entries.async_entries(DOMAIN)
+                 if e.state==ConfigEntryState.LOADED and (not call.data.get('entry_id') or e.entry_id==call.data['entry_id'])]
+        if not entries:raise HomeAssistantError('No matching loaded MeetUp entry')
+        for entry in entries:await entry.runtime_data.recalculate(clear=call.service=='clear_cache')
+    schema=vol.Schema({vol.Optional('entry_id'):str})
+    for name in ('recalculate','clear_cache'):
+        hass.services.async_register(DOMAIN,name,service,schema=schema)
+    return True
+
+
 async def async_setup_entry(hass,entry):
     from .coordinator import MeetingCoordinator
     coordinator=MeetingCoordinator(hass,entry)
     entry.runtime_data=coordinator
     await coordinator.async_config_entry_first_refresh()
     await hass.config_entries.async_forward_entry_setups(entry,PLATFORMS)
+    coordinator.bind_sources()
+    entry.async_on_unload(coordinator.close)
     entry.async_on_unload(entry.add_update_listener(_reload))
     return True
 
 
 async def _reload(hass,entry):
-    await hass.config_entries.async_reload(entry.entry_id)
+    coordinator=entry.runtime_data;new={**entry.data,**entry.options}
+    if new==coordinator.settings:return
+    slots={'sources','modes','speeds','traffic'}
+    changed={k for k in new.keys()|coordinator.settings.keys() if new.get(k)!=coordinator.settings.get(k)}
+    if changed<=slots and len(new['sources'])==coordinator.count:
+        await coordinator.apply_slots(new)
+    else:await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_unload_entry(hass,entry):

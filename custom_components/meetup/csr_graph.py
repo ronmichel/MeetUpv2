@@ -140,7 +140,7 @@ class SpatialIndex:
         for k in cls.ARRAY_NAMES:setattr(obj,k,values[k])
         obj.root=values['root'];n=len(obj.left)
         if len(obj.lo)!=3*n or len(obj.hi)!=3*n or any(len(a)!=n for a in (obj.right,obj.offset,obj.count)) or obj.root!=(0 if n else -1) or len(obj.edges)!=len(graph.edge_len):raise ValueError('bad spatial index')
-        if any(e>=len(graph.edge_len) for e in obj.edges):raise ValueError('bad spatial edge')
+        if max(obj.edges,default=-1)>=len(graph.edge_len):raise ValueError('bad spatial edge')
         for i in range(n):
             a,b=obj.left[i],obj.right[i]
             if a<0:

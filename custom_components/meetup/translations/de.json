@@ -1,0 +1,82 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "MeetUp v2",
+        "description": "Konfiguriere zwei bis vier Koordinatenquellen. Eine lokale PBF-Datei ist optional; ein passendes Abdeckungspolygon kann automatisch erkannt werden.",
+        "data": {
+          "sources": "Koordinatenquellen",
+          "max_snap": "Snap-Radius (m)",
+          "car_gps_recovery_m": "Auto-Recovery-Erweiterung (m)",
+          "target_recovery_m": "Zonen-Recovery-Radius (m)",
+          "optimization_tolerance": "Optimierungstoleranz (s)",
+          "max_area": "Maximale aktive Kartenfläche (km²)",
+          "refresh_seconds": "Aktualisierungsintervall (s)",
+          "movement_m": "Bewegungsschwelle (m)",
+          "pbf_path": "Lokaler OSM-PBF-Pfad",
+          "pbf_coverage": "Pfad zum Abdeckungspolygon",
+          "tomtom_key": "TomTom-API-Schlüssel",
+          "overpass_requests": "Overpass-Anfragen pro 24 Stunden",
+          "overpass_bytes": "Overpass-Bytes pro 24 Stunden",
+          "traffic_strategy": "Verkehrsstrategie",
+          "traffic_zoom": "Zoomstufe der Verkehrskacheln",
+          "traffic_requests": "Verkehrsanfragen pro 30 Tage"
+        }
+      }
+    },
+    "error": {
+      "invalid_sources": "Wähle zwei bis vier unterschiedliche Quellen. Ein Abdeckungspolygon erfordert eine PBF-Datei."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "MeetUp-Einstellungen",
+        "description": "Konfiguriere zwei bis vier Koordinatenquellen und Routing-Einstellungen.",
+        "data": {
+          "sources": "Koordinatenquellen",
+          "max_snap": "Snap-Radius (m)",
+          "car_gps_recovery_m": "Auto-Recovery-Erweiterung (m)",
+          "target_recovery_m": "Zonen-Recovery-Radius (m)",
+          "optimization_tolerance": "Optimierungstoleranz (s)",
+          "max_area": "Maximale aktive Kartenfläche (km²)",
+          "refresh_seconds": "Aktualisierungsintervall (s)",
+          "movement_m": "Bewegungsschwelle (m)",
+          "pbf_path": "Lokaler OSM-PBF-Pfad",
+          "pbf_coverage": "Pfad zum Abdeckungspolygon",
+          "tomtom_key": "TomTom-API-Schlüssel",
+          "overpass_requests": "Overpass-Anfragen pro 24 Stunden",
+          "overpass_bytes": "Overpass-Bytes pro 24 Stunden",
+          "traffic_strategy": "Verkehrsstrategie",
+          "traffic_zoom": "Zoomstufe der Verkehrskacheln",
+          "traffic_requests": "Verkehrsanfragen pro 30 Tage"
+        }
+      }
+    },
+    "error": {
+      "invalid_sources": "Wähle zwei bis vier unterschiedliche Quellen. Ein Abdeckungspolygon erfordert eine PBF-Datei."
+    }
+  },
+  "services": {
+    "recalculate": {
+      "name": "Neu berechnen",
+      "description": "Treffpunkt mit aktuellen Koordinaten neu berechnen.",
+      "fields": {
+        "entry_id": {
+          "name": "Konfigurationseintrags-ID",
+          "description": "Optional; leer lassen für alle geladenen MeetUp-Einträge."
+        }
+      }
+    },
+    "clear_cache": {
+      "name": "Cache leeren",
+      "description": "Kartendaten, vorbereiteten Graphen und Verkehrscache leeren; anschließend neu berechnen. Der PBF-Index bleibt erhalten.",
+      "fields": {
+        "entry_id": {
+          "name": "Konfigurationseintrags-ID",
+          "description": "Optional; leer lassen für alle geladenen MeetUp-Einträge."
+        }
+      }
+    }
+  }
+}
