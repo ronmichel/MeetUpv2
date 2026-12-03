@@ -315,6 +315,7 @@ class SearchEngine:
         data=publish(result,positions,mobile,meta,traffic)
         data['near_groups']=list(self.near_groups)
         data['grouped_route_approximation']=result.group_lower is not None
+        data['grouped_route_gap_seconds']=max(0.,result.seconds-result.group_lower) if result.group_lower is not None else 0.
         data['held_previous_point']=held
         data['traffic_gps_recovery_assumed']=bool(recovered_traffic)
         fallback=any(s.mode=='taxi' and any(a.fallback for a in s.roots) for s in sources)

@@ -320,7 +320,7 @@ def _group_route(network,leader,member,route,view):
                     elif distance(root.point,own.point)+distance(own.point,first[2])<=first[3]+1e-5:
                         t=cost(h,f)
                         if not isfinite(t):continue
-                        extra-=t;tail=(('car',own.point,first[2],max(0.,first[3]-length),arc),)+steps[1:]
+                        extra-=t;tail=((('car',own.point,first[2],first[3]-length,arc),) if first[3]-length>1e-8 else ())+steps[1:]
                     else:continue
             return Route(max(0.,route.seconds+extra),prefix+tail)
     return None
@@ -343,6 +343,9 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             state=(s.mode,s.walking_mps,root.edge,root.fraction,root.point,root.seconds) if s.mode=='car' and len(s.roots)==1 else s
             approximate=group_tolerance>0 and _prepared is None and parking_reference is None
             key=(s.group if s.group is not None else ('individual',i),(s.mode,s.walking_mps) if approximate else state,id(views[i]),parking_reference[i] if parking_reference is not None else None)
+            if approximate and key in keys:
+                leader=sources[unique[keys[key]]]
+                if not any((a.graph,a.edge,a.fallback)==(b.graph,b.edge,b.fallback) for a in s.roots for b in leader.roots):key=('individual',i)
             if key not in keys:keys[key]=len(unique);unique.append(i)
             mapping.append(keys[key])
         if len(unique)<len(sources) and (fixed or len(unique)>1):

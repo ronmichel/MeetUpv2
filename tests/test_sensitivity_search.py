@@ -297,6 +297,11 @@ def test_distinct_nearby_snaps_reuse_real_routes_with_bounded_gap(mode):
     assert grouped.group_lower<=exact.seconds+1e-7<=grouped.seconds+1e-6
     assert grouped.seconds-grouped.group_lower<=10.
     assert grouped.settled_phase1<exact.settled_phase1
+    from custom_components.meetup.bounds import proof,OpenIndex
+    coverage=Coverage(frozenset({point_tile(a)}));coverage=Coverage(coverage.keys|coverage.frontier())
+    bound=proof(n,OpenIndex.build(n,coverage),sources,None,grouped,coverage,(10.,)*3,10.)
+    assert bound['conditional_lower_seconds']<=exact.seconds+1e-6
+    assert bound['conditional_gap_seconds']>=grouped.seconds-exact.seconds-1e-6
     for s,r in zip(sources,grouped.routes):
         assert distance(r.steps[0][1],s.point)<1e-5
         assert distance(r.steps[-1][2],grouped.point)<1e-5
