@@ -189,6 +189,12 @@ class CSRNetwork:
         for e,w in enumerate(self.car_to_walk_edge):
             if w>=0:self.walk_to_car_edges[w].append(e)
 
+def car_restriction(tags):
+    return (tags.get('type') in ('restriction','restriction:motorcar','restriction:motor_vehicle')
+            and not {'motorcar','motor_vehicle','vehicle'}&{x.strip() for x in tags.get('except','').split(';')}
+            and any(tags.get(k) for k in ('restriction','restriction:motorcar','restriction:motor_vehicle','restriction:conditional','restriction:motorcar:conditional','restriction:motor_vehicle:conditional')))
+
+
 def compile_network(elements):
     """Compile complete OSM ways; unsupported restrictions fail closed locally."""
     nodes={};ways={};relations={};issues=[]
@@ -248,7 +254,7 @@ def compile_network(elements):
     rules={};blocked=set()
     for rel in relations.values():
         t=rel.get('tags',{});kind=t.get('restriction:motorcar',t.get('restriction:motor_vehicle',t.get('restriction','')))
-        if t.get('type') not in ('restriction','restriction:motorcar','restriction:motor_vehicle') or {'motorcar','motor_vehicle','vehicle'}&{x.strip() for x in t.get('except','').split(';')}:continue
+        if not car_restriction(t):continue
         members=rel.get('members',[]);fr=[m['ref'] for m in members if m.get('role')=='from' and m.get('type')=='way'];to=[m['ref'] for m in members if m.get('role')=='to' and m.get('type')=='way'];via=[m for m in members if m.get('role')=='via']
         conditional=next((t[k] for k in ('restriction:motorcar:conditional','restriction:motor_vehicle:conditional','restriction:conditional') if k in t),'')
         if not kind and conditional:kind=conditional.split('@',1)[0].strip()

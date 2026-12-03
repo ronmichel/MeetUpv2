@@ -325,3 +325,46 @@ def test_flexible_recovery_compares_joint_minimax_not_car_eta(tmp_path):
     assert recovered['individual_seconds'][0]>0
     assert recovered['travel_seconds']<original['travel_seconds']/2
     assert not recovered['within_tolerance']
+
+
+def test_account_reload_updates_limits_without_gc_and_keeps_usage(tmp_path):
+    from custom_components.meetup.traffic.client import TrafficClient
+    a=TrafficClient.shared('key',tmp_path,entry_id='one',vector_limit=3)
+    b=TrafficClient.shared('key',tmp_path,entry_id='two',vector_limit=3)
+    a.account.reserve('vector')
+    a.close()
+    with pytest.raises(ValueError):TrafficClient.shared('key',tmp_path,entry_id='one',vector_limit=1)
+    b.close()
+    new=TrafficClient.shared('key',tmp_path,entry_id='one',vector_limit=1,reset_day=2)
+    assert new.account is a.account and new.account.limits==(1,190000,2)
+    with pytest.raises(FetchDeferred,match='request_budget'):new.account.reserve('vector')
+    with pytest.raises(FetchDeferred,match='client_closed'):a.fetch(a.begin(),'vector',(13,1,1))
+    # A repeated close of the old instance must not unregister its replacement.
+    a.close()
+    assert new.account.clients['one'] is new
+    with pytest.raises(ValueError):TrafficClient.shared('key',tmp_path,entry_id='two',vector_limit=3)
+    new.close()
+
+
+@pytest.mark.parametrize('strategy',['vector','raster'])
+def test_pure_traffic_budget_stops_after_first_rejection(strategy):
+    a,b=xy(0),xy(100)
+    n=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
+    sources=[src(n,a,'car')];target=prepare_target(n,ConnectorGuard(n),b,1.)
+    class Limited(FakeClient):
+        calls=0
+        def fetch(self,*args,**kw):
+            self.calls+=1;raise FetchDeferred('request_budget')
+    client=Limited();client.strategy=strategy
+    r=evaluate(n,sources,target,[True],client,static=solve(n,sources,target))
+    assert r.nominal and r.reason=='request_budget' and client.calls==1
+
+
+def test_cancelled_reload_cannot_replace_live_registration(tmp_path):
+    from custom_components.meetup.traffic.client import TrafficClient
+    live=TrafficClient.shared('key',tmp_path,entry_id='one',vector_limit=1)
+    def cancelled():raise InterruptedError
+    with pytest.raises(InterruptedError):
+        TrafficClient.shared('key',tmp_path,entry_id='one',vector_limit=2,cancel=cancelled)
+    assert live.account.clients['one'] is live and live.account.limits[0]==1
+    assert not live._closed

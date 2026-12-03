@@ -40,7 +40,7 @@ class Run:
 class Account:
     """Shared RAM, authentication and bounded daily quota buckets per key."""
     def __init__(self,ledger,limits):
-        self.ledger=ledger;self.limits=limits;self.cache={};self.lock=RLock();self.fetch_lock=Lock()
+        self.ledger=ledger;self.limits=limits;self.clients=WeakValueDictionary();self.cache={};self.lock=RLock();self.fetch_lock=Lock()
         self.disabled=False;self.backoff=0.;self.opener=build_opener(_NoRedirect())
     def reserve(self,kind):
         # Called under the account lock before each HTTP attempt. One row
@@ -65,25 +65,37 @@ class Account:
 class TrafficClient:
     _accounts=WeakValueDictionary();_lock=RLock()
     @classmethod
-    def shared(cls,key,root,*,vector_limit=190000,raster_limit=190000,reset_day=1,**kwargs):
+    def shared(cls,key,root,*,vector_limit=190000,raster_limit=190000,reset_day=1,entry_id=None,cancel=None,**kwargs):
         account_id=sha256(key.encode()).hexdigest()
         directory=Path(root)/'traffic-budgets';identity=(str(directory.resolve()),account_id)
         limits=(vector_limit,raster_limit,reset_day)
+        if not 1<=reset_day<=28 or min(vector_limit,raster_limit)<0:raise ValueError('invalid traffic budget')
+        registration=entry_id if entry_id is not None else object()
         with cls._lock:
             account=cls._accounts.get(identity)
             if account is None:
-                if not 1<=reset_day<=28 or min(vector_limit,raster_limit)<0:raise ValueError('invalid traffic budget')
                 account=Account(directory/f'{account_id}.json',limits);cls._accounts[identity]=account
-            elif account.limits!=limits:raise ValueError('same TomTom key requires identical monthly budget settings')
-            return cls(key,account,**kwargs)
+            with account.lock:
+                if cancel:cancel()
+                if account.limits!=limits and any(k!=registration for k in account.clients):raise ValueError('same TomTom key requires identical monthly budget settings')
+                old=account.clients.get(registration)
+                if old is not None:old._closed=True
+                account.limits=limits
+                client=cls(key,account,**kwargs);client._registration=registration;account.clients[registration]=client
+                return client
     def __init__(self,key,account,*,cache_limit=512,strategy='vector',zoom=13,ttl=300):
         self.key=key;self.account=account;self.strategy=strategy;self.zoom=int(zoom);self.ttl=int(ttl)
-        self.cache_limit=cache_limit;self.cache=account.cache;self.lock=account.lock
+        self.cache_limit=cache_limit;self.cache=account.cache;self.lock=account.lock;self._closed=False;self._registration=None
+    def close(self):
+        with self._lock,self.lock:
+            self._closed=True
+            if self.account.clients.get(self._registration) is self:self.account.clients.pop(self._registration,None)
     def valid(self,key,tile,now):
         return tile.expires>now and tile.created+self.ttl>now and (self.strategy not in ('vector','raster') or key[0]==self.strategy)
     def begin(self):
         with self.lock:return Run(self)
     def fetch(self,run,kind,tile,*,timeout=8.,cache_only=False):
+        if self._closed:raise FetchDeferred('client_closed')
         if (kind,tile) in run.snapshot:return run.get(kind,tile)
         if self.strategy in ('vector','raster') and kind!=self.strategy:raise FetchDeferred('traffic_strategy')
         start=monotonic()
@@ -97,6 +109,7 @@ class TrafficClient:
     def _fetch(self,run,kind,tile,timeout):
         account=self.account
         with self.lock:
+            if self._closed:raise FetchDeferred('client_closed')
             entry=self.cache.get((kind,tile))
             if entry is not None and entry.created>=run.started and self.valid((kind,tile),entry,monotonic()):
                 run.snapshot[kind,tile]=entry;return entry.payload
