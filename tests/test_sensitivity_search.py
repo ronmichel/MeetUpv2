@@ -142,3 +142,19 @@ def test_long_fixed_car_drive_certifies_sealed_local_zone():
     meta=proof(network,OpenIndex.build(network,coverage),[source],target,result,coverage,(5.,),.1)
     assert meta['snap_covered'] and meta['within_tolerance'],meta
     assert not meta['global_certified']
+
+
+def test_walk_recovery_keeps_normal_root_and_distinct_components(tmp_path):
+    from custom_components.meetup.tile_grid import destination
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a=destination(center,270,50);b=destination(center,90,50)
+    # Two isolated nearest footways plus a shared, slightly farther road.
+    a2=destination(a,0,10);b2=destination(b,0,10)
+    c=destination(a,180,15);d=destination(b,180,15)
+    raw=osm([a,a2,b,b2,c,d],[((1,2),{'highway':'footway'}),((3,4),{'highway':'footway'}),((5,6),{'highway':'footway'})])
+    disk=TileDisk(tmp_path);disk.write(TileRecord(key,tuple(raw),time.time(),'test'))
+    engine=SearchEngine(TileProvider(disk),PreparedDisk(tmp_path))
+    result=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),[False,False],radius=20.,cache_only=True)
+    assert result['route_available'] and result['snap_recovered']==[0,1],result
+    sources=engine.static_memo[1][0]
+    assert all(len(s.roots)==2 for s in sources)

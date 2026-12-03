@@ -254,7 +254,7 @@ def fixed_potential(overlay,target,speed,*,limit=100000,cancel=None):
             u=s-w;other=overlay.other('car',u)
             if other>=0:offer(other,t)
             for a in overlay.car_out(u):offer(w+overlay.arc(a)[2],t+overlay.optimistic_arc_cost(a)*(1-1e-9))
-            for a in overlay.car_in(u):offer(w+overlay.arc(a)[1],t+overlay.arc_cost(a)*(1-1e-9))
+            for a in overlay.car_in(u):offer(w+overlay.arc(a)[1],t+overlay.optimistic_arc_cost(a)*(1-1e-9))
     cutoff=heap[0][0] if heap else inf
     def get(kind,node):
         s=node if kind=='walk' else w+node

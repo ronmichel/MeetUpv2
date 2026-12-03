@@ -6,7 +6,7 @@ from .tile_grid import Coverage,SAFETY,point_tile,tile_bbox,tile_area,distance
 from .tiles import records_key
 from .csr_graph import compile_network
 from .connector import ConnectorGuard
-from .snapping import make_source,safe_walk,walking_component,SnapError
+from .snapping import make_source,walking_component,recovery_walk_roots,SnapError
 from .zone_approach import prepare_target
 from .solver import solve
 from .bounds import OpenIndex,proof,outside_for_result
@@ -51,31 +51,24 @@ class SearchEngine:
         target=prepare_target(self.network,self.guard,positions[anchor].point,radius,zone=positions[anchor].zone,recovery=target_recovery) if anchor is not None else None
         result=solve(self.network,sources,target,cancel=cancel)
         if result is None:
-            # A single deterministic next-component recovery per source;
-            # never create cross-products of walking/car mode hypotheses.
+            # Add independent roots rather than replace them in a joint
+            # branch ledger. A sealed normal component remains admissible.
             changed=list(sources)
             for i,src in enumerate(sources):
                 foot=next((a for a in src.roots if a.graph=='walk'),None)
-                if foot is None:continue
-                if coverage.clearance(src.point)<=radius+SAFETY:continue
-                closed,nodes=walking_component(self.network,foot,coverage,cancel=cancel)
-                if not closed:continue
-                for candidate in safe_walk(self.network,self.guard,src.point,radius,cancel):
-                    if any(n in nodes for n in self.network.walk.endpoints(candidate.edge)):continue
-                    root=replace(candidate,seconds=candidate.meters/src.walking_mps)
-                    changed[i]=replace(src,roots=(root,)+tuple(a for a in src.roots if a.graph=='car'),recovered=True)
-                    result=solve(self.network,tuple(changed),target,cancel=cancel)
-                    break
-                if result is not None:break
-            sources=tuple(changed)
+                if foot is None or coverage.clearance(src.point)<=radius+SAFETY:continue
+                alternatives=recovery_walk_roots(self.network,self.guard,foot,src.point,radius,coverage,cancel)
+                if alternatives:
+                    roots=src.roots+tuple(replace(a,seconds=a.meters/src.walking_mps) for a in alternatives)
+                    changed[i]=replace(src,roots=roots,recovered=True)
+            if tuple(changed)!=sources:
+                sources=tuple(changed)
+                result=solve(self.network,sources,target,cancel=cancel)
         if result is None and target is not None and target.walk and coverage.clearance(target.point)>target.radius+SAFETY:
-            closed,nodes=walking_component(self.network,target.walk[0],coverage,cancel=cancel)
-            if closed:
-                for candidate in safe_walk(self.network,self.guard,target.point,target.radius,cancel):
-                    if any(n in nodes for n in self.network.walk.endpoints(candidate.edge)):continue
-                    target=replace(target,walk=(candidate,),recovered=True)
-                    result=solve(self.network,sources,target,cancel=cancel)
-                    break
+            alternatives=recovery_walk_roots(self.network,self.guard,target.walk[0],target.point,target.radius,coverage,cancel)
+            if alternatives:
+                target=replace(target,walk=target.walk+alternatives,recovered=True)
+                result=solve(self.network,sources,target,cancel=cancel)
         if result is None and target is not None and positions[anchor].zone and target.radius<target_recovery and coverage.clearance(target.point)>target_recovery+SAFETY:
             # Explicit radius recovery for a zone, preserving its exact center.
             target=replace(prepare_target(self.network,self.guard,target.point,target_recovery,zone=True),recovered=True)
@@ -118,7 +111,7 @@ class SearchEngine:
             sources=();target=None;meta={}
             try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel,previous)
             except SnapError as e:result=None;reason=str(e)
-            domains=[radius]*len(positions)
+            domains=[radius+car_recovery if p.mode=='car' and not p.stationary else radius for p in positions]
             for i,s in zip(mobile,sources):
                 if s.mode=='car' or any(a.fallback for a in s.roots):domains[i]=radius+car_recovery
             if anchor is not None:domains[anchor]=target.radius if target else max(radius,target_recovery if positions[anchor].zone else radius)
@@ -130,11 +123,12 @@ class SearchEngine:
             candidates=[];competing={c for s in sources for c in s.competitor_components}
             component_points=[self.network.car.point(n) for n in self.open_index.car if self.network.car.gps_components[n] in competing]
             if result is None:
+                open_walk=set(self.open_index.walk)
                 foot=[a for src in sources for a in src.roots if a.graph=='walk']
                 if target:foot.extend(target.walk)
                 for a in foot:
                     closed,nodes=walking_component(self.network,a,coverage,cancel=cancel)
-                    if not closed:component_points.extend(self.network.walk.point(n) for n in nodes if n in self.open_index.walk)
+                    if not closed:component_points.extend(self.network.walk.point(n) for n in nodes if n in open_walk)
             snap_needed=[coverage.clearance(p.point)<=r+SAFETY for p,r in zip(positions,domains)]
             repair_distances={}
             component_points=tuple(set(component_points))

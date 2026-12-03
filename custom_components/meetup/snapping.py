@@ -1,4 +1,4 @@
-"""Deterministic paid connectors; one strict vehicle fallback, no branch ledger."""
+"""Deterministic paid connectors and strict-car GPS correction; no branch ledger."""
 from dataclasses import dataclass
 from .csr_graph import STOP,GPS,row
 from .tile_grid import SAFETY,distance,strictly_covered
@@ -86,3 +86,20 @@ def walking_component(network,attachment,coverage,*,limit=10000,cancel=None):
         for e in row(g.incidence_offsets,g.incidence_edges,u):
             a,b=g.endpoints(e);stack.append(b if a==u else a)
     return True,seen
+
+
+def recovery_walk_roots(network,guard,attachment,p,radius,coverage,cancel=None):
+    """One nearest candidate per sealed component; stop at an open one.
+
+    A normal open component needs map repair, not another speculative snap.
+    """
+    closed,seen=walking_component(network,attachment,coverage,cancel=cancel)
+    if not closed:return ()
+    out=[]
+    for a in safe_walk(network,guard,p,radius,cancel):
+        if cancel:cancel()
+        if any(n in seen for n in network.walk.endpoints(a.edge)):continue
+        closed,nodes=walking_component(network,a,coverage,cancel=cancel)
+        seen.update(nodes);out.append(a)
+        if not closed:break
+    return tuple(out)

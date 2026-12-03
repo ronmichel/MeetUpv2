@@ -92,6 +92,10 @@ def snap_covered(network,index,sources,target,coverage,radii):
     if not network.clean:return False
     if any(coverage.clearance(s.point)<=r+SAFETY for s,r in zip(sources,radii)):return False
     if target is not None and coverage.clearance(target.point)<=target.radius+SAFETY:return False
+    from .snapping import walking_component
+    recovered_walk=[a for s in sources if s.recovered for a in s.roots if a.graph=='walk']
+    if target is not None and len(target.walk)>1:recovered_walk.extend(target.walk)
+    if any(not walking_component(network,a,coverage)[0] for a in recovered_walk):return False
     competing={c for s in sources for c in s.competitor_components}
     if any(network.car.gps_components[n] in competing for n in index.car):return False
     return True
