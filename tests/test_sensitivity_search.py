@@ -215,3 +215,24 @@ def test_open_replacement_walk_component_does_not_invalidate_snap():
     assert alt
     recovered=replace(source,roots=source.roots+alt,recovered=True)
     assert snap_covered(network,OpenIndex.build(network,coverage),[recovered],None,coverage,(20.,))
+
+
+@pytest.mark.parametrize('mode',['walking','car','taxi'])
+def test_isolated_target_courtyard_recovers_to_public_road(tmp_path,mode):
+    from custom_components.meetup.tile_grid import destination
+    from custom_components.meetup.bounds import snap_covered,OpenIndex
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);boundary=((s+n)/2,e)
+    p=destination(boundary,270,100);q=destination(p,0,10)
+    a=destination(destination(p,180,15),270,250)
+    b=destination(destination(p,180,15),90,130)
+    raw=osm([p,q,a,b],[((1,2),{'highway':'footway'}),((3,4),{'maxspeed':'36'})])
+    disk=TileDisk(tmp_path);disk.write(TileRecord(key,tuple(raw),time.time(),'test'))
+    engine=SearchEngine(TileProvider(disk),PreparedDisk(tmp_path))
+    result=engine.calculate((Position(a,mode,1.4,0.),Position(p,'stationary',1.4,0.,True)),[False,False],radius=25.,car_recovery=0,cache_only=True,max_extensions=0)
+    assert result['route_available'] and result['target_recovered'],result
+    sources,target,route=engine.static_memo[1]
+    assert len(target.walk)==2 and target.walk[-1].meters==pytest.approx(15.,abs=.1)
+    assert route.routes[0].steps[-1][0]=='walk'
+    assert route.routes[0].steps[-1][3]==pytest.approx(15.,abs=.1)
+    coverage=Coverage(frozenset({key}))
+    assert snap_covered(engine.network,OpenIndex.build(engine.network,coverage),sources,target,coverage,(25.,))

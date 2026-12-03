@@ -65,6 +65,11 @@ class SearchEngine:
             if tuple(changed)!=sources:
                 sources=tuple(changed)
                 result=solve(self.network,sources,target,cancel=cancel,coverage=coverage)
+            if result is None and target and target.walk and coverage.clearance(target.point)>target.radius+SAFETY:
+                alternatives=recovery_walk_roots(self.network,self.guard,target.walk[0],target.point,target.radius,coverage,cancel)
+                if alternatives:
+                    target=replace(target,walk=target.walk+alternatives,recovered=True)
+                    result=solve(self.network,sources,target,cancel=cancel,coverage=coverage)
         row=(sources,target,result);self.static_memo=(key,row);return row
     def calculate(self,positions,flags,*,radius=100.,car_recovery=500.,target_recovery=500.,max_area=400.,tolerance=10.,cache_only=False,cancel=None,max_extensions=3,source_ids=()):
         if cancel:cancel()
@@ -160,7 +165,7 @@ class SearchEngine:
                     evidence_count=len(session.run.snapshot)
                     recovered,changed=recover_blocked(self.network,sources,target,enabled,tuple(positions[i].accuracy for i in mobile),car_recovery,traffic,session,self.client,previous,cancel,cache_only=cache_only,near_radius=radius)
                     # No Cartesian recovery search. Compare the single
-                    # candidate per affected source against its own ETA.
+                    # candidate against the actual fixed or flexible objective.
                     accepted=[];baseline=result
                     # If the joint result is absent, apply all independently
                     # confirmed corrections once. Otherwise try each alone.
@@ -170,7 +175,7 @@ class SearchEngine:
                         alternative=solve(self.network,candidate,target,cancel=cancel,coverage=coverage)
                         if alternative:
                             retry=evaluate(self.network,candidate,target,enabled,self.client,static=alternative,tolerance=tolerance,session=session,cache_only=cache_only,cancel=cancel,coverage=coverage)
-                            if retry.nominal and (traffic.nominal is None or all(retry.nominal.individual_seconds[i]<traffic.nominal.individual_seconds[i]-1e-8 for i in trial)):
+                            if retry.nominal and (traffic.nominal is None or (retry.nominal.seconds<traffic.nominal.seconds-1e-8 if target is None else all(retry.nominal.individual_seconds[i]<traffic.nominal.individual_seconds[i]-1e-8 for i in trial))):
                                 sources,traffic,baseline=candidate,retry,alternative;accepted.extend(mobile[i] for i in trial)
                                 evidence_count=len(session.run.snapshot)
                     if len(session.run.snapshot)!=evidence_count:
