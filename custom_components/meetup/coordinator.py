@@ -69,6 +69,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
             await self.hass.async_add_executor_job(purge)
         await self.async_request_refresh()
     def _build(self):
+        def check_open():
+            if self._closed:raise SearchSuperseded
+        check_open()
         root=Path(self.hass.config.path('meetupv2'));entry_root=root/self.entry.entry_id
         pbf=None
         if self.settings.get('pbf_path'):
@@ -82,7 +85,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
             except (OSError,ValueError):_LOGGER.warning('Local PBF unavailable; using Overpass fallback')
         endpoints=overpass_endpoints(self.settings.get('overpass_url'),self.settings.get('overpass_fallbacks','auto'))
         pool=OverpassPool(endpoints,Budget(root/'overpass-budget.json',int(self.settings.get('overpass_requests',24)),int(self.settings.get('overpass_bytes',10*1024*1024))),max_response_mib=self.settings.get('max_response_mib',10))
-        client=TrafficClient.shared(self.settings['tomtom_key'],root,entry_id=self.entry.entry_id,vector_limit=int(self.settings.get('traffic_vector_limit',190000)),raster_limit=int(self.settings.get('traffic_raster_limit',190000)),reset_day=int(self.settings.get('traffic_reset_day',1)),strategy=self.settings.get('traffic_strategy','vector'),zoom=int(self.settings.get('traffic_zoom',13)),ttl=int(self.settings.get('traffic_ttl',300))) if self.settings.get('tomtom_key') else None
+        try:
+            client=TrafficClient.shared(self.settings['tomtom_key'],root,entry_id=self.entry.entry_id,cancel=check_open,vector_limit=int(self.settings.get('traffic_vector_limit',190000)),raster_limit=int(self.settings.get('traffic_raster_limit',190000)),reset_day=int(self.settings.get('traffic_reset_day',1)),strategy=self.settings.get('traffic_strategy','vector'),zoom=int(self.settings.get('traffic_zoom',13)),ttl=int(self.settings.get('traffic_ttl',300))) if self.settings.get('tomtom_key') else None
+        except BaseException:
+            if pbf:pbf.close()
+            raise
         engine=SearchEngine(TileProvider(TileDisk(root,self.settings.get('cache_max_mib',256)),pool,pbf,self.settings.get('cache_days',7)*86400),PreparedDisk(entry_root),client)
         if self._closed:self._close_engine(engine)
         return engine
@@ -111,7 +118,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         def check():
             if event.is_set():raise SearchSuperseded
         if self._engine is None:
-            engine=await self.hass.async_add_executor_job(self._build)
+            try:engine=await self.hass.async_add_executor_job(self._build)
+            except SearchSuperseded:return dict(status='gps_changed_recalculating',route_available=False)
+            except (OSError,ValueError) as exc:raise UpdateFailed(type(exc).__name__) from None
             if self._closed:
                 self._close_engine(engine)
                 return dict(status='gps_changed_recalculating',route_available=False)

@@ -65,7 +65,7 @@ class Account:
 class TrafficClient:
     _accounts=WeakValueDictionary();_lock=RLock()
     @classmethod
-    def shared(cls,key,root,*,vector_limit=190000,raster_limit=190000,reset_day=1,entry_id=None,**kwargs):
+    def shared(cls,key,root,*,vector_limit=190000,raster_limit=190000,reset_day=1,entry_id=None,cancel=None,**kwargs):
         account_id=sha256(key.encode()).hexdigest()
         directory=Path(root)/'traffic-budgets';identity=(str(directory.resolve()),account_id)
         limits=(vector_limit,raster_limit,reset_day)
@@ -76,6 +76,7 @@ class TrafficClient:
             if account is None:
                 account=Account(directory/f'{account_id}.json',limits);cls._accounts[identity]=account
             with account.lock:
+                if cancel:cancel()
                 if account.limits!=limits and any(k!=registration for k in account.clients):raise ValueError('same TomTom key requires identical monthly budget settings')
                 old=account.clients.get(registration)
                 if old is not None:old._closed=True

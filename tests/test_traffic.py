@@ -358,3 +358,13 @@ def test_pure_traffic_budget_stops_after_first_rejection(strategy):
     client=Limited();client.strategy=strategy
     r=evaluate(n,sources,target,[True],client,static=solve(n,sources,target))
     assert r.nominal and r.reason=='request_budget' and client.calls==1
+
+
+def test_cancelled_reload_cannot_replace_live_registration(tmp_path):
+    from custom_components.meetup.traffic.client import TrafficClient
+    live=TrafficClient.shared('key',tmp_path,entry_id='one',vector_limit=1)
+    def cancelled():raise InterruptedError
+    with pytest.raises(InterruptedError):
+        TrafficClient.shared('key',tmp_path,entry_id='one',vector_limit=2,cancel=cancelled)
+    assert live.account.clients['one'] is live and live.account.limits[0]==1
+    assert not live._closed
