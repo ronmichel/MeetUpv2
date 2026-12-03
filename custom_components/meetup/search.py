@@ -49,7 +49,7 @@ class SearchEngine:
         pp=[positions[i] for i in mobile]
         sources=tuple(make_source(self.network,self.guard,p.point,p.mode,p.walking_mps,radius,recovery,cancel=cancel,previous=previous[j] if previous else None) for j,p in enumerate(pp))
         target=prepare_target(self.network,self.guard,positions[anchor].point,radius,zone=positions[anchor].zone,recovery=target_recovery) if anchor is not None else None
-        result=solve(self.network,sources,target,cancel=cancel)
+        result=solve(self.network,sources,target,cancel=cancel,coverage=coverage)
         if result is None:
             # Add independent roots rather than replace them in a joint
             # branch ledger. A sealed normal component remains admissible.
@@ -64,15 +64,6 @@ class SearchEngine:
             if tuple(changed)!=sources:
                 sources=tuple(changed)
                 result=solve(self.network,sources,target,cancel=cancel)
-        if result is None and target is not None and target.walk and coverage.clearance(target.point)>target.radius+SAFETY:
-            alternatives=recovery_walk_roots(self.network,self.guard,target.walk[0],target.point,target.radius,coverage,cancel)
-            if alternatives:
-                target=replace(target,walk=target.walk+alternatives,recovered=True)
-                result=solve(self.network,sources,target,cancel=cancel)
-        if result is None and target is not None and positions[anchor].zone and target.radius<target_recovery and coverage.clearance(target.point)>target_recovery+SAFETY:
-            # Explicit radius recovery for a zone, preserving its exact center.
-            target=replace(prepare_target(self.network,self.guard,target.point,target_recovery,zone=True),recovered=True)
-            result=solve(self.network,sources,target,cancel=cancel)
         row=(sources,target,result);self.static_memo=(key,row);return row
     def calculate(self,positions,flags,*,radius=100.,car_recovery=500.,target_recovery=500.,max_area=400.,tolerance=10.,cache_only=False,cancel=None,max_extensions=3,source_ids=()):
         if cancel:cancel()
@@ -121,7 +112,7 @@ class SearchEngine:
                     self.proof_memo=(proof_key,proof(self.network,self.open_index,sources,target,result,coverage,proof_key[1],tolerance,cancel))
                 meta=dict(self.proof_memo[1])
             candidates=[];competing={c for s in sources for c in s.competitor_components}
-            component_points=[self.network.car.point(n) for n in self.open_index.car if self.network.car.gps_components[n] in competing]
+            component_points=[self.network.car.point(n) for n in self.open_index.car if self.network.car.gps_components[n] in competing]+list(meta.get('target_frontier',()))
             if result is None:
                 open_walk=set(self.open_index.walk)
                 foot=[a for src in sources for a in src.roots if a.graph=='walk']
@@ -149,11 +140,11 @@ class SearchEngine:
             traffic=None;views=None;recovered_traffic=()
             if session is not None and result and (static_ready or terminal):
                 traffic=evaluate(self.network,sources,target,enabled,self.client,static=result,tolerance=tolerance,
-                    session=session,cache_only=cache_only,cancel=cancel)
+                    session=session,cache_only=cache_only,cancel=cancel,coverage=coverage)
                 if traffic.nominal is None:
                     recovered,changed=recover_blocked(self.network,sources,target,enabled,tuple(positions[i].accuracy for i in mobile),car_recovery,traffic,session,self.client,previous,cancel,cache_only=cache_only)
                     if changed:
-                        alternative=solve(self.network,recovered,target,cancel=cancel)
+                        alternative=solve(self.network,recovered,target,cancel=cancel,coverage=coverage)
                         if alternative:
                             retry=evaluate(self.network,recovered,target,enabled,self.client,static=alternative,tolerance=tolerance,session=session,cache_only=cache_only,cancel=cancel)
                             if retry.nominal:
@@ -191,6 +182,10 @@ class SearchEngine:
             if remaining<=0 or blocked:
                 reason=reason or ('osm_unavailable' if blocked else 'map_step_limit');break
             if traffic is not None:
+                frontier=meta.get('target_frontier',())
+                if frontier:
+                    candidates=[(0 if any(tile_distance(p,k)<=SAFETY for p in frontier) else priority,rank,k) for priority,rank,k in candidates]
+                    mandatory=mandatory or any(priority==0 for priority,_,_ in candidates)
                 candidates.sort(key=lambda x:(x[0],meta.get('frontier_scores',{}).get(x[2],x[1]),x[2]))
             # Load a ranked frontier batch before rebuilding the CSR once.
             loaded=0;area=coverage.area
@@ -231,7 +226,12 @@ class SearchEngine:
         data=publish(result,positions,mobile,meta,traffic)
         data['held_previous_point']=held
         data['traffic_gps_recovery_assumed']=bool(recovered_traffic)
-        data['position_assumption_uncertain']=bool(recovered_traffic)
+        assumed=[i for i,r in zip(mobile,result.routes) if positions[i].mode=='taxi' and any(step[0]=='gps' and step[3]>.01 for step in r.steps)]
+        data['position_assumption_uncertain']=bool(recovered_traffic or assumed)
+        data['assumed_vehicle_sources']=assumed
+        data['target_air_fallback']=bool(target and target.air_fallback)
+        data.pop('target_frontier',None)
+        if assumed or data['target_air_fallback']:data.update(estimate=True,within_tolerance=False,status='estimate' if not traffic or not traffic.incomplete else data['status'])
         data['traffic_gps_recovery_sources']=list(recovered_traffic)
         data.update(common,car_start_fallback=[i for i,s in zip(mobile,sources) if any(a.fallback for a in s.roots)],snap_recovered=[i for i,s in zip(mobile,sources) if s.recovered],target_recovered=bool(target and target.recovered))
         if recovered_traffic:data.update(unavailable('position_assumption_uncertain'))

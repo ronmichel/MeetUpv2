@@ -7,7 +7,7 @@ without it. No arbitrary pruning of short traffic intervals.
 """
 from array import array
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass,replace
 from heapq import heappop,heappush
 from itertools import combinations
 from math import floor,inf,isfinite,sqrt
@@ -49,6 +49,8 @@ class Result:
     grid_cells:int|None
     phase1_cutoff:float
     phase2_cutoff:float
+    parkings:tuple=()
+    parked_nodes:tuple=()
     @property
     def seconds(self):return max(r.seconds for r in self.routes)
     @property
@@ -239,7 +241,7 @@ def fixed_potential(overlay,target,speed,*,limit=100000,cancel=None):
     def offer(s,t):
         if t<values[s]:values[s]=t;heappush(heap,(t,s))
     for a in target.walk:offer(overlay.node(a),a.meters/speed*(1-1e-9))
-    for a in target.exact_car:offer(w+overlay.node(a),0.)
+    for a in target.exact_car+target.parking_cuts:offer(w+overlay.node(a),a.meters/speed*(1-1e-9))
     while heap and settled<limit:
         t,s=heappop(heap)
         if t!=values[s]:continue
@@ -274,7 +276,7 @@ def make_overlay(network,sources,target,views):
     return overlay
 
 
-def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=True,geometric=True,use_potential=None,_prepared=None):
+def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=True,geometric=True,use_potential=None,_prepared=None,coverage=None,parking_reference=None):
     """Exact on the compiled finite transfer topology; no geographic claim."""
     if not sources:raise ValueError('no mobile sources')
     if cancel:cancel()
@@ -288,6 +290,8 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     else:
         overlay=make_overlay(network,sources,target,views)
         approach=ZoneApproach(overlay,target,cancel,approach_nodes(overlay,target,sources)) if fixed else None
+    parkings=[(parking_reference[i] if parking_reference is not None else approach.select(src,views[i],coverage)) if fixed and src.mode=='car' else None for i,src in enumerate(sources)]
+    parked_nodes=[None]*len(sources)
     adapters=[CarTaxiAdapter(overlay,v) for v in views]
     labels=[Labels(overlay.node_count('walk'),overlay.arc_count) for _ in sources]
     caps=[s.walking_mps if s.mode=='walking' else CAR_CAP for s in sources]
@@ -374,13 +378,14 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         lab=labels[i];key=overlay.terminal(kind,n)
         if fixed:
             s=sources[i]
+            if s.mode=='car' and (kind!='car' or n not in parkings[i].nodes):return
             extra=approach.walk_time(n,s.walking_mps) if kind=='walk' else approach.car_time(n,s.walking_mps,s.mode=='car')
             if not isfinite(extra):return
             total=t+extra
             if fixed_best[i] is None or total<fixed_best[i][0]-EPS:
-                wn=n if kind=='walk' else overlay.other('car',n)
-                tail=tuple(approach.walk_path(wn)) if wn>=0 and extra>0 else ()
+                tail=tuple(approach.walk_path(n) if kind=='walk' else approach.car_path(n)) if extra>0 else ()
                 fixed_best[i]=(total,Ref(ref.state,ref.tail+tail))
+                if s.mode=='car':parked_nodes[i]=n
             return
         lab.record(key,t,ref)
         if all(key in x.terminal for x in labels):
@@ -412,22 +417,22 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         if not isfinite(cost):return
         orig,u,v,l,r,_,_=overlay.arc(a)
         if overlay.stop(a):
-            if has_driven:stop(i,u,t,ref)
+            if has_driven and (not fixed or sources[i].mode!='car'):stop(i,u,t,ref)
             step=adapter.leg(a);piece(i,'car',network.car.arc_edge[orig],l,r,t,cost,ref,step[1],step[2],step[3],orig)
         offer(i,RIDE,a,t+cost,Ref(ref.state,ref.tail+(adapter.leg(a),)))
 
     for i,src in enumerate(sources):
         for a in src.roots:
-            n=overlay.node(a);connector=('gps' if src.mode=='car' else 'walk',src.point,a.point,a.meters,None)
+            n=overlay.node(a);connector=('gps' if src.mode=='car' or a.assumed_vehicle else 'walk',src.point,a.point,a.meters,None)
             ref=Ref(-1,(connector,) if a.meters>0 else ())
             if a.graph=='walk':
                 if fixed:terminal(i,'walk',n,a.seconds,ref)
                 if not fixed or src.mode!='walking':offer(i,ACCESS,n,a.seconds,ref)
             else:
-                strict=src.mode=='car'
+                strict=src.mode=='car' or a.assumed_vehicle
                 # A physically reached stoppable position is a real
                 # terminal. It is not a zero-distance ride state.
-                if any(network.car.arc_flags[x]&4 for x in network.car.arcs(a.edge)):
+                if any(network.car.arc_flags[x]&4 for x in network.car.arcs(a.edge)) or fixed and src.mode=='car' and n in parkings[i].nodes:
                     terminal(i,'car',n,a.seconds,ref)
                 for arc in adapters[i].depart(n,strict):drive(i,arc,a.seconds,ref)
 
@@ -488,55 +493,38 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         cutoff2=search(1);continuous()
     if cancel:cancel()
     if fixed:
+        # An inconclusive bounded reverse probe may have selected an
+        # unreachable pocket. The failed forward search already contains
+        # all reachable ride labels; resume the same target heap, no reroute.
+        for i,src in enumerate(sources):
+            if src.mode!='car' or fixed_best[i] is not None or parking_reference is not None or target.meeting_only:continue
+            lab=labels[i];reachable={a for a in range(overlay.arc_count) if isfinite(lab.times[lab.state(RIDE,a)])}
+            parkings[i]=approach.select(src,views[i],coverage,reachable=reachable)
+            for root in src.roots:
+                n=overlay.node(root);connector=('gps',src.point,root.point,root.meters,None)
+                terminal(i,'car',n,root.seconds,Ref(-1,(connector,) if root.meters>0 else ()))
+            for n in parkings[i].nodes:
+                for a in overlay.car_in(n):
+                    if a in reachable and overlay.stop(a):
+                        state=lab.state(RIDE,a);terminal(i,'car',n,lab.times[state],Ref(state))
         if any(x is None for x in fixed_best):return None
         point=target.point;rows=tuple(fixed_best)
     else:
         if best is None:return None
         point=best[0][2];rows=best[1]
     routes=tuple(Route(t,lab.trace(ref)) for lab,(t,ref) in zip(labels,rows))
-    return Result(point,routes,settled[0],settled[1],cells,cutoff1,cutoff2)
+    return Result(point,routes,settled[0],settled[1],cells,cutoff1,cutoff2,tuple(parkings),tuple(parked_nodes))
 
 
 def fixed_car_batch(network,sources,target,view=None,cancel=None):
-    """One exact reverse line-graph search for a homogeneous Car speed group.
-
-    Shared cuts include all queried GPS projections and traffic boundaries.
-    No turn test or tuple hash in the reverse relaxation loop.
-    """
+    """Share target geometry and reverse walk across GPS perturbations."""
     if not sources:return ()
     speed=sources[0].walking_mps
     if any(s.mode!='car' or s.walking_mps!=speed for s in sources):raise ValueError('incompatible Car batch')
-    overlay=TransferOverlay(network,target.attachments+tuple(a for s in sources for a in s.roots),view)
-    approach=ZoneApproach(overlay,target,cancel,approach_nodes(overlay,target,sources));car=network.car
-    values=array('d',[inf])*overlay.arc_count;heap=[]
-    def offer(a,t):
-        if t<values[a]:values[a]=t;heappush(heap,(t,a))
-    nodes=set(approach.exact)
-    for attach in target.parking_cuts:
-        e=attach.edge
-        nodes.update(n for _,n in overlay.splits['car'].get(e,()))
-    for n in nodes:
-        t=approach.car_time(n,speed,True)
-        if not isfinite(t):continue
-        for a in overlay.car_in(n):
-            if overlay.stop(a) or any(overlay.stop(b) and isfinite(overlay.arc_cost(b)) for b in overlay.turns(a)):offer(a,t)
-    settled=0
-    while heap:
-        t,a=heappop(heap)
-        if t!=values[a]:continue
-        settled+=1
-        if cancel and settled%128==0:cancel()
-        cost=overlay.arc_cost(a)
-        if not isfinite(cost):continue
-        for b in overlay.reverse_turns(a):offer(b,t+cost)
+    overlay=make_overlay(network,sources,target,(view,)*len(sources))
+    approach=ZoneApproach(overlay,target,cancel)
     out=[]
-    for s in sources:
-        best=inf
-        for root in s.roots:
-            n=overlay.node(root)
-            if any(car.arc_flags[a]&4 for a in car.arcs(root.edge)):
-                best=min(best,root.seconds+approach.car_time(n,speed,True))
-            for a in overlay.car_out(n):best=min(best,root.seconds+overlay.arc_cost(a)+values[a])
-        out.append(best)
-    if cancel:cancel()
+    for src in sources:
+        result=solve(network,[src],target,cost_views=[view],cancel=cancel,use_potential=False,_prepared=(overlay,approach))
+        out.append(result.seconds if result else inf)
     return tuple(out)

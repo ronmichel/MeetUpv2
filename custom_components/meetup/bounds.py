@@ -111,23 +111,20 @@ def outside_for_result(meta,result):
 
 def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=None):
     fixed=target is not None
-    free=tuple(r if s.mode=='car' else 0. for s,r in zip(sources,radii))
+    free=tuple(r if s.mode=='car' else s.free_radius for s,r in zip(sources,radii))
     air=physical_lower(sources,target,free);sealed=snap_covered(network,index,sources,target,coverage,radii)
     geo=geographic_frontier(sources,target,coverage,free,per_source=fixed)
     zero=(0.,)*len(sources) if fixed else 0.
     graph,complete=outside_graph_lower(network,index,sources,target,result=result,cancel=cancel,per_source=fixed,free_radii=free) if sealed else (zero,False)
     U=result.seconds
-    if fixed and not target.meeting_only and any(s.mode=='car' for s in sources):
-        clearance=coverage.clearance(target.point)
-        # A strict-car egress starts within the target radius. Account for
-        # at least the straight-line drive to that radius, not total ETA.
-        horizon=max((max(0.,t-max(0.,distance(s.point,target.point)-r-target.radius)/CAR_CAP)*s.walking_mps
-                     for s,r,t in zip(sources,free,result.individual_seconds) if s.mode=='car'),default=0.)
-        if horizon>=max(0.,2*clearance-target.radius-2*SAFETY):
-            from .snapping import walking_component
-            if target.walk and not all(walking_component(network,a,coverage,cancel=cancel)[0] for a in target.walk):sealed=False
-        for a in target.parking_cuts:
-            if not all(strictly_covered(network.car.point(n),coverage.keys) for n in network.car.endpoints(a.edge)):sealed=False;break
+    target_frontier=()
+    target_sealed=True
+    if fixed:
+        target_sealed=not target.air_fallback and coverage.clearance(target.point)>max(target.radius,max((a.meters for a in target.walk+target.parking_cuts),default=0.))+SAFETY
+        points={p for parking in result.parkings if parking for p in parking.checked_walk+parking.frontier}
+        target_frontier=tuple(sorted(p for p in points if not strictly_covered(p,coverage.keys)))
+        target_sealed=target_sealed and not target_frontier
+        sealed=sealed and target_sealed
     # Conditional stable attachments and complete-way incidence only.
     if fixed:
         geo_min=tuple(min((v[i] for v in geo.values()),default=inf) for i in range(len(sources)))
@@ -148,6 +145,6 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
                 graph_outside_lower_seconds=graph_value if isfinite(graph_value) else None,graph_outside_complete=complete,
                 outside_lower_seconds=outside if isfinite(outside) else None,outside_infinite=not isfinite(outside),
                 outside_source_lower_seconds=tuple(v if isfinite(v) else None for v in outside_by_source) if fixed else None,
-                snap_covered=sealed,conditional_map_within_tolerance=certified,
+                snap_covered=sealed,target_snap_sealed=target_sealed,target_frontier=target_frontier,conditional_map_within_tolerance=certified,
                 within_tolerance=certified,global_certified=False,
                 proof_scope=('conditional_stable_snap_restriction_model' if network.issues else 'conditional_stable_snap_full_way') if certified else 'physical_lower_only',frontier_scores=scores)

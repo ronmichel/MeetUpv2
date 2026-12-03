@@ -118,7 +118,11 @@ class TargetSnap:
     def car_meters(self,node):
         d=self.direct.get(node,inf)
         w=self.overlay.other('car',node)
-        if w>=0:d=min(d,self.ensure(w))
+        if w>=0:
+            if isfinite(d):
+                while w not in self.done and self.heap and self.heap[0][0]<d:self.advance()
+                if w in self.done:d=min(d,self.meters[w])
+            else:d=self.ensure(w)
         return d
 
     def car_time(self,node,speed,strict=True):
@@ -135,7 +139,7 @@ class TargetSnap:
 
     def car_path(self,node):
         w=self.overlay.other('car',node);direct=self.direct.get(node,inf)
-        if w>=0 and self.ensure(w)<=direct:
+        if w>=0 and self.car_meters(node)==self.meters[w] and w in self.done:
             yield from self.walk_path(w)
         elif isfinite(direct) and direct>0:
             yield ('walk',self.overlay.point('car',node),self.target.point,direct,None)
@@ -150,10 +154,9 @@ class TargetSnap:
             if len(seen)>=limit:return None,()
             seen.add(a)
             if self.cancel and len(seen)%128==0:self.cancel()
-            if coverage:
-                for n in o.arc(a)[1:3]:
-                    p=o.point('car',n)
-                    if not strictly_covered(p,coverage.keys):frontier.add(p)
+            for n in o.arc(a)[1:3]:
+                p=o.point('car',n)
+                if coverage is None or not strictly_covered(p,coverage.keys):frontier.add(p)
             stack.extend(b for b in o.reverse_turns(a) if b not in seen and isfinite(o.arc_cost(b,view)))
         return False,tuple(sorted(frontier))
 
@@ -214,11 +217,11 @@ class TargetSnap:
                 j+=1;w=witem[1];checked.append(o.point('walk',w))
                 n=o.other('walk',w)
                 if n>=0:consider(d,n)
-        if reachable is not None and coverage:
+        if reachable is not None:
             for a in reachable:
                 for n in o.arc(a)[1:3]:
                     q=o.point('car',n)
-                    if not strictly_covered(q,coverage.keys):frontier.add(q)
+                    if coverage is None or not strictly_covered(q,coverage.keys):frontier.add(q)
         return Parking(tuple(sorted(nodes)),best,tuple(checked),unknown,tuple(sorted(frontier)))
 
     def sealed(self,parking,coverage):
@@ -228,7 +231,7 @@ class TargetSnap:
         # matter, not the total driving time or the entire walking graph.
         return (coverage.clearance(self.target.point)>max(self.target.radius,d)+SAFETY
                 and all(strictly_covered(p,coverage.keys) for p in parking.checked_walk)
-                and not parking.frontier)
+                and all(strictly_covered(p,coverage.keys) for p in parking.frontier))
 
     def complete(self,coverage,horizon=0.):
         return coverage.clearance(self.target.point)>self.target.radius+SAFETY

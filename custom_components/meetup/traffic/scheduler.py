@@ -28,7 +28,7 @@ class TrafficSession:
     failure:str|None=None
 
 
-def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_fetch=lambda:True,cache_only=False,cancel=None,max_requests=9,time_budget=5.,session=None):
+def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_fetch=lambda:True,cache_only=False,cancel=None,max_requests=9,time_budget=5.,session=None,coverage=None):
     if len(flags)!=len(sources):raise ValueError('traffic/source dimension')
     session=session or TrafficSession(client.begin())
     run=session.run
@@ -44,11 +44,17 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         return all(x is y or x is not None and y is not None and x.costs==y.costs and x.pieces==y.pieces for x,y in zip(a,b))
     def solve_views():
         lv,nv,uv=views('lower'),views('nominal'),views('upper')
+        strict_fixed=target is not None and not target.meeting_only and any(s.mode=='car' for s in sources)
         def static_usable(vs):
-            return all(not f or not v.faster and all(v.cost(a)==network.car.arc_base_time[a] and not v.pieces.get(a) for a in r.arcs) for f,v,r in zip(flags,vs,static.routes))
-        lo=static if static_usable(lv) else solve(network,sources,target,cost_views=lv,cancel=cancel)
-        nom=lo if same_costs(lv,nv) else static if static_usable(nv) else solve(network,sources,target,cost_views=nv,cancel=cancel)
-        up=lo if same_costs(lv,uv) else nom if same_costs(nv,uv) else static if static_usable(uv) else solve(network,sources,target,cost_views=uv,cancel=cancel)
+            return not strict_fixed and all(not f or not v.faster and all(v.cost(a)==network.car.arc_base_time[a] and not v.pieces.get(a) for a in r.arcs) for f,v,r in zip(flags,vs,static.routes))
+        lo=static if static_usable(lv) else solve(network,sources,target,cost_views=lv,cancel=cancel,coverage=coverage)
+        nom=lo if same_costs(lv,nv) else static if static_usable(nv) else solve(network,sources,target,cost_views=nv,cancel=cancel,coverage=coverage)
+        if strict_fixed:
+            # Never move a strict-car park point merely because traffic is
+            # unknown in the pessimistic view. Verify that same destination.
+            reference=tuple(replace(p,nodes=(n,)) if p is not None else None for p,n in zip(nom.parkings,nom.parked_nodes)) if nom else None
+            up=solve(network,sources,target,cost_views=uv,cancel=cancel,coverage=coverage,parking_reference=reference) if reference else None
+        else:up=lo if same_costs(lv,uv) else nom if same_costs(nv,uv) else static if static_usable(uv) else solve(network,sources,target,cost_views=uv,cancel=cancel,coverage=coverage)
         return lo,nom,up,nv
     def needs(result):
         weights={}
