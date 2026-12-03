@@ -44,14 +44,14 @@ class SearchEngine:
             if cancel:cancel()
             self.prepared.save(self.records,network)
         self._invalidate_graph_memos();self.key=key;self.network=network;self.guard=ConnectorGuard(network);self.open_index=OpenIndex.build(network,Coverage(frozenset(self.records)))
-    def _static(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=()):
-        key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous,self.near_groups)
+    def _static(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.):
+        key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous,self.near_groups,tolerance)
         if self.static_memo and self.static_memo[0]==key:return self.static_memo[1]
         pp=[positions[i] for i in mobile]
         sources=tuple(make_source(self.network,self.guard,p.point,p.mode,p.walking_mps,radius,recovery,cancel=cancel,previous=previous[j] if previous else None) for j,p in enumerate(pp))
         sources=tuple(replace(s,group=self.near_groups[i]) for i,s in zip(mobile,sources))
         target=prepare_target(self.network,self.guard,positions[anchor].point,radius,zone=positions[anchor].zone,recovery=target_recovery,cancel=cancel) if anchor is not None else None
-        result=solve(self.network,sources,target,cancel=cancel,coverage=coverage)
+        result=solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
         if result is None:
             # Add independent roots rather than replace them in a joint
             # branch ledger. A sealed normal component remains admissible.
@@ -65,12 +65,12 @@ class SearchEngine:
                     changed[i]=replace(src,roots=roots,recovered=True)
             if tuple(changed)!=sources:
                 sources=tuple(changed)
-                result=solve(self.network,sources,target,cancel=cancel,coverage=coverage)
+                result=solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
             if result is None and target and target.walk and coverage.clearance(target.point)>target.radius+SAFETY:
                 alternatives=recovery_walk_roots(self.network,self.guard,target.walk[0],target.point,target.radius,coverage,cancel)
                 if alternatives:
                     target=replace(target,walk=target.walk+alternatives,recovered=True)
-                    result=solve(self.network,sources,target,cancel=cancel,coverage=coverage)
+                    result=solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
         row=(sources,target,result);self.static_memo=(key,row);return row
     def map_current(self):
         for k,r in self.records.items():
@@ -164,7 +164,7 @@ class SearchEngine:
                     if r is not None:self.records[k]=r
                 self.activate(cancel)
             sources=();target=None;meta={}
-            try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel,previous)
+            try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel,previous,tolerance)
             except SnapError as e:result=None;reason=str(e)
             domains=[radius+car_recovery if p.mode=='car' and not p.stationary else radius for p in positions]
             for i,s in zip(mobile,sources):
@@ -314,6 +314,7 @@ class SearchEngine:
             self.witness_tiles={k for f,r in zip(enabled,result.routes) if f for a in r.arcs for k in matcher.tiles(a)}
         data=publish(result,positions,mobile,meta,traffic)
         data['near_groups']=list(self.near_groups)
+        data['grouped_route_approximation']=result.group_lower is not None
         data['held_previous_point']=held
         data['traffic_gps_recovery_assumed']=bool(recovered_traffic)
         fallback=any(s.mode=='taxi' and any(a.fallback for a in s.roots) for s in sources)
@@ -330,6 +331,7 @@ class SearchEngine:
         data['traffic_gps_recovery_sources']=list(recovered_traffic)
         data.update(common,car_start_fallback=[i for i,s in zip(mobile,sources) if any(a.fallback for a in s.roots)],snap_recovered=[i for i,s in zip(mobile,sources) if s.recovered],target_recovered=bool(target and target.recovered))
         if recovered_traffic or fallback:data.update(unavailable('position_assumption_uncertain'))
+        elif result.group_lower is not None:data.update(unavailable('grouped_route_approximation'))
         elif pending or not meta.get('snap_covered') or not self.network.clean:data.update(unavailable('map_incomplete'))
         else:data.update(estimate(self.network,self.guard,coverage,sources,tuple(positions[i].accuracy for i in mobile),target,result,radius=radius,car_recovery=car_recovery,cost_views=views,cancel=cancel,target_accuracy=positions[anchor].accuracy if anchor is not None else 0.))
         return data
