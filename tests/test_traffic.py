@@ -182,7 +182,7 @@ def test_pinned_traffic_closure_reopens_geographic_search(tmp_path):
 
 def test_confirmed_blocked_start_recovery_respects_accuracy():
     from custom_components.meetup.traffic.scheduler import TrafficSession,recover_blocked
-    a,b,c,d=xy(0),xy(100),xy(0,8),xy(100,8)
+    a,b,c,d=xy(0),xy(100),xy(0,20),xy(100,20)
     n=compile_network(osm([a,b,c,d],[((1,2),{'oneway':'yes'}),((3,4),{'oneway':'yes'}),((2,4),{'oneway':'yes'})]))
     s=src(n,a,'car',1.)
     # Force the normal exact snap for this evidence test.
@@ -195,7 +195,7 @@ def test_confirmed_blocked_start_recovery_respects_accuracy():
     for k in m.tiles(0)|m.tiles(1):client.fetch(session.run,'vector',k)
     traffic=evaluate(n,[s],target,[True],client,static=solve(n,[s],target),session=session)
     assert traffic.nominal is None
-    recovered,changed=recover_blocked(n,[s],target,[True],[12.],50.,traffic,session,client)
+    recovered,changed=recover_blocked(n,[s],target,[True],[25.],50.,traffic,session,client)
     assert changed==(0,) and recovered[0].roots[0].edge==1
     assert recovered[0].roots[0].seconds==0 and recovered[0].recovered
-    assert recover_blocked(n,[s],target,[True],[4.],50.,traffic,session,client)[1]==()
+    assert recover_blocked(n,[s],target,[True],[10.],50.,traffic,session,client)[1]==()

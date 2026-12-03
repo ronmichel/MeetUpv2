@@ -136,15 +136,19 @@ class SearchEngine:
                     closed,nodes=walking_component(self.network,a,coverage,cancel=cancel)
                     if not closed:component_points.extend(self.network.walk.point(n) for n in nodes if n in self.open_index.walk)
             snap_needed=[coverage.clearance(p.point)<=r+SAFETY for p,r in zip(positions,domains)]
+            repair_distances={}
+            component_points=tuple(set(component_points))
             for k in coverage.frontier():
                 if coverage.area+tile_area(k)>max_area+1e-8:continue
                 snap=any(need and tile_distance(p.point,k)<=r+SAFETY for p,r,need in zip(positions,domains,snap_needed))
-                repair=any(tile_distance(p,k)<=SAFETY for p in component_points)
+                repair_distance=min((tile_distance(p,k) for p in component_points),default=inf)
+                repair_distances[k]=repair_distance
+                repair=repair_distance<=SAFETY
                 rank=meta.get('frontier_scores',{}).get(k,min(tile_distance(p.point,k) for p in positions))
                 candidates.append((0 if repair else 1 if snap else 2,rank,k))
             if component_points and candidates:
-                nearest=min(min(tile_distance(p,k) for p in component_points) for _,_,k in candidates)
-                candidates=[(0 if min(tile_distance(p,k) for p in component_points)<=nearest+SAFETY else priority,rank,k) for priority,rank,k in candidates]
+                nearest=min(repair_distances.values())
+                candidates=[(0 if repair_distances[k]<=nearest+SAFETY else priority,rank,k) for priority,rank,k in candidates]
             candidates.sort();mandatory=bool(candidates and candidates[0][0]<2) or not meta.get('snap_covered',False)
             static_ready=bool(result and not mandatory and meta.get('conditional_map_within_tolerance'))
             terminal=not candidates or remaining<=0 or blocked
@@ -153,7 +157,7 @@ class SearchEngine:
                 traffic=evaluate(self.network,sources,target,enabled,self.client,static=result,tolerance=tolerance,
                     session=session,cache_only=cache_only,cancel=cancel)
                 if traffic.nominal is None:
-                    recovered,changed=recover_blocked(self.network,sources,target,enabled,tuple(positions[i].accuracy for i in mobile),car_recovery,traffic,session,self.client,previous,cancel)
+                    recovered,changed=recover_blocked(self.network,sources,target,enabled,tuple(positions[i].accuracy for i in mobile),car_recovery,traffic,session,self.client,previous,cancel,cache_only=cache_only)
                     if changed:
                         alternative=solve(self.network,recovered,target,cancel=cancel)
                         if alternative:
@@ -233,6 +237,7 @@ class SearchEngine:
         data=publish(result,positions,mobile,meta,traffic)
         data['held_previous_point']=held
         data['traffic_gps_recovery_assumed']=bool(recovered_traffic)
+        data['position_assumption_uncertain']=bool(recovered_traffic)
         data['traffic_gps_recovery_sources']=list(recovered_traffic)
         data.update(common,car_start_fallback=[i for i,s in zip(mobile,sources) if any(a.fallback for a in s.roots)],snap_recovered=[i for i,s in zip(mobile,sources) if s.recovered],target_recovered=bool(target and target.recovered))
         if recovered_traffic:data.update(unavailable('position_assumption_uncertain'))

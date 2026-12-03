@@ -173,7 +173,7 @@ class Matcher:
         c=self.network.car;a,b=c.point(c.arc_u[arc]),c.point(c.arc_v[arc]);road=ROADS[c.arc_road[arc]]
         required=sorted(self.tiles(arc));payload=[run.get('vector',k) for k in required];full=all(p is not None for p in payload)
         if not any(p is not None for p in payload):return green_observation(self.network,arc,run,self.zoom) or Observation('unknown')
-        hits=[];uncertain=False;ambiguous=False;base=c.arc_len[arc]/c.arc_base_time[arc]*3.6
+        hits=[];uncertain=False;base=c.arc_len[arc]/c.arc_base_time[arc]*3.6
         from ..tile_grid import distance
         for key,features in zip(required,payload):
             if features is None:continue
@@ -190,18 +190,20 @@ class Matcher:
                 if f.closed and (l<=1e-8 or r>=1-1e-8) and (r-l)*c.arc_len[arc]<3. and distance(p,q)>10.:
                     if not self._adjacent_closure(arc,f,l,r):uncertain=True
                     continue
-                # Reject geometrically indistinguishable parallel ways.
+                # Reject this feature's ambiguous assignment, not a
+                # different, independently matched closure on the arc.
+                conflict=False
                 for e,_,_,d in self.network.car_index.radius(middle,12.):
                     if e==c.arc_edge[arc]:continue
                     if set(c.endpoints(e))&{c.arc_u[arc],c.arc_v[arc]}:continue
                     for other in c.arcs(e):
-                        if compatible(f,ROADS[c.arc_road[other]]) and _overlap(c.point(c.arc_u[other]),c.point(c.arc_v[other]),p,q):ambiguous=True
+                        if compatible(f,ROADS[c.arc_road[other]]) and _overlap(c.point(c.arc_u[other]),c.point(c.arc_v[other]),p,q):conflict=True
+                if conflict:uncertain=True;continue
                 if f.closed:rate=inf
                 elif f.absolute is not None:rate=max(.75 if c.arc_flags[arc]&UNRESTRICTED else 1.,base/max(1.,f.absolute))
                 elif f.relative is not None:rate=max(1.,1/max(.02,f.relative))
-                else:ambiguous=True;continue
+                else:uncertain=True;continue
                 hits.append((l,r,rate))
-        if ambiguous:return Observation('ambiguous')
         if not hits:return Observation('ambiguous') if uncertain else Observation('unmonitored',1,1,1) if full else Observation('unknown')
         cuts=sorted({0.,1.}|{x for l,r,_ in hits for x in (l,r)});pieces=[];has_gap=False
         for l,r in zip(cuts,cuts[1:]):
