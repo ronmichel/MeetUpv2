@@ -51,7 +51,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         def static_usable(vs):
             return not strict_fixed and all(not f or not v.faster and all(v.cost(a)==network.car.arc_base_time[a] and not v.pieces.get(a) for a in r.arcs) for f,v,r in zip(flags,vs,static.routes))
         lo=static if static.group_lower is None and static_usable(lv) else solve(network,sources,target,cost_views=lv,cancel=cancel,coverage=coverage)
-        nom=lo if same_costs(lv,nv) else static if static_usable(nv) else solve(network,sources,target,cost_views=nv,cancel=cancel,coverage=coverage,group_tolerance=0. if strict_fixed else tolerance)
+        nom=lo if same_costs(lv,nv) else static if static_usable(nv) else solve(network,sources,target,cost_views=nv,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
         if strict_fixed:
             # Never move a strict-car park point merely because traffic is
             # unknown in the pessimistic view. Verify that same destination.

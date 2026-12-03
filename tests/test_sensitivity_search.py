@@ -350,3 +350,23 @@ def test_map_span_reference_survives_gradual_approach(tmp_path):
         except InterruptedError:pass
         if span>10000:assert engine.map_span==30000.
     assert engine.map_span<10000. and len(engine.records)<len(keys)
+
+
+def test_grouped_fixed_car_checks_own_parking_and_uses_actual_start():
+    a,b,c=xy(0),xy(200),xy(200,20)
+    n=compile_network(osm([a,b,c],[((1,2),{'maxspeed':'36'}),((2,3),{'highway':'footway'})]))
+    target=prepare_target(n,ConnectorGuard(n),c,1.)
+    sources=[replace(src(n,xy(x,y),'car',5.),group=0) for x,y in ((20,1),(23,-1))]
+    exact=solve(n,sources,target);r=solve(n,sources,target,group_tolerance=10.)
+    assert r and r.group_lower is not None
+    assert r.individual_seconds==pytest.approx(exact.individual_seconds,abs=1e-5)
+    assert r.parkings[0].nodes==r.parkings[1].nodes
+    assert r.settled_phase1<exact.settled_phase1
+    assert r.routes[1].steps[0][1]==sources[1].point
+    # Block the interval between the nearby start projections: no grouped
+    # route may relocate the upstream vehicle across the closure.
+    view=TrafficCostView(n.car,{0:Observation('vector',1,1,1,((.105,.11,inf,inf,inf),))})
+    blocked=solve(n,sources,target,cost_views=[view,view],group_tolerance=10.)
+    independent=solve(n,sources,target,cost_views=[view,view])
+    assert (blocked is None)==(independent is None)
+    if blocked:assert blocked.individual_seconds==pytest.approx(independent.individual_seconds)

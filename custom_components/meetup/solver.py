@@ -341,7 +341,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         for i,s in enumerate(sources):
             root=s.roots[0]
             state=(s.mode,s.walking_mps,root.edge,root.fraction,root.point,root.seconds) if s.mode=='car' and len(s.roots)==1 else s
-            approximate=group_tolerance>0 and _prepared is None and parking_reference is None and not (fixed and not target.meeting_only and s.mode=='car')
+            approximate=group_tolerance>0 and _prepared is None and parking_reference is None
             key=(s.group if s.group is not None else ('individual',i),(s.mode,s.walking_mps) if approximate else state,id(views[i]),parking_reference[i] if parking_reference is not None else None)
             if key not in keys:keys[key]=len(unique);unique.append(i)
             mapping.append(keys[key])
@@ -354,8 +354,18 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                     # Only bit-equivalent roots and costs are exact. Distinct
                     # starts use a bounded upper witness, never a fake lower.
                     exact=all(s.roots==sources[unique[j]].roots and s.point==sources[unique[j]].point or s.mode=='car' and len(s.roots)==1 and (s.roots[0].edge,s.roots[0].fraction,s.roots[0].seconds)==(sources[unique[j]].roots[0].edge,sources[unique[j]].roots[0].fraction,sources[unique[j]].roots[0].seconds) for s,j in zip(sources,mapping))
-                    if exact or max(x.seconds for x in routes)-r.seconds<=group_tolerance+EPS:
-                        return replace(r,routes=routes,parkings=tuple(r.parkings[j] for j in mapping),parked_nodes=tuple(r.parked_nodes[j] for j in mapping),group_lower=None if exact else r.seconds)
+                    parkings=[r.parkings[j] for j in mapping];valid=True
+                    if fixed and not target.meeting_only and not exact:
+                        # Strict Car must still use its own closest reachable
+                        # parking domain, not the representative's by fiat.
+                        field=full_overlay._target_snap
+                        for i,(src,j) in enumerate(zip(sources,mapping)):
+                            if src.mode=='car' and i!=unique[j]:
+                                own=field.select(src,views[i],coverage)
+                                if own.nodes!=parkings[i].nodes or r.parked_nodes[j] not in own.nodes:valid=False;break
+                                parkings[i]=own
+                    if valid and (exact or max(x.seconds for x in routes)-r.seconds<=group_tolerance+EPS):
+                        return replace(r,routes=routes,parkings=tuple(parkings),parked_nodes=tuple(r.parked_nodes[j] for j in mapping),group_lower=None if exact else r.seconds)
             # Distinct components, blocked prefixes, excessive detours, or
             # no representative solution: use the original independent states.
     weights=_weights or (1,)*len(sources)
