@@ -64,6 +64,17 @@ def test_real_pbf_binary_full_way_and_coverage(tmp_path):
     assert any(x['id']==2 and x['lon']>e for x in elements)
     assert compile_network(elements).clean
     assert list(idx.tile((s,w,n,e)))==elements
+    before=idx.version;coverage.write_text(coverage.read_text()+' ')
+    assert idx.version!=before and not idx.ready()
+    idx.build();assert idx.ready()
+    # Missing reference cannot be safely located, so the extract fails closed.
+    bad=field(1,100)+field(2,pack([1]))+field(3,pack([2]))+field(8,pack([zz(1),zz(2)]))
+    path.write_bytes(blob(b'OSMData',field(1,stringtable)+field(2,field(2,dense)+field(3,bad))))
+    with pytest.raises(ValueError,match='incomplete_extract'):list(idx.tile((s,w,n,e)))
+    class Fallback:
+        def tile(self,bbox,**kw):return []
+    provider=TileProvider(TileDisk(tmp_path),Fallback(),idx)
+    assert provider.get(key).source=='overpass'
     hole=(((w+e)/2-.001,(s+n)/2-.001),((w+e)/2+.001,(s+n)/2-.001),((w+e)/2+.001,(s+n)/2+.001),((w+e)/2-.001,(s+n)/2+.001))
     assert not covered((s,w,n,e),((tuple(map(tuple,polygon[0])),hole),))
 

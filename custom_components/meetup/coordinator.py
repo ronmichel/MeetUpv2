@@ -4,6 +4,7 @@ from pathlib import Path
 from threading import Event,RLock
 from math import isfinite
 import logging
+from hashlib import sha256
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator,UpdateFailed
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.core import callback
@@ -42,6 +43,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._unsub_sources=async_track_state_change_event(self.hass,list(self.slots),self._source_changed)
     def close(self):
         self.cancel()
+        if self._engine and self._engine.provider.pbf:self._engine.provider.pbf.close()
         if self._unsub_sources:self._unsub_sources();self._unsub_sources=None
     @callback
     def apply_slots(self,settings):
@@ -64,7 +66,13 @@ class MeetingCoordinator(DataUpdateCoordinator):
         root=Path(self.hass.config.path('meetupv2'));entry_root=root/self.entry.entry_id
         pbf=None
         if self.settings.get('pbf_path'):
-            try:pbf=PBFIndex(self.settings['pbf_path'],root/'pbf-index.sqlite',self.settings.get('pbf_coverage'))
+            def resolve(path):return Path(path) if Path(path).is_absolute() else Path(self.hass.config.path(path))
+            try:
+                path=resolve(self.settings['pbf_path']);coverage=resolve(self.settings['pbf_coverage']) if self.settings.get('pbf_coverage') else None
+                default='/media/meetup' if Path('/media').is_dir() else self.hass.config.path('meetup_cache')
+                directory=resolve(self.settings.get('pbf_index_dir') or default)
+                name=sha256(str(path.resolve()).encode()).hexdigest()[:16]
+                pbf=PBFIndex(path,directory/f'pbf-{name}.sqlite',coverage)
             except (OSError,ValueError):_LOGGER.warning('Local PBF unavailable; using Overpass fallback')
         pool=OverpassPool(tuple(self.settings.get('overpass_urls') or ('https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter')),
             Budget(root/'overpass-budget.json',int(self.settings.get('overpass_requests',100)),int(self.settings.get('overpass_bytes',100_000_000))))
