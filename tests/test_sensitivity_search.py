@@ -122,3 +122,23 @@ def test_fixed_outside_bound_is_per_source():
     sources=[SimpleNamespace(point=a),SimpleNamespace(point=b)]
     values=via_lower(sources,(1.,1.),(0.,0.),SimpleNamespace(point=a),b,per_source=True)
     assert values[0]>1999 and values[1]>999
+
+
+def test_long_fixed_car_drive_certifies_sealed_local_zone():
+    from custom_components.meetup.tile_grid import destination
+    from custom_components.meetup.bounds import OpenIndex,proof
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    points=[]
+    for i in range(12):
+        row=destination(center,0,(i-5.5)*75)
+        ends=(destination(row,270,700),destination(row,90,700))
+        points.extend(ends if i%2==0 else ends[::-1])
+    network=compile_network(osm(points,[(tuple(range(1,len(points)+1)),{'maxspeed':'36','oneway':'yes'})]))
+    source=src(network,points[0],'car',5.)
+    target=prepare_target(network,ConnectorGuard(network),points[-1],5.,zone=True)
+    coverage=Coverage(frozenset({key}))
+    result=solve(network,[source],target)
+    assert result and result.seconds>1500.
+    meta=proof(network,OpenIndex.build(network,coverage),[source],target,result,coverage,(5.,),.1)
+    assert meta['snap_covered'] and meta['within_tolerance'],meta
+    assert not meta['global_certified']

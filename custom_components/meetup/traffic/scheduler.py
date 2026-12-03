@@ -45,7 +45,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
     def solve_views():
         lv,nv,uv=views('lower'),views('nominal'),views('upper')
         def static_usable(vs):
-            return all(not f or all(v.cost(a)==network.car.arc_base_time[a] and not v.pieces.get(a) for a in r.arcs) for f,v,r in zip(flags,vs,static.routes))
+            return all(not f or not v.faster and all(v.cost(a)==network.car.arc_base_time[a] and not v.pieces.get(a) for a in r.arcs) for f,v,r in zip(flags,vs,static.routes))
         lo=static if static_usable(lv) else solve(network,sources,target,cost_views=lv,cancel=cancel)
         nom=lo if same_costs(lv,nv) else static if static_usable(nv) else solve(network,sources,target,cost_views=nv,cancel=cancel)
         up=lo if same_costs(lv,uv) else nom if same_costs(nv,uv) else static if static_usable(uv) else solve(network,sources,target,cost_views=uv,cancel=cancel)

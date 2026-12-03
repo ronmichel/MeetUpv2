@@ -219,7 +219,7 @@ def first_exit_lower(network,index,sources,target,U,*,max_visits=50000,cancel=No
                     w=overlay.other(kind,n)
                     if w>=0:offer('car',w,t)
             else:
-                for a in overlay.car_out(n):offer('car',overlay.arc(a)[2],t+overlay.arc_cost(a))
+                for a in overlay.car_out(n):offer('car',overlay.arc(a)[2],t+overlay.optimistic_arc_cost(a))
                 if allow_walk:
                     w=overlay.other(kind,n)
                     if w>=0:offer('walk',w,t)
@@ -231,7 +231,7 @@ def fixed_potential(overlay,target,speed,*,limit=100000,cancel=None):
     """Relaxed undirected union of both profiles; permits unlimited switches.
 
     All real routes are included, turn and stop constraints are relaxed,
-    traffic uses monotone base costs. The unsettled frontier is a valid
+    traffic uses optimistic unrestricted-motorway costs. The unsettled frontier is a valid
     constant potential beyond the truncated reverse search.
     """
     w=overlay.node_count('walk');n=w+overlay.node_count('car')
@@ -253,7 +253,7 @@ def fixed_potential(overlay,target,speed,*,limit=100000,cancel=None):
         else:
             u=s-w;other=overlay.other('car',u)
             if other>=0:offer(other,t)
-            for a in overlay.car_out(u):offer(w+overlay.arc(a)[2],t+overlay.arc_cost(a)*(1-1e-9))
+            for a in overlay.car_out(u):offer(w+overlay.arc(a)[2],t+overlay.optimistic_arc_cost(a)*(1-1e-9))
             for a in overlay.car_in(u):offer(w+overlay.arc(a)[1],t+overlay.arc_cost(a)*(1-1e-9))
     cutoff=heap[0][0] if heap else inf
     def get(kind,node):

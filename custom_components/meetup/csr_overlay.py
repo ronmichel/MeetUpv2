@@ -1,6 +1,6 @@
 """Sparse split overrides. Original CSR arrays and legal turns stay untouched."""
 from collections import defaultdict
-from .csr_graph import FWD,BWD,STOP
+from .csr_graph import FWD,BWD,STOP,UNRESTRICTED
 from .tile_grid import interpolate
 
 
@@ -92,6 +92,9 @@ class TransferOverlay:
     def arc_cost(self,a,view=None):
         orig,_,_,_,_,l,r=self.arc(a);view=self.cost_view if view is None else view
         return (r-l)*self.network.car.arc_base_time[orig] if view is None else view.cost(orig,l,r)
+    def optimistic_arc_cost(self,a):
+        orig=self.arc(a)[0]
+        return self.arc_cost(a)*(.75 if self.network.car.arc_flags[orig]&UNRESTRICTED else 1.)
     def stop(self,a):return bool(self.network.car.arc_flags[self.arc(a)[0]]&STOP)
     def car_out(self,n):
         c=self.network.car

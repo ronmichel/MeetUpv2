@@ -162,9 +162,8 @@ class SearchEngine:
                                 sources,traffic=recovered,retry;recovered_traffic=tuple(mobile[i] for i in changed)
                 result=traffic.nominal;views=traffic.nominal_views
                 witness=traffic.upper or traffic.nominal
-                # Static costs are monotone lower costs. Re-evaluate the
-                # outside horizon against the actual traffic witness, not
-                # the cheaper pre-traffic incumbent.
+                # Re-evaluate the optimistic outside horizon against the
+                # actual traffic witness (including unrestricted motorways).
                 if witness:
                     dynamic=proof(self.network,self.open_index,sources,target,witness,coverage,tuple(domains[i] for i in mobile),tolerance,cancel)
                     meta.update(dynamic)

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from math import isfinite
 from .tile_grid import CAR_CAP,R,distance,interpolate,project,vector
 
-FWD,BWD,STOP,GPS=1,2,4,8
+FWD,BWD,STOP,GPS,UNRESTRICTED=1,2,4,8,16
 ROADS=('motorway','motorway_link','trunk','trunk_link','primary','primary_link','secondary','secondary_link','tertiary','tertiary_link','unclassified','residential','living_street','service','track','road')
 SPEEDS=(120,60,100,60,80,50,70,50,60,40,50,30,7,20,15,30)
 FOOT=set(ROADS)-{'motorway','motorway_link','trunk','trunk_link'}|{'footway','path','pedestrian','steps','cycleway','bridleway'}
@@ -176,6 +176,7 @@ class CSRNetwork:
     walk_index:SpatialIndex|None=None
     car_index:SpatialIndex|None=None
     def __post_init__(self):
+        self.car.unrestricted=tuple(i for i,f in enumerate(self.car.arc_flags) if f&UNRESTRICTED)
         if self.walk_index is None:self.walk_index=SpatialIndex(self.walk)
         if self.car_index is None:
             if len(self.car.edge_len)==len(self.walk.edge_len) and all(e==w for e,w in enumerate(self.car_to_walk_edge)):
@@ -241,7 +242,8 @@ def compile_network(elements):
         gps=t.get('service') not in ('driveway','parking_aisle','drive-through') and t.get('access') not in DENIED
         for forward in (True,False):
             if not f&(FWD if forward else BWD):continue
-            ae.append(e);au.append(u if forward else v);av.append(v if forward else u);al.append(d);at.append(d/speed(t,forward));ar.append(ROADS.index(road));af.append((FWD if forward else 0)|(STOP if stop else 0)|(GPS if gps else 0))
+            unrestricted=road=='motorway' and t.get('maxspeed:'+('forward' if forward else 'backward'),t.get('maxspeed','')).lower().strip()=='none'
+            ae.append(e);au.append(u if forward else v);av.append(v if forward else u);al.append(d);at.append(d/speed(t,forward));ar.append(ROADS.index(road));af.append((FWD if forward else 0)|(STOP if stop else 0)|(GPS if gps else 0)|(UNRESTRICTED if unrestricted else 0))
     oo,oa=csr(len(ci),[(u,a) for a,u in enumerate(au)]);io,ia=csr(len(ci),[(v,a) for a,v in enumerate(av)]);eo,ea=csr(len(cu),[(e,a) for a,e in enumerate(ae)])
     rules={};blocked=set()
     for rel in relations.values():

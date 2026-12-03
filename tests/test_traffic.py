@@ -110,3 +110,92 @@ def test_endpoint_spill_does_not_discard_real_closure():
     o=matcher.observe(0,run)
     assert not o.known
     assert TrafficCostView(n.car,{0:o}).cost(0)==inf
+
+
+def test_unrestricted_motorway_has_optimistic_cap_and_observed_speed():
+    from custom_components.meetup.csr_graph import UNRESTRICTED
+    a,b=xy(0),xy(100)
+    n=compile_network(osm([a,b],[((1,2),{'highway':'motorway','maxspeed':'none'})]))
+    c=n.car;assert c.arc_flags[0]&UNRESTRICTED
+    assert c.arc_base_time[0]==pytest.approx(3.)
+    assert TrafficCostView(c,{},'lower').cost(0)==pytest.approx(2.25)
+    assert TrafficCostView(c,{},'nominal').cost(0)==pytest.approx(3.)
+    m=Matcher(n);run=FakeRun()
+    for k in m.tiles(0):run.snapshot['vector',k]=(Feature((a,b),'motorway',1.,190.,False,False),)
+    o=m.observe(0,run)
+    assert o.known
+    assert TrafficCostView(c,{0:o}).cost(0)==pytest.approx(2.25)
+    assert TrafficCostView(c,{0:o}).faster
+
+
+def test_connected_closure_spill_does_not_close_next_edge():
+    a,b,c=xy(0),xy(100),xy(200)
+    n=compile_network(osm([a,b,c],[((1,2,3),{'oneway':'yes'})]))
+    m=Matcher(n);run=FakeRun()
+    for k in m.tiles(0)|m.tiles(1):
+        run.snapshot['vector',k]=(Feature((a,xy(101)),'residential',None,None,True,False),)
+    first,second=m.observe(0,run),m.observe(1,run)
+    assert TrafficCostView(n.car,{0:first}).cost(0)==inf
+    assert second.state=='unmonitored'
+
+
+def test_pinned_traffic_closure_reopens_geographic_search(tmp_path):
+    from custom_components.meetup.tile_grid import tile_bbox,point_tile,destination
+    from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
+    from custom_components.meetup.prepared import PreparedDisk
+    from custom_components.meetup.search import SearchEngine
+    from custom_components.meetup.proximity import Position
+    from time import time
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key)
+    edge=((s+n)/2,e)
+    a=destination(edge,270,240);b=destination(a,0,100)
+    c=destination(edge,90,120);d=destination(c,0,100)
+    other=point_tile(c)
+    assert point_tile(a)==point_tile(b)==key and other!=key
+    raw=osm([a,b,c,d],[((1,2),{'maxspeed':'36'}),((1,3),{'maxspeed':'36'}),((2,4),{'maxspeed':'36'}),((3,4),{'maxspeed':'36'})])
+    disk=TileDisk(tmp_path)
+    disk.write(TileRecord(key,tuple(raw[:-1]),time(),'test'))
+    disk.write(TileRecord(other,tuple(raw[:4]+raw[5:]),time(),'test'))
+    engine=SearchEngine(TileProvider(disk),PreparedDisk(tmp_path))
+    positions=(Position(a,'car',1.4,0.),Position(b,'car',1.4,0.))
+    static=engine.calculate(positions,[False,False],radius=5.,car_recovery=0,cache_only=True,tolerance=.1)
+    assert static['route_available'] and static['loaded_tiles']==1,static
+    class Client(FakeClient):
+        def __init__(self):
+            super().__init__((Feature((a,b),'residential',None,None,True,True),Feature((b,a),'residential',None,None,True,True)))
+            self.begins=0
+            self.fetched=[]
+        def begin(self):
+            self.begins+=1
+            return super().begin()
+        def fetch(self,run,kind,key,**kwargs):
+            self.fetched.append((kind,key))
+            return super().fetch(run,kind,key,**kwargs)
+    client=Client()
+    engine=SearchEngine(TileProvider(disk),PreparedDisk(tmp_path),client)
+    result=engine.calculate(positions,[True,True],radius=5.,car_recovery=0,tolerance=.1,max_extensions=8)
+    assert result['route_available'],result
+    assert result['loaded_tiles']>=2 and result['travel_seconds']>static['travel_seconds']+10,result
+    assert client.begins==1
+    assert len(client.fetched)==len(set(client.fetched))>0
+
+
+def test_confirmed_blocked_start_recovery_respects_accuracy():
+    from custom_components.meetup.traffic.scheduler import TrafficSession,recover_blocked
+    a,b,c,d=xy(0),xy(100),xy(0,8),xy(100,8)
+    n=compile_network(osm([a,b,c,d],[((1,2),{'oneway':'yes'}),((3,4),{'oneway':'yes'}),((2,4),{'oneway':'yes'})]))
+    s=src(n,a,'car',1.)
+    # Force the normal exact snap for this evidence test.
+    from dataclasses import replace
+    from custom_components.meetup.snapping import Attachment
+    s=replace(s,roots=(Attachment('car',0,0.,a,0.,0.),))
+    target=prepare_target(n,ConnectorGuard(n),d,1.)
+    client=FakeClient((Feature((a,b),'residential',None,None,True,False),Feature((c,d),'residential',.8,24.,False,False)))
+    session=TrafficSession(client.begin());m=Matcher(n)
+    for k in m.tiles(0)|m.tiles(1):client.fetch(session.run,'vector',k)
+    traffic=evaluate(n,[s],target,[True],client,static=solve(n,[s],target),session=session)
+    assert traffic.nominal is None
+    recovered,changed=recover_blocked(n,[s],target,[True],[12.],50.,traffic,session,client)
+    assert changed==(0,) and recovered[0].roots[0].edge==1
+    assert recovered[0].roots[0].seconds==0 and recovered[0].recovered
+    assert recover_blocked(n,[s],target,[True],[4.],50.,traffic,session,client)[1]==()
