@@ -172,22 +172,23 @@ def _grid(overlay,labels,sources,U,*,cell=250.,budget=60000,cancel=None):
     return meters,len(cells)
 
 
-def first_exit_lower(network,index,sources,target,U,*,max_visits=50000,cancel=None):
+def first_exit_lower(network,index,sources,target,U,*,max_visits=50000,cancel=None,per_source=False):
     """Lower arrival labels on a relaxed loaded graph, up to first open node.
 
     Turns and transfer constraints are relaxed, so labels cannot overstate
     the real prefix cost. A truncated Dijkstra frontier is a safe lower
     cutoff, not an unexplored partial minimum. Full-way/stable-snap scope.
     """
-    if not index.walk and not index.car:return inf
+    if not index.walk and not index.car:return (inf,)*len(sources) if per_source else inf
     overlay=TransferOverlay(network,tuple(a for s in sources for a in s.roots)+(target.attachments if target else ()))
     opens={'walk':set(index.walk),'car':set(index.car)}
     caps=[s.walking_mps if s.mode=='walking' else CAR_CAP for s in sources]
-    result=inf
+    results=[]
     for i,src in enumerate(sources):
         allow_walk=src.mode!='car' or target is not None
         allow_car=src.mode!='walking'
-        if not (allow_walk and opens['walk'] or allow_car and opens['car']):continue
+        if not (allow_walk and opens['walk'] or allow_car and opens['car']):
+            results.append(inf);continue
         nw=overlay.node_count('walk')
         labels=array('d',[inf])*(nw+overlay.node_count('car'));heap=[]
         def offer(kind,n,t):
@@ -222,8 +223,8 @@ def first_exit_lower(network,index,sources,target,U,*,max_visits=50000,cancel=No
                 if allow_walk:
                     w=overlay.other(kind,n)
                     if w>=0:offer('walk',w,t)
-        result=min(result,best)
-    return result
+        results.append(best)
+    return tuple(results) if per_source else min(results,default=inf)
 
 
 def fixed_potential(overlay,target,speed,*,limit=100000,cancel=None):

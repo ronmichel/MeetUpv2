@@ -110,3 +110,15 @@ def test_shared_taxi_target_field_matches_single_source():
     o=make_overlay(n,sources,t,[None,None]);field=ZoneApproach(o,t)
     for s in sources:
         assert solve(n,[s],t,_prepared=(o,field)).seconds==pytest.approx(solve(n,[s],t).seconds)
+
+def test_fixed_outside_bound_is_per_source():
+    from custom_components.meetup.bounds import outside_for_result,via_lower
+    from types import SimpleNamespace
+    result=SimpleNamespace(individual_seconds=(20.,1500.))
+    assert outside_for_result({'outside_source_lower_seconds':(5.,1600.)},result)==1500.
+    assert outside_for_result({'outside_source_lower_seconds':(5.,1000.)},result)==1000.
+    assert outside_for_result({'outside_source_lower_seconds':(5.,None)},result)==1500.
+    a,b=xy(0),xy(1000)
+    sources=[SimpleNamespace(point=a),SimpleNamespace(point=b)]
+    values=via_lower(sources,(1.,1.),(0.,0.),SimpleNamespace(point=a),b,per_source=True)
+    assert values[0]>1999 and values[1]>999
