@@ -26,7 +26,7 @@ def schema(defaults=None):
     })
 
 
-def valid(data):return 2<=len(data['sources'])<=4 and len(set(data['sources']))==len(data['sources']) and bool(data.get('pbf_path'))==bool(data.get('pbf_coverage'))
+def valid(data):return 2<=len(data['sources'])<=4 and len(set(data['sources']))==len(data['sources']) and (not data.get('pbf_coverage') or bool(data.get('pbf_path')))
 
 
 class MeetUpConfigFlow(config_entries.ConfigFlow,domain=DOMAIN):

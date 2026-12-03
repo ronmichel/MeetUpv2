@@ -31,10 +31,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
     def _build(self):
         root=Path(self.hass.config.path('meetupv2'));entry_root=root/self.entry.entry_id
         pbf=None
-        if self.settings.get('pbf_path') and self.settings.get('pbf_coverage'):
-            try:pbf=PBFIndex(self.settings['pbf_path'],root/'pbf-index.sqlite',self.settings['pbf_coverage'])
+        if self.settings.get('pbf_path'):
+            try:pbf=PBFIndex(self.settings['pbf_path'],root/'pbf-index.sqlite',self.settings.get('pbf_coverage'))
             except (OSError,ValueError):_LOGGER.warning('Local PBF unavailable; using Overpass fallback')
-        pool=OverpassPool(tuple(self.settings.get('overpass_urls') or ('https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter')),
+        pool=OverpassPool(tuple(self.settings.get('overpass_urls') or ('https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter')),
             Budget(root/'overpass-budget.json',int(self.settings.get('overpass_requests',100)),int(self.settings.get('overpass_bytes',100_000_000))))
         client=TrafficClient(self.settings['tomtom_key'],Budget(root/'traffic-budget.json',int(self.settings.get('traffic_requests',10000)),int(self.settings.get('traffic_bytes',1_000_000_000)),period=30*86400),strategy=self.settings.get('traffic_strategy','vector')) if self.settings.get('tomtom_key') else None
         return SearchEngine(TileProvider(TileDisk(root),pool,pbf),PreparedDisk(entry_root),client)
