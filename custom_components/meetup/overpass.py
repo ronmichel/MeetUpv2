@@ -5,7 +5,7 @@ from urllib.request import Request,urlopen
 from urllib.parse import urlencode,urlsplit
 from urllib.error import HTTPError
 from email.utils import parsedate_to_datetime
-from datetime import timezone
+from datetime import datetime,timezone
 import json,time
 from .tiles import atomic_write,canonical
 
@@ -25,18 +25,27 @@ def retry_after(value,default=30.):
 
 class Budget:
     _locks={}
-    def __init__(self,path,requests=24,bytes_limit=10*1024*1024,period=86400):
-        self.path=Path(path);self.requests=requests;self.bytes_limit=bytes_limit;self.period=period;self.lock=self._locks.setdefault(str(self.path.resolve()),RLock())
+    def __init__(self,path,requests=24,bytes_limit=10*1024*1024,period=86400,reset_day=None):
+        self.path=Path(path);self.requests=requests;self.bytes_limit=bytes_limit;self.period=period;self.reset_day=reset_day
+        if reset_day is not None and not 1<=reset_day<=28:raise ValueError('invalid billing day')
+        self.lock=self._locks.setdefault(str(self.path.resolve()),RLock())
     def _rows(self):
         try:rows=json.loads(self.path.read_text())
         except FileNotFoundError:rows=[]
         except (OSError,ValueError) as e:raise FetchDeferred('budget_ledger_error') from e
         if not isinstance(rows,list) or any(not isinstance(r,list) or len(r)!=2 or not isinstance(r[0],(int,float)) or not isinstance(r[1],int) or r[1]<0 for r in rows):raise FetchDeferred('budget_ledger_error')
-        return [r for r in rows if r[0]>time.time()-self.period]
+        return [r for r in rows if r[0]>time.time()-(62*86400 if self.reset_day else self.period)]
+    def _cutoff(self):
+        if self.reset_day is None:return time.time()-self.period
+        now=datetime.fromtimestamp(time.time(),timezone.utc)
+        year,month=now.year,now.month
+        if now.day<self.reset_day:
+            year,month=(year-1,12) if month==1 else (year,month-1)
+        return datetime(year,month,self.reset_day,tzinfo=timezone.utc).timestamp()
     def reserve(self,max_bytes):
         with self.lock:
-            rows=self._rows();remaining=self.bytes_limit-sum(r[1] for r in rows)
-            if len(rows)>=self.requests:raise FetchDeferred('request_budget')
+            rows=self._rows();cutoff=self._cutoff();current=[r for r in rows if r[0]>=cutoff];remaining=self.bytes_limit-sum(r[1] for r in current)
+            if len(current)>=self.requests:raise FetchDeferred('request_budget')
             if remaining<=0:raise FetchDeferred('download_budget')
             amount=min(max_bytes,remaining);stamp=max(time.time(),max((r[0] for r in rows),default=0.)+1e-6)
             rows.append([stamp,amount]);atomic_write(self.path,canonical(rows))

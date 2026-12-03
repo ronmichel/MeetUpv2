@@ -34,6 +34,8 @@ def publish(result,positions,mobile,proof,traffic=None):
     if traffic:
         reason=traffic.reason;out.update(traffic_reason=reason,traffic_data_incomplete=traffic.incomplete,traffic_requests=traffic.requests,
                 traffic_lower_seconds=traffic.lower.seconds if traffic.lower else None,traffic_upper_seconds=traffic.upper.seconds if traffic.upper else None)
+        if traffic.nominal and any(v and 'raster_green' in v.states.values() for v in getattr(traffic,'nominal_views',())):
+            out['traffic_green_nominal_individual_seconds']=times
         out['traffic_model_within_tolerance']=False
         if traffic.lower and traffic.upper:
             gap=max(0.,traffic.upper.seconds-traffic.lower.seconds);out['traffic_model_gap_seconds']=gap

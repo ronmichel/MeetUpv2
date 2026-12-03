@@ -28,7 +28,7 @@ class TrafficSession:
     failure:str|None=None
 
 
-def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_fetch=lambda:True,cache_only=False,cancel=None,max_requests=9,time_budget=5.,session=None,coverage=None):
+def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_fetch=lambda:True,cache_only=False,cancel=None,max_requests=20,time_budget=15.,session=None,coverage=None):
     if len(flags)!=len(sources):raise ValueError('traffic/source dimension')
     session=session or TrafficSession(client.begin())
     run=session.run
@@ -56,6 +56,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
             up=solve(network,sources,target,cost_views=uv,cancel=cancel,coverage=coverage,parking_reference=reference) if reference else None
         else:up=lo if same_costs(lv,uv) else nom if same_costs(nv,uv) else static if static_usable(uv) else solve(network,sources,target,cost_views=uv,cancel=cancel,coverage=coverage)
         return lo,nom,up,nv
+    strategy=getattr(client,'strategy','vector')
     def needs(result):
         weights={}
         if result:
@@ -63,7 +64,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
                 if not f:continue
                 for a in set(route.arcs):
                     keys=matcher.tiles(a)
-                    kind='raster' if getattr(client,'strategy','vector') in ('raster_first','hybrid') and raster_candidate(network,a) and not any(run.get('vector',k) is not None for k in keys) and any(run.get('raster',k) is None for k in keys) else 'vector'
+                    kind='raster' if strategy=='raster' or strategy in ('raster_first','hybrid') and raster_candidate(network,a) and not any(run.get('vector',k) is not None for k in keys) and any(run.get('raster',k) is None for k in keys) else 'vector'
                     for key in keys:
                         if run.get(kind,key) is None and (kind,key) not in session.attempted:weights[kind,key]=max(weights.get((kind,key),0.),route.seconds)
         return weights
@@ -76,7 +77,8 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         lower,nominal,upper,nominal_views=solve_views()
         if lower is None:reason='traffic_no_route';break
         needed=needs(lower)
-        for k,v in needs(nominal).items():needed[k]=max(needed.get(k,0.),v)
+        for witness in (nominal,upper):
+            for k,v in needs(witness).items():needed[k]=max(needed.get(k,0.),v)
         new_arcs={a for result in (lower,nominal) if result for f,r in zip(flags,result.routes) if f for a in r.arcs if a not in observations}
         if new_arcs:
             for a in new_arcs:observations[a]=matcher.observe(a,run)
@@ -86,8 +88,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         if run.requests>=max_requests or monotonic()-start>=time_budget:reason='refresh_limit';break
         if not before_fetch():reason='osm_first';break
         try:
-            only_green=bool(observations) and all(o.known for o in observations.values()) and any(o.state=='raster_green' for o in observations.values())
-            for kind,k in sorted(needed,key=lambda k:(-needed[k],k))[:min(1 if only_green else 3,max_requests-run.requests)]:
+            for kind,k in sorted(needed,key=lambda k:(-needed[k],k))[:min(3,max_requests-run.requests)]:
                 remaining=time_budget-(monotonic()-start)
                 if remaining<=0:raise FetchDeferred('time_limit')
                 session.attempted.add((kind,k))
@@ -144,6 +145,7 @@ def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,sessi
     from ..tile_grid import distance
     matcher=Matcher(network,getattr(client,'zoom',13));out=list(sources);changed=[]
     c=network.car
+    if getattr(client,'strategy','vector')=='raster':return tuple(out),()
     def probe(keys):
         for k in sorted(keys):
             if cancel:cancel()

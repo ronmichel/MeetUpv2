@@ -78,7 +78,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         fallback=self.settings.get('overpass_fallbacks','auto')
         endpoints+=['https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter'] if fallback=='auto' else [u.strip() for u in fallback.split(',') if u.strip()]
         pool=OverpassPool(tuple(dict.fromkeys(endpoints)),Budget(root/'overpass-budget.json',int(self.settings.get('overpass_requests',24)),int(self.settings.get('overpass_bytes',10*1024*1024))),max_response_mib=self.settings.get('max_response_mib',10))
-        client=TrafficClient(self.settings['tomtom_key'],Budget(root/'traffic-budget.json',int(self.settings.get('traffic_requests',10000)),int(self.settings.get('traffic_bytes',1_000_000_000)),period=30*86400),strategy=self.settings.get('traffic_strategy','vector'),zoom=int(self.settings.get('traffic_zoom',13))) if self.settings.get('tomtom_key') else None
+        client=TrafficClient.shared(self.settings['tomtom_key'],root,vector_limit=int(self.settings.get('traffic_vector_limit',190000)),raster_limit=int(self.settings.get('traffic_raster_limit',190000)),reset_day=int(self.settings.get('traffic_reset_day',1)),strategy=self.settings.get('traffic_strategy','vector'),zoom=int(self.settings.get('traffic_zoom',13)),ttl=int(self.settings.get('traffic_ttl',300))) if self.settings.get('tomtom_key') else None
         return SearchEngine(TileProvider(TileDisk(root,self.settings.get('cache_max_mib',256)),pool,pbf,self.settings.get('cache_days',7)*86400),PreparedDisk(entry_root),client)
     def snapshot(self):
         positions=[]

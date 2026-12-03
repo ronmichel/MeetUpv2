@@ -19,8 +19,18 @@
           "overpass_requests": "Overpass requests per 24 hours",
           "overpass_bytes": "Overpass bytes per 24 hours",
           "traffic_strategy": "Traffic strategy",
-          "traffic_requests": "Traffic requests per 30 days",
-          "traffic_zoom": "Traffic tile zoom"
+          "traffic_zoom": "Traffic tile zoom",
+          "pbf_index_dir": "PBF index directory (optional)",
+          "cache_days": "Map cache lifetime (days)",
+          "cache_max_mib": "Map cache limit (MiB)",
+          "max_response_mib": "Maximum Overpass response (MiB)",
+          "overpass_url": "Primary Overpass HTTPS endpoint",
+          "overpass_fallbacks": "Overpass fallback URLs (auto or comma-separated)",
+          "traffic_vector_limit": "Monthly vector request limit",
+          "traffic_raster_limit": "Monthly raster request limit",
+          "traffic_reset_day": "UTC monthly billing day (1–28)",
+          "traffic_ttl": "Traffic cache lifetime (s)",
+          "traffic_refresh_stationary": "Refresh traffic while stationary"
         }
       }
     },
@@ -48,8 +58,18 @@
           "overpass_requests": "Overpass requests per 24 hours",
           "overpass_bytes": "Overpass bytes per 24 hours",
           "traffic_strategy": "Traffic strategy",
-          "traffic_requests": "Traffic requests per 30 days",
-          "traffic_zoom": "Traffic tile zoom"
+          "traffic_zoom": "Traffic tile zoom",
+          "pbf_index_dir": "PBF index directory (optional)",
+          "cache_days": "Map cache lifetime (days)",
+          "cache_max_mib": "Map cache limit (MiB)",
+          "max_response_mib": "Maximum Overpass response (MiB)",
+          "overpass_url": "Primary Overpass HTTPS endpoint",
+          "overpass_fallbacks": "Overpass fallback URLs (auto or comma-separated)",
+          "traffic_vector_limit": "Monthly vector request limit",
+          "traffic_raster_limit": "Monthly raster request limit",
+          "traffic_reset_day": "UTC monthly billing day (1–28)",
+          "traffic_ttl": "Traffic cache lifetime (s)",
+          "traffic_refresh_stationary": "Refresh traffic while stationary"
         }
       }
     },

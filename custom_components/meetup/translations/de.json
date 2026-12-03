@@ -20,7 +20,17 @@
           "overpass_bytes": "Overpass-Bytes pro 24 Stunden",
           "traffic_strategy": "Verkehrsstrategie",
           "traffic_zoom": "Zoomstufe der Verkehrskacheln",
-          "traffic_requests": "Verkehrsanfragen pro 30 Tage"
+          "pbf_index_dir": "PBF-Index-Verzeichnis (optional)",
+          "cache_days": "Karten-Cache-Laufzeit (Tage)",
+          "cache_max_mib": "Karten-Cache-Limit (MiB)",
+          "max_response_mib": "Maximale Overpass-Antwort (MiB)",
+          "overpass_url": "Primärer Overpass-HTTPS-Endpunkt",
+          "overpass_fallbacks": "Overpass-Ersatzserver (auto oder kommasepariert)",
+          "traffic_vector_limit": "Monatliches Vektor-Anfragelimit",
+          "traffic_raster_limit": "Monatliches Raster-Anfragelimit",
+          "traffic_reset_day": "UTC-Abrechnungstag (1–28)",
+          "traffic_ttl": "Verkehrs-Cache-Laufzeit (s)",
+          "traffic_refresh_stationary": "Verkehr im Stillstand aktualisieren"
         }
       }
     },
@@ -49,7 +59,17 @@
           "overpass_bytes": "Overpass-Bytes pro 24 Stunden",
           "traffic_strategy": "Verkehrsstrategie",
           "traffic_zoom": "Zoomstufe der Verkehrskacheln",
-          "traffic_requests": "Verkehrsanfragen pro 30 Tage"
+          "pbf_index_dir": "PBF-Index-Verzeichnis (optional)",
+          "cache_days": "Karten-Cache-Laufzeit (Tage)",
+          "cache_max_mib": "Karten-Cache-Limit (MiB)",
+          "max_response_mib": "Maximale Overpass-Antwort (MiB)",
+          "overpass_url": "Primärer Overpass-HTTPS-Endpunkt",
+          "overpass_fallbacks": "Overpass-Ersatzserver (auto oder kommasepariert)",
+          "traffic_vector_limit": "Monatliches Vektor-Anfragelimit",
+          "traffic_raster_limit": "Monatliches Raster-Anfragelimit",
+          "traffic_reset_day": "UTC-Abrechnungstag (1–28)",
+          "traffic_ttl": "Verkehrs-Cache-Laufzeit (s)",
+          "traffic_refresh_stationary": "Verkehr im Stillstand aktualisieren"
         }
       }
     },
