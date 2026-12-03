@@ -8,7 +8,7 @@ FWD,BWD,STOP,GPS=1,2,4,8
 ROADS=('motorway','motorway_link','trunk','trunk_link','primary','primary_link','secondary','secondary_link','tertiary','tertiary_link','unclassified','residential','living_street','service','track','road')
 SPEEDS=(120,60,100,60,80,50,70,50,60,40,50,30,7,20,15,30)
 FOOT=set(ROADS)-{'motorway','motorway_link','trunk','trunk_link'}|{'footway','path','pedestrian','steps','cycleway','bridleway'}
-DENIED={'no','private','customers','permit','destination','delivery','agricultural','forestry'}
+DENIED={'no','private','customers','permit','delivery','agricultural','forestry'}
 BARRIERS={'wall','fence','hedge','guard_rail','retaining_wall','jersey_barrier'}
 
 def csr(n,rows):
@@ -31,7 +31,8 @@ def speed(tags,forward):
     base=SPEEDS[ROADS.index(tags['highway'])]
     s=tags.get('maxspeed:'+('forward' if forward else 'backward'),tags.get('maxspeed','')).lower().strip()
     try:
-        v=float(s.removesuffix(' mph').strip())*(1.609344 if s.endswith(' mph') else 1.)
+        v={'de:urban':50.,'de:rural':100.,'walk':7.}.get(s)
+        if v is None:v=float(s.removesuffix(' mph').removesuffix(' km/h').removesuffix(' kmh').strip())*(1.609344 if s.endswith(' mph') else 1.)
         if isfinite(v) and v>0:base=min(160.,v)
     except ValueError:pass
     return min(CAR_CAP,base/3.6)
@@ -193,6 +194,7 @@ def compile_network(elements):
         kind=x.get('type')
         if kind in ('node','way','relation'):
             x={k:x[k] for k in ('type','id','lat','lon','nodes','members') if k in x}|{'tags':x.get('tags',{})}
+            if kind=='node':x['tags']={k:v for k,v in x['tags'].items() if k in ('barrier','access','foot','motorcar','motor_vehicle','vehicle','kerb')}
         table={'node':nodes,'way':ways,'relation':relations}.get(kind)
         if table is None:continue
         k=x['id']
@@ -203,7 +205,11 @@ def compile_network(elements):
         def add(n):
             nonlocal synthetic
             nt=nodes[n].get('tags',{});barrier=nt.get('barrier')
-            closed=bool(barrier and barrier not in ('entrance','cattle_grid') and nt.get('foot' if mode=='walk' else 'motor_vehicle') not in ('yes','designated'))
+            keys=('foot','access') if mode=='walk' else ('motorcar','motor_vehicle','vehicle','access')
+            access=next((nt[k] for k in keys if k in nt),None)
+            passable={'entrance','cattle_grid','kerb'}|({'bollard','cycle_barrier','stile','kissing_gate'} if mode=='walk' else set())
+            closed=access in DENIED or bool(barrier and barrier not in passable and access not in ('yes','designated','permissive'))
+            if barrier=='kerb' and mode=='car' and nt.get('kerb')=='raised' and access not in ('yes','designated'):closed=True
             if not closed and n in lookup:return lookup[n]
             j=len(ids);ids.append(synthetic if closed else n);lat.append(nodes[n]['lat']);lon.append(nodes[n]['lon'])
             if closed:synthetic-=1
@@ -213,7 +219,7 @@ def compile_network(elements):
             t=w.get('tags',{});road=t.get('highway');ns=w.get('nodes',[])
             if road not in (FOOT if mode=='walk' else ROADS) or not accessible(t,mode):continue
             if mode=='walk' and (t.get('motorroad')=='yes' or road in ('motorway','motorway_link')):continue
-            if t.get('area')=='yes':issues.append('unsupported_area');continue
+            if t.get('area')=='yes':continue
             if any(n not in nodes for n in ns):issues.append('missing_node');continue
             for a,b in zip(ns,ns[1:]):
                 if a==b:continue
@@ -229,7 +235,7 @@ def compile_network(elements):
     ci,cl,co,cu,cv,cd,cf,cw,ct=graph_data('car')
     ae=array('I');au=array('I');av=array('I');al=array('d');at=array('d');ar=array('B');af=array('B')
     for e,(u,v,d,f,t) in enumerate(zip(cu,cv,cd,cf,ct)):
-        road=t['highway'];stop=road not in ('motorway','motorway_link','trunk','trunk_link') and t.get('junction')!='roundabout' and t.get('stopping')!='no' and not any(t.get(k) in ('no_stopping','no_stopping_zone') for k in ('parking:both','parking:left','parking:right','parking:condition:both'))
+        road=t['highway'];stop=road not in ('motorway','motorway_link','trunk','trunk_link') and t.get('motorroad')!='yes' and t.get('junction')!='roundabout' and t.get('stopping')!='no' and not any(t.get(k) in ('no_stopping','no_stopping_zone') for k in ('parking:both','parking:left','parking:right','parking:condition:both'))
         gps=t.get('service') not in ('driveway','parking_aisle','drive-through') and t.get('access') not in DENIED
         for forward in (True,False):
             if not f&(FWD if forward else BWD):continue
@@ -237,16 +243,31 @@ def compile_network(elements):
     oo,oa=csr(len(ci),[(u,a) for a,u in enumerate(au)]);io,ia=csr(len(ci),[(v,a) for a,v in enumerate(av)]);eo,ea=csr(len(cu),[(e,a) for a,e in enumerate(ae)])
     rules={};blocked=set()
     for rel in relations.values():
-        t=rel.get('tags',{});kind=t.get('restriction:motorcar',t.get('restriction',''))
-        if t.get('type')!='restriction' or 'motorcar' in t.get('except','').split(';'):continue
+        t=rel.get('tags',{});kind=t.get('restriction:motorcar',t.get('restriction:motor_vehicle',t.get('restriction','')))
+        if t.get('type') not in ('restriction','restriction:motorcar','restriction:motor_vehicle') or {'motorcar','motor_vehicle','vehicle'}&{x.strip() for x in t.get('except','').split(';')}:continue
         members=rel.get('members',[]);fr=[m['ref'] for m in members if m.get('role')=='from' and m.get('type')=='way'];to=[m['ref'] for m in members if m.get('role')=='to' and m.get('type')=='way'];via=[m for m in members if m.get('role')=='via']
-        if len(fr)!=1 or len(to)!=1 or len(via)!=1 or via[0].get('type')!='node' or not kind.startswith(('no_','only_')) or 'restriction:conditional' in t:
-            issues.append('unsupported_restriction');blocked.update(fr);continue
-        rules.setdefault((fr[0],via[0]['ref']),[]).append((kind,to[0]))
+        conditional=next((t[k] for k in ('restriction:motorcar:conditional','restriction:motor_vehicle:conditional','restriction:conditional') if k in t),'')
+        if not kind and conditional:kind=conditional.split('@',1)[0].strip()
+        if len(fr)==1 and len(to)==1 and len(via)==1 and via[0].get('type')=='node' and kind.startswith(('no_','only_')):
+            rules.setdefault((fr[0],via[0]['ref']),[]).append((kind,to[0]))
+            if conditional:issues.append('conditional_restriction_conservative')
+            continue
+        via_ways=[m['ref'] for m in via if m.get('type')=='way']
+        if via_ways and kind.startswith('no_'):
+            v=via_ways[0];junctions=set(ways.get(v,{}).get('nodes',()))
+            for f in fr:
+                for n in junctions.intersection(ways.get(f,{}).get('nodes',())):
+                    rules.setdefault((f,n),[]).append(('no_turn',v))
+        else:
+            junctions={m['ref'] for m in via if m.get('type')=='node'}
+            for v in via_ways:junctions.update(ways.get(v,{}).get('nodes',()))
+            for f in fr:
+                blocked.update((f,n) for n in junctions.intersection(ways.get(f,{}).get('nodes',())))
+        issues.append('unsupported_restriction')
     turns=[]
     for a,n in enumerate(av):
         fw=cw[ae[a]]
-        if fw in blocked:continue
+        if (fw,ci[n]) in blocked:continue
         for b in row(oo,oa,n):
             tw=cw[ae[b]];u_turn=ae[a]==ae[b] and au[a]==av[b];ok=True
             for kind,to in rules.get((fw,ci[n]),()):
@@ -278,4 +299,4 @@ def compile_network(elements):
         if t.get('barrier') in BARRIERS or t.get('highway') in ('motorway','motorway_link') or t.get('motorroad')=='yes':
             for a,b in zip(ns,ns[1:]):
                 if a in nodes and b in nodes:obstacles.append(((nodes[a]['lat'],nodes[a]['lon']),(nodes[b]['lat'],nodes[b]['lon'])))
-    return CSRNetwork(walk,car,w2c,c2w,c2e,same,not issues,tuple(sorted(set(issues))),tuple(obstacles))
+    return CSRNetwork(walk,car,w2c,c2w,c2e,same,not any(i.startswith('conflicting_') or i=='missing_node' for i in issues),tuple(sorted(set(issues))),tuple(obstacles))

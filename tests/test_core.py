@@ -99,3 +99,29 @@ def test_traffic_views_unknown_unmonitored_and_tiny_closure():
     assert overlay.network.car is c
     target=prepare_target(n,ConnectorGuard(n),b,1.)
     r=solve(n,[src(n,a,'car')],target,cost_views=[v]);assert r is None
+
+def test_real_osm_kerb_destination_area_motorroad():
+    data=osm([xy(0),xy(100),xy(200),xy(100,50)],
+             [((1,2,3),{'access':'destination','maxspeed':'50 km/h'}),
+              ((2,4),{'motorroad':'yes','maxspeed':'DE:rural'}),
+              ((1,2,4,1),{'highway':'pedestrian','area':'yes'})])
+    data[1]['tags']={'barrier':'kerb','kerb':'lowered'}
+    n=compile_network(data)
+    assert n.clean and len(n.walk.edge_len)==2 and len(n.car.edge_len)==3
+    assert n.car.arc_base_time[0]==pytest.approx(100/(50/3.6))
+    assert all(not n.car.arc_flags[a]&STOP for a in n.car.arcs(2))
+    assert any(n.car.arc_edge[b]==1 for b in n.car.turns(0))
+
+
+def test_motorcar_restriction_and_local_via_way():
+    data=osm([xy(0),xy(100),xy(200),xy(300),xy(200,100)],
+             [((1,2,3),{}),((3,4),{}),((3,5),{})])
+    def relation(via):
+        return {'type':'relation','id':1,'tags':{'type':'restriction:motorcar','restriction:motorcar':'no_straight_on'},
+                'members':[{'type':'way','role':'from','ref':100},via,{'type':'way','role':'to','ref':101}]}
+    n=compile_network(data+[relation({'type':'node','role':'via','ref':3})])
+    assert n.clean and any(n.car.arc_edge[b]==1 for b in n.car.turns(0))
+    assert all(n.car.edge_way[n.car.arc_edge[b]]!=101 for b in n.car.turns(2))
+    n=compile_network(data+[relation({'type':'way','role':'via','ref':101})])
+    assert n.clean and 'unsupported_restriction' in n.issues
+    assert any(n.car.arc_edge[b]==1 for b in n.car.turns(0))
