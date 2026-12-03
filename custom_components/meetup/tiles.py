@@ -98,6 +98,7 @@ class TileProvider:
                 if self.pbf.ready():
                     version=self.pbf.version
                     rec=TileRecord(key,tuple(self.pbf.tile(tile_bbox(key),cancel=cancel,build=False)),time.time(),'pbf',version)
+                    if self.pbf.version!=version:raise ValueError('PBF changed during tile read')
                     self.disk.write(rec);return rec
                 if not cache_only:self.pbf.start()
             except (OSError,ValueError):pass

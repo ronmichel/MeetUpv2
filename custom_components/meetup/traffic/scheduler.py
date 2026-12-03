@@ -36,7 +36,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
     start=session.started
     # Arc IDs are generation-local. Rematch the pinned tile payloads after
     # an OSM expansion; never carry old arc observations onto a new CSR.
-    matcher=Matcher(network,getattr(client,'zoom',13));observations={};reason='optimality_unproven';lower=nominal=upper=None
+    matcher=Matcher(network,getattr(client,'zoom',13),getattr(client,'strategy','vector'));observations={};reason='optimality_unproven';lower=nominal=upper=None
     def views(kind):
         view=TrafficCostView(network.car,observations,kind)
         return tuple(view if f else None for f in flags)
@@ -57,6 +57,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         else:up=lo if same_costs(lv,uv) else nom if same_costs(nv,uv) else static if static_usable(uv) else solve(network,sources,target,cost_views=uv,cancel=cancel,coverage=coverage)
         return lo,nom,up,nv
     strategy=getattr(client,'strategy','vector')
+    from ..csr_graph import ROADS
     def needs(result):
         weights={}
         if result:
@@ -64,7 +65,8 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
                 if not f:continue
                 for a in set(route.arcs):
                     keys=matcher.tiles(a)
-                    kind='raster' if strategy=='raster' or strategy in ('raster_first','hybrid') and raster_candidate(network,a) and not any(run.get('vector',k) is not None for k in keys) and any(run.get('raster',k) is None for k in keys) else 'vector'
+                    raster_first=strategy=='raster_first' or strategy=='hybrid' and ROADS[network.car.arc_road[a]] not in ('motorway','motorway_link','trunk','trunk_link','primary','primary_link')
+                    kind='raster' if strategy=='raster' or raster_first and raster_candidate(network,a) and not any(run.get('vector',k) is not None for k in keys) and any(run.get('raster',k) is None for k in keys) else 'vector'
                     for key in keys:
                         if run.get(kind,key) is None and (kind,key) not in session.attempted:weights[kind,key]=max(weights.get((kind,key),0.),route.seconds)
         return weights

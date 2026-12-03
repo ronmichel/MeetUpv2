@@ -35,7 +35,9 @@
       }
     },
     "error": {
-      "invalid_sources": "Wähle zwei bis vier unterschiedliche Quellen. Ein Abdeckungspolygon erfordert eine PBF-Datei."
+      "invalid_sources": "Wähle zwei bis vier unterschiedliche Quellen. Ein Abdeckungspolygon erfordert eine PBF-Datei.",
+      "invalid_endpoint": "Overpass-Endpunkte müssen gültige HTTPS-URLs ohne Zugangsdaten sein.",
+      "traffic_account_conflict": "Ein gemeinsamer TomTom-Schlüssel erfordert identische Monatslimits und Abrechnungstage."
     }
   },
   "options": {
@@ -74,7 +76,9 @@
       }
     },
     "error": {
-      "invalid_sources": "Wähle zwei bis vier unterschiedliche Quellen. Ein Abdeckungspolygon erfordert eine PBF-Datei."
+      "invalid_sources": "Wähle zwei bis vier unterschiedliche Quellen. Ein Abdeckungspolygon erfordert eine PBF-Datei.",
+      "invalid_endpoint": "Overpass-Endpunkte müssen gültige HTTPS-URLs ohne Zugangsdaten sein.",
+      "traffic_account_conflict": "Ein gemeinsamer TomTom-Schlüssel erfordert identische Monatslimits und Abrechnungstage."
     }
   },
   "services": {

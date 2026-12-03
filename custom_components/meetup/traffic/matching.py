@@ -15,7 +15,7 @@ class Observation:
     pieces:tuple=()
 
     def __post_init__(self):
-        if self.state not in KNOWN|{'unknown','partial_vector','raster_unknown','raster_needs_vector','ambiguous','closed'}:raise ValueError('unknown observation state')
+        if self.state not in KNOWN|{'unknown','partial_vector','raster_unknown','raster_estimate','raster_needs_vector','ambiguous','closed'}:raise ValueError('unknown observation state')
         if not .75<=self.lo<=self.nominal<=self.hi:raise ValueError('invalid traffic interval')
         last=0.
         for a,b,lo,nom,hi in self.pieces:
@@ -145,7 +145,7 @@ class _SegmentIndex:
 
 class Matcher:
     """Match only arcs on a requested witness; reject parallel ambiguity."""
-    def __init__(self,network,zoom=13):self.network=network;self.required={};self.zoom=zoom;self.indices={}
+    def __init__(self,network,zoom=13,strategy='vector'):self.network=network;self.required={};self.zoom=zoom;self.indices={};self.strategy=strategy
     def tiles(self,arc):
         if arc not in self.required:
             c=self.network.car;self.required[arc]=segment_tiles(c.point(c.arc_u[arc]),c.point(c.arc_v[arc]),zoom=self.zoom)
@@ -172,7 +172,9 @@ class Matcher:
         from ..tile_grid import interpolate
         c=self.network.car;a,b=c.point(c.arc_u[arc]),c.point(c.arc_v[arc]);road=ROADS[c.arc_road[arc]]
         required=sorted(self.tiles(arc));payload=[run.get('vector',k) for k in required];full=all(p is not None for p in payload)
-        if not any(p is not None for p in payload):return green_observation(self.network,arc,run,self.zoom) or Observation('unknown')
+        if not any(p is not None for p in payload):
+            if self.strategy=='raster':return raster_estimate(self.network,arc,run,self.zoom)
+            return green_observation(self.network,arc,run,self.zoom) or Observation('unknown')
         hits=[];uncertain=False;base=c.arc_len[arc]/c.arc_base_time[arc]*3.6
         from ..tile_grid import distance
         for key,features in zip(required,payload):
@@ -261,3 +263,28 @@ def green_observation(network,arc,run,zoom=13):
                 core|=cls==2
         if not core:return None
     return Observation('raster_green',1.,1/0.875,1/.75)
+
+
+# Pure raster supplies a nominal estimate only, never a closure authority.
+_PALETTE={(42,229,123):.875,(255,193,5):.55,(251,45,9):.25,(173,0,0):.075}
+def raster_estimate(network,arc,run,zoom=13):
+    from math import ceil,floor
+    from ..tile_grid import point_tile,interpolate
+    c=network.car
+    if not raster_candidate(network,arc):return Observation('raster_unknown')
+    a,b=c.point(c.arc_u[arc]),c.point(c.arc_v[arc]);count=min(128,max(3,ceil(c.arc_len[arc]/8)))
+    rates=[]
+    for i in range(count):
+        p=interpolate(a,b,(i+.5)/count);y,x=point_tile(p,zoom);key=(zoom,x,y)
+        tile=run.get('raster',key)
+        if tile is None:return Observation('raster_unknown')
+        # A nearby independent road makes this color assignment unreliable.
+        if any(e!=c.arc_edge[arc] and not set(c.endpoints(e))&{c.arc_u[arc],c.arc_v[arc]} for e,_,_,_ in network.car_index.radius(p,12.)):return Observation('raster_unknown')
+        size,data=tile;u,v=map(floor,_pixel(p,key,size));colors=set()
+        for tx in range(max(0,u-1),min(size,u+2)):
+            for ty in range(max(0,v-1),min(size,v+2)):
+                k=(ty*size+tx)*4;rgba=data[k:k+4]
+                if rgba[3]==255 and tuple(rgba[:3]) in _PALETTE:colors.add(_PALETTE[tuple(rgba[:3])])
+        if len(colors)!=1:return Observation('raster_unknown')
+        rates.append(1/next(iter(colors)))
+    return Observation('raster_estimate',1.,sum(rates)/count,inf)

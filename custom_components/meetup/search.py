@@ -78,19 +78,23 @@ class SearchEngine:
         if self.records and not any(k in self.records or k in Coverage(frozenset(self.records)).frontier() for k in seeds):
             self.records={};self._invalidate_graph_memos()
         if Coverage(frozenset(self.records)).area>max_area:self.records={};self._invalidate_graph_memos()
+        self.provider.disk.protect(seeds|set(self.records))
         missing=[];reason=None
         for k in sorted(seeds|set(self.records)):
             if cancel:cancel()
             old=self.records.get(k)
             changed_pbf=False
-            if old and old.source=='pbf' and self.provider.pbf:
-                try:changed_pbf=old.source_version!=self.provider.pbf.version
-                except OSError:changed_pbf=True
+            if old and old.source=='pbf':
+                try:changed_pbf=not self.provider.pbf or old.source_version!=self.provider.pbf.version or not self.provider.pbf.covers(tile_bbox(k))
+                except (OSError,ValueError):changed_pbf=True
             if old and time()-old.fetched<=self.provider.ttl and not changed_pbf:continue
             try:r=self.provider.get(k,cache_only=cache_only,cancel=cancel)
             except (OSError,ValueError) as e:r=None;reason=str(e)
             if r is not None:self.records[k]=r
-            elif k in seeds and old is None:missing.append(k)
+            elif changed_pbf or old is None:
+                self.records.pop(k,None)
+                if k in seeds:missing.append(k)
+        self.provider.disk.protect(seeds|set(self.records))
         if missing:return dict(status='waiting_for_osm_tiles',route_available=False,search_pending=True,missing_tiles=len(missing),reason=reason)
         remaining=max(0,max_extensions);repair_budget=2
         previous=tuple(self.previous_vehicle.get(source_ids[i]) for i in mobile) if len(source_ids)==len(positions) else ()
