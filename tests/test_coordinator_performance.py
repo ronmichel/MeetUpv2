@@ -144,3 +144,63 @@ def test_registry_hides_only_inactive_slots_and_preserves_user_choice(monkeypatc
     assert [r.hidden_by for r in rows]==[None,Hider.USER,Hider.INTEGRATION,Hider.INTEGRATION]
     c.count=4;c.sync_visibility()
     assert [r.hidden_by for r in rows]==[None,Hider.USER,None,None]
+
+
+def test_source_tracker_is_live_without_routing_and_rebinds(monkeypatch):
+    module=load_coordinator(monkeypatch)
+    from datetime import datetime,timezone
+    from custom_components.meetup.presentation import UNASSIGNED
+    class CoordinatorEntity:
+        def __init__(self,c):self.coordinator=c;self.removers=[];self.writes=0
+        @property
+        def available(self):return False
+        async def async_added_to_hass(self):pass
+        def async_on_remove(self,fn):self.removers.append(fn)
+        def async_write_ha_state(self):self.writes+=1
+        def _handle_coordinator_update(self):self.async_write_ha_state()
+    sys.modules['homeassistant.helpers.update_coordinator'].CoordinatorEntity=CoordinatorEntity
+    listeners={}
+    def track(hass,sources,callback):
+        key=sources[0];listeners[key]=callback
+        return lambda:listeners.pop(key,None)
+    sys.modules['homeassistant.helpers.event'].async_track_state_change_event=track
+    names={
+        'homeassistant.components':{},
+        'homeassistant.components.sensor':{'SensorEntity':type('SensorEntity',(),{}),'SensorDeviceClass':SimpleNamespace(ENUM='enum',TIMESTAMP='timestamp',DURATION='duration')},
+        'homeassistant.components.select':{'SelectEntity':type('SelectEntity',(),{})},
+        'homeassistant.components.number':{'NumberEntity':type('NumberEntity',(),{})},
+        'homeassistant.components.switch':{'SwitchEntity':type('SwitchEntity',(),{})},
+        'homeassistant.components.device_tracker':{},
+        'homeassistant.components.device_tracker.config_entry':{'TrackerEntity':type('TrackerEntity',(),{})},
+        'homeassistant.components.device_tracker.const':{'SourceType':SimpleNamespace(GPS='gps')},
+        'homeassistant.const':{'UnitOfTime':SimpleNamespace(SECONDS='s'),'UnitOfLength':SimpleNamespace(METERS='m',KILOMETERS='km'),'UnitOfSpeed':SimpleNamespace(KILOMETERS_PER_HOUR='km/h'),'MATCH_ALL':'*'},
+        'homeassistant.helpers.device_registry':{'DeviceInfo':dict},
+        'homeassistant.helpers.entity_registry':{},
+    }
+    for name,attrs in names.items():
+        m=ModuleType(name);m.__dict__.update(attrs);monkeypatch.setitem(sys.modules,name,m)
+    monkeypatch.setattr(sys.modules['homeassistant.helpers'],'entity_registry',sys.modules['homeassistant.helpers.entity_registry'],raising=False)
+    path=Path(__file__).resolve().parents[1]/'custom_components/meetup/entities.py'
+    spec=importlib.util.spec_from_file_location('custom_components.meetup._offline_entities',path)
+    entities=importlib.util.module_from_spec(spec);spec.loader.exec_module(entities)
+    c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
+    stamp=datetime.now(timezone.utc)
+    def state(name,lat,picture):return SimpleNamespace(state='home',name=name,attributes={'latitude':lat,'longitude':11.,'gps_accuracy':5,'entity_picture':picture},last_updated=stamp,last_reported=stamp)
+    states={'person.a':state('A',48.,'/a.png'),'person.b':state('B',49.,'/b.png')}
+    c.entry=SimpleNamespace(entry_id='entry');c.hass=SimpleNamespace(states=SimpleNamespace(get=states.get))
+    c.count=2;c.slots=('person.a','person.b',UNASSIGNED,UNASSIGNED);c.modes=('walking','car','taxi','stationary');c.speeds=(5.,)*4;c.settings={}
+    c.data={'status':'waiting_for_gps','route_available':False}
+    tracker=entities.Location(c,0);tracker.hass=c.hass
+    asyncio.run(tracker.async_added_to_hass())
+    assert tracker.available and tracker.latitude==48. and tracker.entity_picture=='/a.png'
+    assert tracker.name.endswith('A') and tracker.icon=='mdi:walk'
+    states['person.a']=state('A',48.001,'/new.png')
+    listeners['person.a'](None)
+    assert tracker.latitude==48.001 and tracker.entity_picture=='/new.png' and tracker.writes==1
+    uid=tracker._attr_unique_id
+    c.slots=('person.b','person.a',UNASSIGNED,UNASSIGNED)
+    tracker._handle_coordinator_update()
+    assert set(listeners)=={'person.b'} and tracker.latitude==49. and tracker.name.endswith('B')
+    assert tracker._attr_unique_id==uid
+    for fn in tracker.removers:fn()
+    assert not listeners

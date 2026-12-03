@@ -58,4 +58,4 @@ Benchmark enlarged to 103,040 directed vehicle arcs. Tests cover fingerprint reu
 
 ## Package 4 — Home Assistant
 
-Offline tests verify four-slot preference persistence, atomic pending publication, cancellation of superseded mode results, stale GPS/zone exception, integration-only registry visibility, translated enum coverage and timestamp cleanup. Coordinator tests use HA API stubs; actual HA entity registry, service authorization, tracker lifecycle and recorder behavior still require native HA validation. No routing changes, no new production modules or dependencies.
+Offline tests verify four-slot preference persistence, atomic pending publication, cancellation of superseded mode results, stale GPS/zone exception, integration-only registry visibility, translated enum coverage, timestamp cleanup, and a live tracker subscription/rebind/removal test without a valid routing result. Coordinator tests use HA API stubs; actual HA entity registry, service authorization, tracker lifecycle and recorder behavior still require native HA validation. No routing changes, no new production modules or dependencies.
