@@ -414,3 +414,12 @@ def test_late_resource_failure_reduces_next_refresh_batch(tmp_path,monkeypatch):
     distant=tuple((y,x+20) for y,x in keys)
     assert all(r is not None for _,r,_ in provider.get_many(distant))
     assert max(remote.sizes[3:])<=6
+
+
+def test_html_gateway_response_is_classified_without_body_disclosure(tmp_path,monkeypatch,caplog):
+    payload=b'<!DOCTYPE html><html>private query details</html>'
+    monkeypatch.setattr(overpass,'urlopen',lambda *a,**kw:Response(payload))
+    pool=overpass.OverpassPool(URLS[:1],overpass.Budget(tmp_path/'budget.json'))
+    with pytest.raises(overpass.FetchDeferred,match='overpass_unavailable'):pool.fetch_batch(KEYS)
+    assert 'non_json_html' in caplog.text and 'private query details' not in caplog.text
+    assert json.loads(pool.budget.path.read_text())[0][1]==len(payload)
