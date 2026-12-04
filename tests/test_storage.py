@@ -267,7 +267,8 @@ def test_old_pbf_tile_stays_in_memory_until_version_changes(tmp_path):
         version='fixture'
         def covers(self,bbox):return True
         def ready(self):return True
-        def tile(self,bbox,**kw):return raw
+        def tile_many(self,boxes,**kw):
+            for box in boxes:yield box,raw
     local=Local()
     class CountedProvider(TileProvider):
         calls=0

@@ -169,6 +169,7 @@ class SearchEngine:
                     if k in self.records or not remaining or area+tile_area(k)>max_area:continue
                     remaining-=1;batch.append(k);area+=tile_area(k)
                 if batch:
+                    mark('map_expansion')
                     loaded,error=self._acquire(batch,cache_only=cache_only,cancel=cancel,deadline=expansion_deadline)
                     if loaded:continue
                     reason=_prefer(reason,error)
@@ -274,9 +275,9 @@ class SearchEngine:
                 candidates.sort(key=lambda x:(x[0],meta.get('frontier_scores',{}).get(x[2],x[1]),x[2]))
             # Load a ranked frontier batch before rebuilding the CSR once.
             mark('map_expansion')
-            area=coverage.area;batch=[]
+            area=coverage.area;batch=[];limit=24 if self.provider.pbf_ready() else 8
             for priority,_,k in candidates:
-                if remaining<=0 or len(batch)>=8:break
+                if remaining<=0 or len(batch)>=limit:break
                 if mandatory and priority!=candidates[0][0]:break
                 if area+tile_area(k)>max_area+1e-8:continue
                 remaining-=1;batch.append(k);area+=tile_area(k)

@@ -93,15 +93,15 @@ def primitive(data,kinds=None,needed=None):
             elif k==2:
                 kv=packed(g,10);pos=0
                 for i,a,o in zip(deltas(packed(g,1)),deltas(packed(g,8)),deltas(packed(g,9)),strict=True):
-                    t={}
+                    keep=required(i);t={}
                     while pos<len(kv) and kv[pos]!=0:
                         if pos+1>=len(kv):raise ValueError('dense tags truncated')
-                        if kv[pos] in node_keys:t[strings[kv[pos]]]=strings[kv[pos+1]]
+                        if kv[pos] in node_keys:t[kv[pos]]=kv[pos+1]
                         pos+=2
                     if kv:
                         if pos>=len(kv):raise ValueError('dense tags unterminated')
                         pos+=1
-                    if required(i) or 'barrier' in t:yield node(i,a,o,t)
+                    if keep or any(strings[k]=='barrier' for k in t):yield node(i,a,o,{strings[k]:strings[v] for k,v in t.items()})
                 if pos!=len(kv):raise ValueError('extra dense tags')
             elif k==3:
                 t=tags(g)
@@ -208,12 +208,12 @@ def compact_coord(v):
 def coord(v):return v/10_000_000 if type(v) is int else v
 
 
-def rows_for(db,table,ids,column='id',cancel=None):
+def rows_for(db,table,ids,column='id',cancel=None,columns='*'):
     ids=tuple(ids)
     for i in range(0,len(ids),900):
         if cancel:cancel()
         part=ids[i:i+900]
-        yield from db.execute(f'select * from {table} where {column} in ('+','.join('?'*len(part))+')',part)
+        yield from db.execute(f'select {columns} from {table} where {column} in ('+','.join('?'*len(part))+')',part)
 
 
 def read_nodes(db,ids,cancel):
@@ -363,7 +363,7 @@ class PBFIndex:
                 while batch:=cursor.fetchmany(128):
                     if cancel:cancel()
                     decoded=[(i,set(unpack_refs(r))) for i,r in batch]
-                    found={i:(coord(a),coord(o)) for i,a,o,_ in rows_for(db,'nodes',{n for _,refs in decoded for n in refs},cancel=cancel)}
+                    found={i:(coord(a),coord(o)) for i,a,o in rows_for(db,'nodes',{n for _,refs in decoded for n in refs},cancel=cancel,columns='id,lat,lon')}
                     good=[];bad=[]
                     for i,refs in decoded:
                         if not refs or not refs<=found.keys():bad.append((i,));continue
