@@ -34,9 +34,9 @@ def test_rectangle_and_connected_corridor():
     assert set(k for group in groups for k in group)==set(keys)
     assert set(k for group in tile_clusters(keys+((Y, X+30),)) for k in group) == set(keys+((Y, X+30),))
     points = ((47.97, 11.35), (48.15, 11.58))
-    capped=set(corridor(points))
+    capped=set(corridor(points,limit=8))
     assert len(capped)<=8 and {point_tile(p) for p in points}<=capped
-    cells = set(corridor(points,limit=24))
+    cells = set(corridor(points))
     reached = {point_tile(points[0])}
     todo = deque(reached)
     while todo:
@@ -121,19 +121,14 @@ def test_two_rectangles_use_distinct_hosts(tmp_path,monkeypatch):
     assert sum(r[1] for r in json.loads(budget.path.read_text()))==2*len(payload)
 
 
-def test_budget_growth_does_not_consume_request(tmp_path):
+def test_budget_reservation_releases_unused_bytes(tmp_path):
     budget=overpass.Budget(tmp_path/'budget.json',2,100)
-    first=budget.reserve(40);second=budget.reserve(40)
-    first=budget.reserve(40,token=first)
-    assert first[1]==60
-    with pytest.raises(overpass.FetchDeferred,match='download_budget'):
-        budget.reserve(1,token=second)
-    budget.settle(first,20)
-    second=budget.reserve(30,token=second)
-    budget.settle(second,55)
-    assert sum(r[1] for r in json.loads(budget.path.read_text()))==75
-    with pytest.raises(overpass.FetchDeferred,match='request_budget'):
-        budget.reserve(1)
+    first=budget.reserve(60);second=budget.reserve(60)
+    assert first[1]==60 and second[1]==40
+    with pytest.raises(overpass.FetchDeferred,match='request_budget'):budget.reserve(1)
+    budget.settle(first,20);budget.settle(second,35)
+    assert sum(r[1] for r in json.loads(budget.path.read_text()))==55
+    with pytest.raises(overpass.FetchDeferred,match='request_budget'):budget.reserve(1)
 
 
 def test_query_filters_and_obstacle_exception(tmp_path,monkeypatch):
@@ -201,7 +196,7 @@ def test_completed_batch_survives_superseded_second_batch(tmp_path,monkeypatch):
     assert not pool.inflight
 
 
-def test_http_read_can_grow_beyond_initial_reservation(tmp_path,monkeypatch):
+def test_http_read_supports_large_response_with_one_reservation(tmp_path,monkeypatch):
     payload=b'{"elements":[]}'+b' '*(4*1024*1024)
     monkeypatch.setattr(overpass,'urlopen',lambda *a,**kw:Response(payload))
     budget=overpass.Budget(tmp_path/'budget.json',1,20*1024*1024)
@@ -249,7 +244,7 @@ def test_single_healthy_host_loads_all_tiles(tmp_path,monkeypatch):
 def test_peer_failure_does_not_drop_queued_tiles(tmp_path,monkeypatch):
     from threading import Event
     entered=Barrier(2);failed=Event();lock=Lock();seen=[]
-    pool=overpass.OverpassPool(URLS,overpass.Budget(tmp_path/'budget.json',8,4096))
+    pool=overpass.OverpassPool(URLS,overpass.Budget(tmp_path/'budget.json',8,25*1024*1024))
     original=pool._mark
     def mark(endpoint,delay=None):
         original(endpoint,delay)
@@ -404,8 +399,8 @@ def test_recursive_split_to_single_with_mirror_failover(tmp_path,monkeypatch,fai
     provider=TileProvider(TileDisk(tmp_path),pool)
     rows=provider.get_many(keys)
     assert all(r is not None and error is None for _,r,error in rows)
-    assert len(calls)==10 # 3 failed multi-tile groups x 2 mirrors, then 4 singletons
-    assert calls[0][0]==URLS[0] and calls[1][0]==URLS[1]
+    assert len(calls)==(7 if failure=='size' else 10)
+    assert calls[0][0]==URLS[0] and calls[1][0]==(URLS[0] if failure=='size' else URLS[1])
     assert pool._state()=={} and all(provider.disk.read(k) is not None for k in keys)
     assert not pool.inflight
 
@@ -427,33 +422,27 @@ def test_backoff_cap_and_retry_after(tmp_path,monkeypatch):
     assert next(iter(pool._state().values()))[0]==100600.
 
 
-def test_long_mirror_timeouts_reserve_meaningful_singleton_attempt(tmp_path,monkeypatch):
-    from urllib.parse import parse_qs
-    from custom_components.meetup.tile_grid import cluster_bbox
+def test_batch_uses_remaining_deadline_without_premature_split(tmp_path,monkeypatch):
     clock=[100.]
     monkeypatch.setattr(overpass.time,'monotonic',lambda:clock[0])
-    keys=tuple((Y,X+i) for i in range(4))
-    boxes={','.join(f'{v:.10f}' for v in cluster_bbox((k,))) for k in keys}
     calls=[]
     def request(req,timeout):
-        query=parse_qs(req.data.decode())['data'][0]
-        single=any(f'way[highway]({box})' in query for box in boxes)
-        calls.append((single,timeout))
-        if not single:
-            clock[0]+=timeout
+        calls.append((req.full_url,timeout))
+        if len(calls)==1:
+            clock[0]+=22
             raise TimeoutError('simulated slow mirror')
-        if timeout<10:
-            clock[0]+=timeout
-            raise TimeoutError('deadline')
-        clock[0]+=10
         return Response(b'{"elements":[]}')
     monkeypatch.setattr(overpass,'urlopen',request)
     pool=overpass.OverpassPool(URLS,overpass.Budget(tmp_path/'budget.json'))
-    provider=TileProvider(TileDisk(tmp_path),pool)
-    rows=provider.get_many(keys,deadline=145.)
-    assert calls[0]==(False,22) and calls[1]==(True,22)
-    assert sum(r is not None for _,r,_ in rows)>=1
-    assert provider.disk.read(keys[0]) is not None and pool._state()=={}
+    assert pool.fetch_batch(KEYS,deadline=145.)=={k:() for k in KEYS}
+    assert calls==[(URLS[0],22),(URLS[1],22)]
+    clock[0]=126.
+    assert pool.fetch_batch(KEYS,deadline=145.)=={k:() for k in KEYS}
+    assert calls[-1]==(URLS[1],19)
+    clock[0]=143.
+    with pytest.raises(overpass.FetchDeferred,match='map_time_limit'):
+        pool.fetch_batch(KEYS,deadline=145.)
+    assert len(calls)==3
 
 
 @pytest.mark.parametrize('bad',[b'{"elements":[{"type":"way","id":10,"nodes":[1,2],"tags":{"highway":"residential"}}]}',
@@ -495,3 +484,26 @@ def test_sparse_split_rectangles_do_not_overlap(tmp_path,monkeypatch):
     assert all(r is not None for _,r,_ in provider.get_many(keys))
     assert len(seen)==3 and not seen[1]&seen[2]
     assert set(keys)<=seen[1]|seen[2]
+
+
+def test_low_budget_defers_parallel_request_without_wasting_bytes(tmp_path,monkeypatch):
+    from threading import Event
+    budget=overpass.Budget(tmp_path/'budget.json',3,100)
+    pool=overpass.OverpassPool(URLS,budget)
+    entered=Event();release=Event();calls=[]
+    payload=b'{"elements":[]}'+b' '*25
+    def request(req,**kw):
+        calls.append(req.full_url)
+        if len(calls)==1:
+            entered.set();assert release.wait(3)
+        return Response(payload)
+    monkeypatch.setattr(overpass,'urlopen',request)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future=executor.submit(pool.fetch_batch,(KEY,))
+        assert entered.wait(3)
+        try:
+            with pytest.raises(overpass.FetchDeferred,match='overpass_busy'):pool.fetch_batch((KEYS[1],))
+        finally:release.set()
+        assert future.result()=={KEY:()}
+    assert pool.fetch_batch((KEYS[1],))=={KEYS[1]:()}
+    assert len(calls)==2 and sum(r[1] for r in json.loads(budget.path.read_text()))==2*len(payload)

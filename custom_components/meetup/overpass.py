@@ -123,11 +123,11 @@ class OverpassPool:
                 state=self._state();now=time.time()
                 if state.get(sha256(endpoint.encode()).hexdigest(),[0,0])[0]>now:continue
                 if host in self.inflight or len(self.inflight)>=2:busy=True;continue
-                try:reservation=self.budget.reserve(self.max_response+65536)
+                try:reservation=self.budget.reserve(self.max_response+65537)
                 except FetchDeferred as exc:
                     if str(exc) in ('request_budget','download_budget') and self.inflight:raise FetchDeferred('overpass_busy') from None
                     raise
-                if self.inflight and reservation[1]<self.max_response+65536:
+                if self.inflight and reservation[1]<self.max_response+65537:
                     self.budget.settle(reservation,0);raise FetchDeferred('overpass_busy')
                 self.inflight.add(host);attempted.add(host)
             count=0;started=time.monotonic();outcome='cancelled'
