@@ -27,9 +27,10 @@ class _ObstacleGraph:
 
 class ConnectorGuard:
     def __init__(self,network):
-        self.segments=network.obstacles;self.index=SpatialIndex(_ObstacleGraph(self.segments))
+        self.segments=network.obstacles;self.index=None
     def permits(self,a,b):
         length=distance(a,b)
         if length<=1e-7:return True
+        if self.index is None:self.index=SpatialIndex(_ObstacleGraph(self.segments))
         mid=interpolate(a,b,.5)
         return not any(intersects(a,b,*self.segments[e]) for e,*_ in self.index.radius(mid,length/2+1e-4))

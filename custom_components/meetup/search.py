@@ -35,7 +35,7 @@ class SearchEngine:
         self.provider=provider;self.prepared=prepared;self.client=traffic_client
         self.records={};self._invalidate_graph_memos();self.last_together=False;self.previous_point=None;self.previous_modes=None;self.previous_vehicle={};self.map_span=None;self.near_groups=();self.group_sources=();self.witness_tiles=set()
     def _invalidate_graph_memos(self):
-        self.key=None;self.network=None;self.guard=None;self.open_index=None;self.static_memo=None;self.proof_memo=None
+        self.key=None;self.network=None;self.guard=None;self.open_index=None;self.static_memo=None;self.proof_memo=None;self._prepared_dirty=False
     def clear(self):
         self.records.clear();self.provider.disk.protect(());self._invalidate_graph_memos();self.previous_point=None;self.previous_modes=None;self.previous_vehicle.clear();self.map_span=None;self.near_groups=();self.witness_tiles.clear();self.provider.disk.clear();self.provider.repair_after.clear();self.prepared.clear()
     def activate(self,cancel=None):
@@ -45,14 +45,13 @@ class SearchEngine:
         if cancel:cancel()
         mark('prepared_load')
         network=self.prepared.load(self.records)
-        if network is None:
+        dirty=network is None
+        if dirty:
             mark('graph_compile')
             network=compile_network(x for _,r in sorted(self.records.items()) for x in r.elements)
             if cancel:cancel()
-            mark('prepared_save')
-            self.prepared.save(self.records,network)
         mark('graph_activation')
-        self._invalidate_graph_memos();self.key=key;self.network=network;self.guard=ConnectorGuard(network);self.open_index=OpenIndex.build(network,Coverage(frozenset(self.records)))
+        self._invalidate_graph_memos();self.key=key;self.network=network;self.guard=ConnectorGuard(network);self.open_index=OpenIndex.build(network,Coverage(frozenset(self.records)));self._prepared_dirty=dirty
     def _static(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.):
         key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous,self.near_groups,tolerance)
         if self.static_memo and self.static_memo[0]==key:return self.static_memo[1]
@@ -293,6 +292,9 @@ class SearchEngine:
                 reason=_prefer(reason,error) or 'osm_unavailable'
                 blocked=True;continue
             self.map_span=max(self.map_span,span);reason=None
+        if self._prepared_dirty:
+            if cancel:cancel()
+            mark('prepared_save');self.prepared.save(self.records,self.network);self._prepared_dirty=False
         coverage=Coverage(frozenset(self.records))
         common=dict(map_cache_expired=any(r.source!='pbf' and not self.provider.current(r) for r in self.records.values()),search_pending=pending,search_area_km2=coverage.area,loaded_tiles=len(self.records),clean=self.network.clean,map_issues=self.network.issues,map_deferred=optional_stop,map_reason=reason,traffic_map_deferred=reason=='traffic_map_deferred')
         if result is None:
