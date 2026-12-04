@@ -33,16 +33,12 @@ class Trace:
 def _save(directory,report):
     with _LOCK:
         directory.mkdir(parents=True,exist_ok=True)
-        blocked=report['result'].get('route_available') is False
+        blocked=report['outcome']=='blocked'
         prefix='meetup-blocked-' if blocked else 'meetup-slow-'
         paths=sorted(directory.glob(prefix+'*.json'),reverse=True)
-        if blocked:
-            signature=lambda r:tuple(r.get('result',{}).get(k) for k in ('status','map_reason','traffic_reason','reason'))
-            for old in paths[:10]:
-                try:
-                    if time()-old.stat().st_mtime<300 and signature(json.loads(old.read_text()))==signature(report):return
-                except (OSError,ValueError):continue
-        path=directory/(prefix+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')+'-'+uuid4().hex[:8]+'.json')
+        signature='-'.join(report['result'].get(k,'') for k in ('status','map_reason','traffic_reason','reason','uncertainty_status')) if blocked else uuid4().hex[:8]
+        if blocked and any(p.name.endswith('-'+signature+'.json') and time()-p.stat().st_mtime<300 for p in paths):return
+        path=directory/(prefix+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')+'-'+signature+'.json')
         temporary=None
         try:
             with NamedTemporaryFile(mode='w',encoding='utf-8',dir=directory,prefix='.slow-',delete=False) as f:
@@ -63,7 +59,8 @@ def run_logged(fallback,calculate,*args,threshold=30.,pbf_state=None,details=Non
         raise
     finally:
         trace.mark('finished');_TRACE.reset(token);elapsed=trace.last-trace.started
-        if elapsed>=threshold or isinstance(result,dict) and result.get('route_available') is False:
+        if isinstance(result,dict) and 'route_available' in result and (not result['route_available'] or result.get('status') not in ('optimal_model','within_tolerance','co_located') or not result.get('within_tolerance')):outcome='blocked'
+        if elapsed>=threshold or outcome=='blocked':
             if elapsed>=threshold:_LOGGER.warning('Slow MeetUp calculation: %.1f s (%s)',elapsed,outcome)
             try:
                 report={'elapsed_seconds':elapsed,'outcome':outcome,'phases':trace.phases,'result':safe_result(result)}

@@ -130,3 +130,13 @@ def test_fast_blocked_log_deduplicates_rotates_and_can_be_disabled(tmp_path,monk
     assert len(list(directory.glob('meetup-blocked-*.json')))==10
     def forbidden():raise AssertionError('disabled logging must not read details or paths')
     assert slowlog.run_logged(forbidden,lambda:result,threshold=0,details=forbidden) is result
+
+
+@pytest.mark.parametrize('status,certified,blocked',[('estimate',False,True),('traffic_data_incomplete',False,True),('optimal_model',True,False),('within_tolerance',True,False),('co_located',True,False),('estimate',True,True)])
+def test_proof_blockers_are_logged_even_for_fast_runs(tmp_path,monkeypatch,status,certified,blocked):
+    monkeypatch.setattr(slowlog,'_MEDIA',tmp_path/'absent'/'meetup'/'slow-logs')
+    result=dict(route_available=True,status=status,within_tolerance=certified,map_reason='map_time_limit',conditional_gap_seconds=42)
+    slowlog.run_logged(lambda:tmp_path,lambda:result,threshold=30)
+    logs=list(tmp_path.glob('meetup-blocked-*.json'))
+    assert bool(logs)==blocked
+    if blocked:assert json.loads(logs[0].read_text())['result']==result

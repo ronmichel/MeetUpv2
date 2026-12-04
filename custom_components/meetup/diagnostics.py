@@ -1,6 +1,5 @@
 """Strict diagnostic allowlist. No source IDs, coordinates, keys, URLs or paths."""
 from math import isfinite
-from contextlib import nullcontext
 from .presentation import TRAFFIC_ERRORS,STATUS_OPTIONS
 
 _NUMBERS=frozenset(('travel_seconds','lower_bound_seconds','conditional_lower_seconds','conditional_gap_seconds','optimality_gap_seconds','traffic_lower_seconds','traffic_upper_seconds','traffic_model_gap_seconds','traffic_requests','loaded_tiles','missing_tiles','search_area_km2','settled_phase1','settled_phase2','grid_cells','uncertainty_scenarios','uncertainty_solves','time_uncertainty_seconds','meeting_accuracy_m','grouped_route_gap_seconds','graph_outside_lower_seconds','outside_lower_seconds','optimal_time_uncertainty_seconds'))
@@ -45,9 +44,7 @@ def safe_result(data):
 
 def acquisition_details(engine):
     provider=getattr(engine,'provider',None);pool=getattr(provider,'overpass',None);disk=getattr(provider,'disk',None)
-    with disk.lock if disk is not None else nullcontext():
-        cached=sum(1 for _ in disk.root.glob('*.json.gz')) if disk is not None else 0
-    return {'cached_tiles':cached,'overpass_attempts':pool.recent_attempts() if hasattr(pool,'recent_attempts') else []}
+    return {'cached_tiles':sum(1 for _ in disk.root.glob('*.json.gz')) if disk is not None else 0,'overpass_attempts':pool.recent_attempts() if hasattr(pool,'recent_attempts') else []}
 
 
 async def async_get_config_entry_diagnostics(hass,entry):

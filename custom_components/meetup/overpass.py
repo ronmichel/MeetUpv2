@@ -108,7 +108,7 @@ class OverpassPool:
                '(.hw;.bar;.r;way(r.r););out body qt;>;node._->.n;'
                f'(node.n[barrier];node.n[access];node.n[foot];node.n[motorcar];node.n[motor_vehicle];node.n[vehicle];node.n[kerb];node[barrier]({box});)->.tagged;'
                '.tagged out body qt;(.n;- .tagged;);out skel qt;')
-        failed=busy=oversized=False;attempted=set();timed_out=[]
+        failed=busy=False;attempted=set();split=[]
         for endpoint in self.endpoints:
             if cancel:cancel()
             timeout=self.timeout+4
@@ -120,8 +120,7 @@ class OverpassPool:
                 state=self._state();now=time.time()
                 if state.get(sha256(endpoint.encode()).hexdigest(),[0,0])[0]>now:continue
                 if host in self.inflight or len(self.inflight)>=2:busy=True;continue
-                allowance=self.max_response+65537
-                if self.inflight or len(self._available_hosts(state,now))>1:allowance=min(allowance,max(1,self.budget.bytes_limit//2))
+                allowance=min(self.max_response+65537,max(1,self.budget.bytes_limit//2)) if self.inflight or len(self._available_hosts(state,now))>1 else self.max_response+65537
                 try:reservation=self.budget.reserve(allowance)
                 except FetchDeferred as exc:
                     if str(exc) in ('request_budget','download_budget') and self.inflight:raise FetchDeferred('overpass_busy') from None
@@ -129,15 +128,13 @@ class OverpassPool:
                 if self.inflight and reservation[1]<allowance:
                     self.budget.settle(reservation,0);raise FetchDeferred('overpass_busy')
                 self.inflight.add(host);attempted.add(host)
-            count=0;started=time.monotonic();outcome='cancelled';content_type='unknown'
+            count=0;started=time.monotonic();outcome='cancelled';headers={}
             try:
                 q=f'[out:json][timeout:{min(self.timeout,max(1,int(timeout)-2))}];'+query
                 req=Request(endpoint,data=urlencode({'data':q}).encode(),headers={'User-Agent':'MeetUpv2/0.1','Accept':'application/json','Accept-Encoding':'gzip'})
                 with urlopen(req,timeout=timeout) as r:
                     raw=bytearray()
                     headers=getattr(r,'headers',{})
-                    mime=headers.get('Content-Type','').split(';',1)[0].strip().lower()
-                    content_type=mime if mime in ('application/json','text/html','text/plain','application/xml','text/xml','application/octet-stream') else 'other' if mime else 'unknown'
                     encoding=headers.get('Content-Encoding','').lower()
                     length=headers.get('Content-Length')
                     length=int(length) if length and length.isdigit() else None
@@ -156,50 +153,39 @@ class OverpassPool:
                         raw.extend(block);count=len(raw)
                         if count>wire_limit:raise FetchDeferred('response_limit')
                         if not block:break
-                    if length is not None and count!=length:raise ValueError('incomplete_overpass_response')
+                    if length is not None and count!=length:raise FetchDeferred('incomplete_overpass_response')
                 if encoding=='gzip':
                     with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:raw=stream.read(self.max_response+1)
                 elif encoding not in ('','identity'):raise ValueError('unsupported_response_encoding')
                 if len(raw)>self.max_response:raise FetchDeferred('response_limit')
                 body=json.loads(raw)
                 if isinstance(body,dict) and body.get('remark'):
-                    remark=str(body['remark']).lower()
-                    if any(x in remark for x in ('timed out','timeout','out of memory','memory limit','run out of memory')):
-                        outcome='resource_remark'
-                        if multi:oversized=True;timed_out.append(endpoint);continue
-                    else:outcome='remark'
-                    raise ValueError('incomplete_overpass_response')
+                    resource=any(x in str(body['remark']).lower() for x in ('timed out','timeout','out of memory','memory limit','run out of memory'))
+                    raise FetchDeferred('resource_remark' if resource else 'remark')
                 if not isinstance(body,dict) or not isinstance(body.get('elements'),list):raise FetchDeferred('incomplete_overpass_response')
                 # A successful HTTP exchange is not enough: validate closure first.
                 result=slice_tiles(body['elements'],keys)
-                for peer in timed_out:self._mark(peer,30)
+                for peer in split:self._mark(peer,30)
                 self._mark(endpoint);outcome='ok';return result
-            except HTTPError as exc:
-                code=exc.code;outcome=f'http_{code}'
-                retry=(exc.headers or {}).get('Retry-After')
-                if code==400:
-                    exc.close();raise FetchDeferred('overpass_query_error') from exc
-                if code==504 and not retry and multi:
-                    oversized=True;timed_out.append(endpoint)
-                else:self._mark(endpoint,retry_after(retry))
-                failed=True;exc.close()
-            except FetchDeferred as exc:
-                outcome=str(exc)
-                if outcome in ('response_limit','request_budget','download_budget','overpass_busy','map_time_limit','budget_ledger_error'):raise
-                self._mark(endpoint,30);failed=True
             except (OSError,ValueError,EOFError,zlib.error,HTTPException,KeyError,TypeError) as exc:
-                if outcome=='cancelled':outcome=type(exc).__name__
-                self._mark(endpoint,30);failed=True
+                retry=None
+                if isinstance(exc,HTTPError):
+                    outcome=f'http_{exc.code}';headers=exc.headers or {};retry=headers.get('Retry-After');exc.close()
+                    if exc.code==400:raise FetchDeferred('overpass_query_error') from exc
+                else:outcome=str(exc) if isinstance(exc,FetchDeferred) else type(exc).__name__
+                if outcome in ('response_limit','request_budget','download_budget','overpass_busy','map_time_limit','budget_ledger_error'):raise
+                if multi and not retry and outcome in ('http_504','resource_remark'):split.append(endpoint)
+                else:self._mark(endpoint,retry_after(retry));failed=True
                 if deadline is not None and time.monotonic()>=deadline:raise FetchDeferred('map_time_limit') from exc
             finally:
                 with self.budget.lock:
                     try:self.budget.settle(reservation,count)
                     finally:self.inflight.discard(host)
-                    elapsed=time.monotonic()-started
-                    self.attempts.append(dict(mirror=self.endpoints.index(endpoint)+1,outcome=outcome,content_type=content_type,wire_bytes=count,seconds=round(elapsed,3),tiles=len(keys)))
-                if outcome not in ('ok','cancelled','map_time_limit','download_budget','overpass_busy'):
-                    _LOGGER.warning('Overpass request: mirror=%d, outcome=%s, content_type=%s, wire_bytes=%d, seconds=%.3f',self.endpoints.index(endpoint)+1,outcome,content_type,count,elapsed)
-        raise FetchDeferred('response_limit' if oversized else 'overpass_busy' if busy else 'overpass_unavailable' if failed else 'overpass_cooldown')
+                    mime=headers.get('Content-Type','').split(';',1)[0].strip().lower()
+                    attempt=dict(mirror=self.endpoints.index(endpoint)+1,outcome=outcome,content_type=mime if mime in ('application/json','text/html','text/plain','application/xml','text/xml','application/octet-stream') else 'other' if mime else 'unknown',wire_bytes=count,seconds=round(time.monotonic()-started,3),tiles=len(keys))
+                    self.attempts.append(attempt)
+                if outcome not in ('ok','cancelled','map_time_limit','download_budget','overpass_busy'):_LOGGER.warning('Overpass request: %s',attempt)
+        raise FetchDeferred('response_limit' if split else 'overpass_busy' if busy else 'overpass_unavailable' if failed else 'overpass_cooldown')
 
 
 def slice_tiles(elements,keys):

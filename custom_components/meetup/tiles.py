@@ -110,7 +110,7 @@ class TileProvider:
 
     def current(self,record):
         if record.source=='pbf':return self.pbf_current(record)
-        return not (self.pbf_serves(record.key)) and time.time()-record.fetched<=self.ttl
+        return not self.pbf_serves(record.key) and time.time()-record.fetched<=self.ttl
 
     def _pbf_tiles(self,keys,*,cancel=None,deadline=None):
         if not keys:return
@@ -119,9 +119,7 @@ class TileProvider:
             eligible=takewhile(lambda _:deadline is None or time.monotonic()<deadline,boxes)
             with closing(self.pbf.tile_many(eligible,cancel=cancel)) as batch:
                 for box,row,version in batch:
-                    if row is None or isinstance(row,ValueError):
-                        _LOGGER.warning('Local PBF tile unavailable (%s); using Overpass fallback',str(row) if str(row) in ('incomplete_extract','incomplete_restriction_members') else 'outside_or_invalid')
-                        continue
+                    if row is None or isinstance(row,ValueError):_LOGGER.warning('Local PBF tile unavailable (%s)',str(row) if str(row) in ('incomplete_extract','incomplete_restriction_members') else 'outside_or_invalid');continue
                     record=TileRecord(boxes[box],row,time.time(),'pbf',version)
                     self.disk.write(record);yield record
         except (OSError,ValueError) as exc:
