@@ -125,7 +125,6 @@ class OverpassPool:
                 if left<=0:raise FetchDeferred('map_time_limit')
                 # Reserve one full singleton attempt; split rather than start
                 # another rectangle with an artificially tiny timeout.
-                if multi and left<timeout+8:raise FetchDeferred('response_limit')
                 timeout=min(timeout,left-(self.timeout+4) if multi else left)
             host=self.hosts[endpoint]
             if host in attempted:continue
@@ -133,6 +132,7 @@ class OverpassPool:
                 state=self._state();now=time.time()
                 if state.get(sha256(endpoint.encode()).hexdigest(),[0,0])[0]>now:continue
                 if host in self.inflight or len(self.inflight)>=2:busy=True;continue
+                if multi and timeout<8:raise FetchDeferred('response_limit')
                 # Divide the remaining byte budget only when another host
                 # can work concurrently. Reservations remain atomic.
                 free=self._available_hosts(state,now)
@@ -199,10 +199,8 @@ class OverpassPool:
             except FetchDeferred as exc:
                 outcome=str(exc)
                 if outcome in ('request_budget','download_budget','overpass_busy','map_time_limit','budget_ledger_error'):raise
-                if multi:oversized=True
-                else:
-                    if outcome!='response_limit':self._mark(endpoint,30)
-                    failed=True
+                if multi or outcome=='response_limit':oversized=True
+                else:self._mark(endpoint,30);failed=True
             except (OSError,ValueError,EOFError,zlib.error,HTTPException,KeyError,TypeError) as exc:
                 if outcome=='cancelled':outcome=type(exc).__name__
                 if deadline is not None and time.monotonic()>=deadline:raise FetchDeferred('map_time_limit') from exc
