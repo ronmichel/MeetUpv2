@@ -125,17 +125,18 @@ def cluster_bbox(keys):
 
 
 def tile_clusters(keys,max_tiles=12):
-    """Greedy ranked rectangles; limit downloaded area and avoid dateline wrap."""
+    """Ranked rectangles; choose all requested cells inside each candidate box."""
     pending=list(dict.fromkeys(keys))
     while pending:
-        group=[pending.pop(0)]
-        for k in pending[:]:
-            cells=group+[k]
-            ys,xs=zip(*cells)
-            area=(max(ys)-min(ys)+1)*(max(xs)-min(xs)+1)
-            if area<=max_tiles and area<=1.3*len(cells):
-                group.append(k);pending.remove(k)
-        yield tuple(group)
+        y,x=pending[0];best=[pending[0]];best_area=1
+        for yy,xx in pending[1:]:
+            a,b=sorted((y,yy));c,d=sorted((x,xx));area=(b-a+1)*(d-c+1)
+            if area>max_tiles:continue
+            group=[k for k in pending if a<=k[0]<=b and c<=k[1]<=d]
+            if area<=1.3*len(group) and (len(group),-area)>(len(best),-best_area):
+                best,best_area=group,area
+        yield tuple(best)
+        pending=[k for k in pending if k not in best]
 
 
 def corridor(points,limit=24):
