@@ -11,7 +11,7 @@ from dataclasses import dataclass,replace
 from heapq import heappop,heappush
 from itertools import combinations
 from math import floor,inf,isfinite,sqrt
-from .tile_grid import CAR_CAP,R,distance,interpolate,vector,cross,dot,unit
+from .tile_grid import R,distance,interpolate,vector,cross,dot,unit
 from .csr_overlay import TransferOverlay
 from .ride_adapter import CarTaxiAdapter
 from .zone_approach import TargetSnap

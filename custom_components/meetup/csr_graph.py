@@ -1,7 +1,8 @@
 """Dense integer topology, OSM compilation and spatial index."""
 from array import array
 from dataclasses import dataclass
-from math import isfinite
+from math import isfinite,sqrt
+from itertools import chain
 from .tile_grid import CAR_CAP,R,distance,project,vector
 
 FWD,BWD,STOP,GPS,UNRESTRICTED=1,2,4,8,16
@@ -9,10 +10,11 @@ ROADS=('motorway','motorway_link','trunk','trunk_link','primary','primary_link',
 SPEEDS=(120,60,100,60,80,50,70,50,60,40,50,30,7,20,15,30)
 FOOT=set(ROADS)-{'motorway','motorway_link'}|{'footway','path','pedestrian','steps','cycleway','bridleway','corridor','crossing'}
 HIGHWAYS=frozenset(ROADS)|FOOT
-DENIED={'no','private','customers','permit','delivery','agricultural','forestry','use_sidepath'}
 ALLOW={'yes','designated','permissive','official','destination'}
 BARRIERS={'wall','fence','hedge','guard_rail','retaining_wall','jersey_barrier','city_wall','ditch','chain','block'}
 ACCESS_KEYS={'walk':('foot','access'),'car':('motorcar','motor_vehicle','vehicle','access')}
+PASSABLE={'car':{'entrance','cattle_grid','kerb','toll_booth','border_control'}}
+PASSABLE['walk']=PASSABLE['car']|{'bollard','cycle_barrier','stile','kissing_gate'}
 
 def selected_way(tags):
     return (tags.get('highway') in HIGHWAYS or tags.get('barrier') in BARRIERS
@@ -61,9 +63,8 @@ def blocked_node(tags,mode):
     barrier=tags.get('barrier');keys=ACCESS_KEYS[mode]
     if not tags:return False
     if barrier in BARRIERS or tags.get('locked')=='yes' and barrier or has_conditional(tags,keys) or not accessible(tags,mode):return True
-    passable={'entrance','cattle_grid','kerb','toll_booth','border_control'}|({'bollard','cycle_barrier','stile','kissing_gate'} if mode=='walk' else set())
     explicit=next((tags[k] for k in keys if k in tags),None) in ALLOW
-    return bool(barrier and barrier not in passable and not explicit or mode=='car' and barrier=='kerb' and tags.get('kerb')=='raised' and not explicit)
+    return bool(barrier and barrier not in PASSABLE[mode] and not explicit or mode=='car' and barrier=='kerb' and tags.get('kerb')=='raised' and not explicit)
 
 def speed(tags,forward):
     base=SPEEDS[ROADS.index(tags['highway'])]
@@ -145,8 +146,11 @@ class SpatialIndex:
     """Flat BVH arrays; the complete index is included in binary snapshots."""
     ARRAY_NAMES=('lo','hi','left','right','offset','count','edges')
     def __init__(self,graph,previous=None):
-        from math import sqrt
-        self.graph=graph;self.lo=array('d');self.hi=array('d');self.left=array('i');self.right=array('i')
+        self.graph=graph
+        if previous is not None and len(graph.edge_len)==len(previous.graph.edge_len):
+            for name in self.ARRAY_NAMES:setattr(self,name,getattr(previous,name))
+            self.root=previous.root;self._joins=getattr(previous,'_joins',0);return
+        self.lo=array('d');self.hi=array('d');self.left=array('i');self.right=array('i')
         self.offset=array('I');self.count=array('I');self.edges=array('I');boxes=[]
         # Bound the depth of append-only BVH joins; periodically compact.
         if previous is not None and getattr(previous,'_joins',0)>=8:previous=None
@@ -189,18 +193,14 @@ class SpatialIndex:
             return node
         self.root=build(0,len(boxes));self._joins=0
         if previous is not None and previous.root>=0:
-            if self.root<0:
-                for name in self.ARRAY_NAMES:setattr(self,name,getattr(previous,name))
-                self.root=previous.root;self._joins=getattr(previous,'_joins',0)
-            else:
-                a,b=previous,self;shift=1+len(a.left);offset=len(a.edges)
-                lo=[min(x,y) for x,y in zip(a.lo[:3],b.lo[:3])];hi=[max(x,y) for x,y in zip(a.hi[:3],b.hi[:3])]
-                for name in ('left','right'):
-                    root=1 if name=='left' else shift
-                    setattr(self,name,array('i',[root])+array('i',(x+1 if x>=0 else -1 for x in getattr(a,name)))+array('i',(x+shift if x>=0 else -1 for x in getattr(b,name))))
-                self.lo=array('d',lo)+a.lo+b.lo;self.hi=array('d',hi)+a.hi+b.hi
-                self.offset=array('I',[0])+a.offset+array('I',(x+offset for x in b.offset));self.count=array('I',[0])+a.count+b.count;self.edges=a.edges+b.edges
-                self.root=0;self._joins=getattr(previous,'_joins',0)+1
+            a,b=previous,self;shift=1+len(a.left);offset=len(a.edges)
+            lo=[min(x,y) for x,y in zip(a.lo[:3],b.lo[:3])];hi=[max(x,y) for x,y in zip(a.hi[:3],b.hi[:3])]
+            for name in ('left','right'):
+                root=1 if name=='left' else shift
+                setattr(self,name,array('i',[root])+array('i',(x+1 if x>=0 else -1 for x in getattr(a,name)))+array('i',(x+shift if x>=0 else -1 for x in getattr(b,name))))
+            self.lo=array('d',lo)+a.lo+b.lo;self.hi=array('d',hi)+a.hi+b.hi
+            self.offset=array('I',[0])+a.offset+array('I',(x+offset for x in b.offset));self.count=array('I',[0])+a.count+b.count;self.edges=a.edges+b.edges
+            self.root=0;self._joins=getattr(previous,'_joins',0)+1
     @classmethod
     def restore(cls,graph,values):
         obj=cls.__new__(cls);obj.graph=graph
@@ -265,8 +265,8 @@ def car_restriction(tags):
 
 _ACCESS_TAGS=frozenset(k+s for k in ('access','foot','motorcar','motor_vehicle','vehicle') for s in ('',':forward',':backward',':conditional',':forward:conditional',':backward:conditional'))
 _NODE_TAGS=frozenset(('barrier','kerb','locked'))|_ACCESS_TAGS
-_WAY_TAGS=frozenset(('highway','barrier','access','foot','motorcar','motor_vehicle','vehicle','motorroad','area',
-                     'maxspeed','maxspeed:forward','maxspeed:backward','oneway','oneway:foot','junction','stopping',
+_WAY_TAGS=frozenset(('highway','barrier','motorroad','area',
+                     'maxspeed','maxspeed:forward','maxspeed:backward','junction','stopping',
                      'parking:both','parking:left','parking:right','parking:condition:both','service','indoor','parking:condition:left','parking:condition:right','parking','stopping:conditional','parking:both:conditional','parking:left:conditional','parking:right:conditional','maxspeed:conditional','maxspeed:forward:conditional','maxspeed:backward:conditional'))|_ACCESS_TAGS|frozenset(k+s for k in ('oneway','oneway:foot','oneway:motorcar','oneway:motor_vehicle','oneway:vehicle') for s in ('',':conditional'))
 
 
@@ -281,25 +281,25 @@ def routing_element(x):
 def compile_network(elements,previous=None):
     """Compile complete OSM ways; unsupported restrictions fail closed locally."""
     tables={k:dict(v) for k,v in previous._raw_tables.items()} if previous is not None else {k:{} for k in ('node','way','relation')}
-    nodes,ways,relations=(tables[k] for k in ('node','way','relation'));issues=list(previous.issues) if previous is not None else [];new_ways=set()
+    nodes,ways,relations=(tables[k] for k in ('node','way','relation'));issues=set(previous.issues) if previous is not None else set();new_ways=set();new_nodes=[]
     for x in elements:
         kind=x.get('type');table=tables.get(kind)
         if table is None:continue
         k=x['id']
-        if kind=='way' and k not in table:new_ways.add(k)
+        if k not in table:
+            if kind=='way':new_ways.add(k)
+            elif kind=='node':new_nodes.append(k)
         old=table.setdefault(k,x)
         if old is not x and old!=x and routing_element(old)!=routing_element(x):
             if previous is not None:raise ValueError('graph_delta_conflict')
-            issues.append('conflicting_'+kind)
-    lengths={}
+            issues.add('conflicting_'+kind)
+    new_ways=sorted(new_ways);lengths={}
     def graph_data(mode):
         ids=array('q');lat=array('d');lon=array('d');u=array('I');v=array('I');length=array('d');flags=array('B');way=array('q');lookup={};synthetic=-1
-        old=previous.walk if previous is not None and mode=='walk' else previous.car if previous is not None else None
+        old=getattr(previous,mode) if previous is not None else None
         if old is not None:
             ids,lat,lon,u,v,length,way=(array(getattr(old,k).typecode,getattr(old,k)) for k in ('osm_id','lat','lon','edge_u','edge_v','edge_len','edge_way'))
-            flags=array('B',old.edge_flags) if mode=='walk' else array('B',[0])*len(u)
-            if mode=='car':
-                for e,f in zip(old.arc_edge,old.arc_flags):flags[e]|=FWD if f&FWD else BWD
+            if mode=='walk':flags=array('B',old.edge_flags)
             lookup={n:i for i,n in enumerate(ids) if n>=0};synthetic=min(0,min(ids,default=0))-1
         def add(n):
             nonlocal synthetic
@@ -309,15 +309,15 @@ def compile_network(elements,previous=None):
             if closed:synthetic-=1
             else:lookup[n]=j
             return j
-        for wid in sorted(new_ways):
+        for wid in new_ways:
             w=ways[wid]
             t=w.get('tags',{});road=t.get('highway');ns=w.get('nodes',[])
             if road not in (FOOT if mode=='walk' else ROADS) or t.get('indoor')=='yes' or t.get('barrier') in BARRIERS:continue
             if mode=='car' and (road=='track' or t.get('service') in ('driveway','emergency_access')) and not any(t.get(k) in ALLOW for k in ACCESS_KEYS['car'] if road!='track' or k!='access'):continue
             if mode=='walk' and (t.get('motorroad')=='yes' or road in ('motorway','motorway_link')):continue
             if t.get('area')=='yes' and not (mode=='walk' and road in ('pedestrian','footway') and len(ns)>=4 and ns[0]==ns[-1]):continue
-            if mode=='car' and next((t[k] for k in ('motorcar','motor_vehicle','vehicle','access') if k in t),'yes')=='destination':issues.append('destination_access_approximated')
-            if any(n not in nodes for n in ns):issues.append('missing_node');continue
+            if mode=='car' and next((t[k] for k in ('motorcar','motor_vehicle','vehicle','access') if k in t),'yes')=='destination':issues.add('destination_access_approximated')
+            if any(n not in nodes for n in ns):issues.add('missing_node');continue
             f=directions(t,mode=='walk')
             if not f:continue
             ds=lengths.pop(wid,None)
@@ -345,7 +345,7 @@ def compile_network(elements,previous=None):
         ae,au,av,al,at,ar,af=(array(getattr(previous.car,k).typecode,getattr(previous.car,k)) for k in ('arc_edge','arc_u','arc_v','arc_len','arc_base_time','arc_road','arc_flags'))
     last_way=None
     for e in range(start,len(cu)):
-        u,v,d,f,wid=cu[e],cv[e],cd[e],cf[e],cw[e]
+        u,v,d,f,wid=cu[e],cv[e],cd[e],cf[e-start],cw[e]
         if wid!=last_way:
             last_way=wid;t=ways[wid].get('tags',{});road=t['highway'];road_index=ROADS.index(road)
             stop=road not in ('motorway','motorway_link','trunk','trunk_link') and t.get('motorroad')!='yes' and t.get('junction') not in ('roundabout','circular') and t.get('service') not in ('driveway','emergency_access') and not any((k.startswith(('parking','stopping')) and (v in ('no','none','no_stopping','no_stopping_zone') or k.endswith(':conditional'))) for k,v in t.items())
@@ -367,7 +367,7 @@ def compile_network(elements,previous=None):
         if not kind and conditional:kind=conditional.split('@',1)[0].strip()
         if len(fr)==1 and len(to)==1 and len(via)==1 and via[0].get('type')=='node' and kind.startswith(('no_','only_')):
             rules.setdefault((fr[0],via[0]['ref']),[]).append((kind,to[0]))
-            if conditional:issues.append('conditional_restriction_conservative')
+            if conditional:issues.add('conditional_restriction_conservative')
             continue
         via_ways=[m['ref'] for m in via if m.get('type')=='way']
         if via_ways and kind.startswith('no_'):
@@ -380,10 +380,10 @@ def compile_network(elements,previous=None):
             for v in via_ways:junctions.update(ways.get(v,{}).get('nodes',()))
             for f in fr:
                 blocked.update((f,n) for n in junctions.intersection(ways.get(f,{}).get('nodes',())))
-        issues.append('unsupported_restriction')
+        issues.add('unsupported_restriction')
     turns=[];turn_base=old_car if old_car is not None and len(relations)==len(previous._raw_tables['relation']) and 'unsupported_restriction' not in issues else None
     changed={a for n in set(au[old_arcs:]) for a in row(io,ia,n) if a<old_arcs} if turn_base is not None else ()
-    incoming=(*sorted(changed),*added) if turn_base is not None else range(len(av))
+    incoming=chain(sorted(changed),added) if turn_base is not None else range(len(av))
     for a in incoming:
         n=av[a]
         fw=cw[ae[a]];key=(fw,ci[n])
@@ -418,13 +418,17 @@ def compile_network(elements,previous=None):
     car=CarCSR(ci,cl,co,cu,cv,cd,cw,ae,au,av,al,at,ar,af,*extend(len(ae),turns,turn_base,('turn_offsets','turn_targets')),*extend(len(ae),turns,turn_base,('turn_rev_offsets','turn_rev_targets'),True),oo,oa,io,ia,eo,ea,array('i',(rank.get(root(i),-1) for i in range(len(ci)))),array('d',(totals[r] for r in ordered)),0 if ordered else -1)
     wmap={n:i for i,n in enumerate(wi) if n>=0};cmap={n:i for i,n in enumerate(ci) if n>=0}
     w2c=array('i',(cmap.get(n,-1) for n in wi));c2w=array('i',(wmap.get(n,-1) for n in ci))
-    shared={(ww[e],min(u,v),max(u,v)):e for e,(u,v) in enumerate(zip(wu,wv))}
-    c2e=array('i');same=array('B')
-    for e,(u,v) in enumerate(zip(cu,cv)):
-        a,b=c2w[u],c2w[v];j=shared.get((cw[e],min(a,b),max(a,b)),-1) if min(a,b)>=0 else -1
+    start_w=len(old_walk.edge_len) if old_walk is not None else 0;start_c=len(old_car.edge_len) if old_car is not None else 0
+    shared={(ww[e],min(wu[e],wv[e]),max(wu[e],wv[e])):e for e in range(start_w,len(wu))}
+    c2e=array('i',previous.car_to_walk_edge) if previous is not None else array('i');same=array('B',previous.car_to_walk_same_dir) if previous is not None else array('B')
+    for e in range(start_c,len(cu)):
+        a,b=c2w[cu[e]],c2w[cv[e]];j=shared.get((cw[e],min(a,b),max(a,b)),-1) if min(a,b)>=0 else -1
         c2e.append(j);same.append(int(j>=0 and wu[j]==a))
     obstacles=list(previous.obstacles) if previous is not None else []
-    obstacles.extend((p,p) for n,x in nodes.items() if (previous is None or n not in previous._raw_tables['node']) and blocked_node(x.get('tags',{}),'walk') for p in [(x['lat'],x['lon'])])
+    for n in new_nodes:
+        x=nodes[n]
+        if blocked_node(x.get('tags',{}),'walk'):
+            p=x['lat'],x['lon'];obstacles.append((p,p))
     for wid in new_ways:
         w=ways[wid]
         t=w.get('tags',{});ns=w.get('nodes',[])
@@ -433,7 +437,7 @@ def compile_network(elements,previous=None):
                 if a in nodes and b in nodes:obstacles.append(((nodes[a]['lat'],nodes[a]['lon']),(nodes[b]['lat'],nodes[b]['lon'])))
     wi=SpatialIndex(walk,previous.walk_index) if previous is not None else None
     ci=SpatialIndex(car,previous.car_index) if previous is not None else None
-    network=CSRNetwork(walk,car,w2c,c2w,c2e,same,not any(i.startswith('conflicting_') or i=='missing_node' for i in issues),tuple(sorted(set(issues))),tuple(obstacles),wi,ci)
+    network=CSRNetwork(walk,car,w2c,c2w,c2e,same,not any(i.startswith('conflicting_') or i=='missing_node' for i in issues),tuple(sorted(issues)),tuple(obstacles),wi,ci)
     network._raw_tables=tables
     if previous is not None:network._walk_resume=getattr(previous,'_walk_resume',None)
     return network

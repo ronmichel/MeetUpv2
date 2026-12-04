@@ -190,13 +190,13 @@ class OverpassPool:
 
 def slice_tiles(elements,keys):
     """Select complete ways, touching restrictions, and their full node closure."""
-    nodes={};ways={};relations={}
+    nodes={};ways={};relations={};tables={'node':nodes,'way':ways,'relation':relations}
     for element in elements:
         if not isinstance(element,dict):raise FetchDeferred('incomplete_overpass_response')
-        table={'node':nodes,'way':ways,'relation':relations}.get(element.get('type'))
+        table=tables.get(element.get('type'))
         if table is None:raise FetchDeferred('incomplete_overpass_response')
         k=element['id'];old=table.get(k)
-        if old is not None and routing_element(old)!=routing_element(element):raise FetchDeferred('conflicting_batch_element')
+        if old is not None and old!=element and routing_element(old)!=routing_element(element):raise FetchDeferred('conflicting_batch_element')
         table[k]=element
     if any(not isinstance(way.get('nodes'),list) for way in ways.values()) or any(not isinstance(r.get('members'),list) for r in relations.values()):raise FetchDeferred('incomplete_overpass_response')
     coords={i:(n['lon'],n['lat']) for i,n in nodes.items()}
