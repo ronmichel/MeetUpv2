@@ -125,18 +125,23 @@ def cluster_bbox(keys):
 
 
 def tile_clusters(keys,max_tiles=12):
-    """Ranked rectangles; choose all requested cells inside each candidate box."""
-    pending=list(dict.fromkeys(keys))
+    """Ranked non-overlapping rectangles, with at most 30% extra cells."""
+    pending=dict.fromkeys(keys);used=set()
     while pending:
-        y,x=pending[0];best=[pending[0]];best_area=1
-        for yy,xx in pending[1:]:
-            a,b=sorted((y,yy));c,d=sorted((x,xx));area=(b-a+1)*(d-c+1)
-            if area>max_tiles:continue
-            group=[k for k in pending if a<=k[0]<=b and c<=k[1]<=d]
-            if area<=1.3*len(group) and (len(group),-area)>(len(best),-best_area):
-                best,best_area=group,area
-        yield tuple(best)
-        pending=[k for k in pending if k not in best]
+        y,x=next(iter(pending));best={(y,x)};best_count=1
+        for h in range(1,max_tiles+1):
+            for w in range(1,max_tiles//h+1):
+                for a in range(y-h+1,y+1):
+                    for b in range(x-w+1,x+1):
+                        if a<0 or b<0 or a+h>N or b+w>N:continue
+                        cells={(i,j) for i in range(a,a+h) for j in range(b,b+w)}
+                        count=len(cells.intersection(pending))
+                        if not cells&used and len(cells)<=1.3*count and (count,-len(cells))>(best_count,-len(best)):
+                            best,best_count=cells,count
+        group=tuple(k for k in pending if k in best)
+        yield group
+        used.update(best)
+        for k in group:pending.pop(k)
 
 
 def corridor(points,limit=24):
