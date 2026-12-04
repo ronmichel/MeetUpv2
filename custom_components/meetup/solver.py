@@ -173,7 +173,7 @@ def _grid(overlay,labels,sources,U,*,cell=250.,budget=60000,cancel=None):
     return meters,len(cells)
 
 
-def first_exit_lower(network,index,sources,target,U,*,max_visits=None,cancel=None,per_source=False,exit_scores=None):
+def first_exit_lower(network,index,sources,target,U,*,max_visits=None,cancel=None,per_source=False,exit_scores=None,two_sided=False):
     """Conditional first-incidence bound; optional cell scores are ranking only."""
     from .csr_graph import UNRESTRICTED,row
     from .tile_grid import point_tile
@@ -186,13 +186,13 @@ def first_exit_lower(network,index,sources,target,U,*,max_visits=None,cancel=Non
     for n in index.car:opened[nw+n]=1
     split_walk={n for e,fs in overlay.splits['walk'].items() if len(fs)>2 for n in w.endpoints(e)}
     air=array('d',[-1.])*size if target is not None else None
-    caps=[s.walking_mps if s.mode=='walking' else CAR_CAP for s in sources];results=[]
+    caps=[s.walking_mps if s.mode=='walking' else CAR_CAP for s in sources];results=[];reverse={}
     for i,src in enumerate(sources):
         allow_walk=src.mode!='car' or target is not None
         allow_car=src.mode!='walking'
         if not (allow_walk and index.walk or allow_car and index.car):
             results.append(inf);continue
-        labels=array('d',[inf])*size;heap=[];best=U;visits=0
+        labels=array('d',[inf])*size;heap=[];best=U;visits=0;first=[];complete=True
         def offer(kind,n,t):
             k=n if kind=='walk' else nw+n
             if t>=labels[k] or t>=U+EPS:return
@@ -200,13 +200,13 @@ def first_exit_lower(network,index,sources,target,U,*,max_visits=None,cancel=Non
             if air is not None:
                 if air[k]<0:air[k]=distance(overlay.point(kind,n),target.point)*(1-1e-9)
                 f+=air[k]/(src.walking_mps if kind=='walk' and src.mode!='taxi' else caps[i])
-            if f<(U if exit_scores is not None else best)+EPS:labels[k]=t;heappush(heap,(f,t,k))
+            if f<(U if exit_scores is not None or two_sided else best)+EPS:labels[k]=t;heappush(heap,(f,t,k))
         for a in src.roots:offer(a.graph,overlay.node(a),a.seconds)
         while heap:
             f,t,k=heappop(heap)
             if t!=labels[k]:continue
-            if f>=(U if exit_scores is not None else best):break
-            if visits>=max_visits:best=min(best,f);break
+            if f>=(U if exit_scores is not None or two_sided else best):break
+            if visits>=max_visits:best=min(best,f);complete=False;break
             visits+=1
             if cancel and visits%128==0:cancel()
             kind,n=('walk',k) if k<nw else ('car',k-nw)
@@ -215,6 +215,7 @@ def first_exit_lower(network,index,sources,target,U,*,max_visits=None,cancel=Non
                 if target is None:
                     f=max(t,max(((v*t+max(0.,distance(p,s.point)-s.free_radius)*(1-1e-9))/(v+caps[j]) for j,s in enumerate(sources) if i!=j),default=0.))
                 best=min(best,f)
+                if two_sided and target is not None:first.append((p,t))
                 if exit_scores is not None:
                     for cell in {point_tile((p[0]+a,p[1]+b)) for a in (-2e-6,2e-6) for b in (-2e-6,2e-6)}:
                         if cell in exit_scores:exit_scores[cell][i]=min(exit_scores[cell][i],f)
@@ -237,11 +238,21 @@ def first_exit_lower(network,index,sources,target,U,*,max_visits=None,cancel=Non
                 if allow_walk:
                     j=overlay.other(kind,n)
                     if j>=0:offer('walk',j,t)
+        if two_sided and target is not None and complete and best<U:
+            # Reverse relaxation includes every legal suffix, even if its
+            # transfer/turn state differs from the forward prefix.
+            key=src.walking_mps,allow_car
+            if key not in reverse:
+                reverse[key]=fixed_potential(overlay,target,src.walking_mps,limit=size,cancel=cancel,allow_car=allow_car)
+            field=reverse[key]
+            last=[(overlay.point(kind,n),field(kind,n)) for kind,ns in (('walk',index.walk),('car',index.car)) if kind=='walk' or allow_car for n in ns]
+            from .bounds import attachment_pair_lower
+            best=max(best,attachment_pair_lower(first,last,caps[i],U,cancel))
         results.append(best)
     return tuple(results) if per_source else min(results,default=inf)
 
 
-def fixed_potential(overlay,target,speed,*,limit=250000,cancel=None):
+def fixed_potential(overlay,target,speed,*,limit=250000,cancel=None,allow_car=True):
     """Relaxed directed union of both profiles; permits unlimited switches.
 
     All real routes are included, turn and stop constraints are relaxed,
@@ -253,7 +264,8 @@ def fixed_potential(overlay,target,speed,*,limit=250000,cancel=None):
     def offer(s,t):
         if t<values[s]:values[s]=t;heappush(heap,(t,s))
     for a in target.walk:offer(overlay.node(a),a.meters/speed*(1-1e-9))
-    for a in target.exact_car+target.parking_cuts:offer(w+overlay.node(a),a.meters/speed*(1-1e-9))
+    if allow_car:
+        for a in target.exact_car+target.parking_cuts:offer(w+overlay.node(a),a.meters/speed*(1-1e-9))
     while heap and settled<limit:
         t,s=heappop(heap)
         if t!=values[s]:continue
@@ -261,7 +273,7 @@ def fixed_potential(overlay,target,speed,*,limit=250000,cancel=None):
         if cancel and settled%128==0:cancel()
         if s<w:
             other=overlay.other('walk',s)
-            if other>=0:offer(w+other,t)
+            if allow_car and other>=0:offer(w+other,t)
             for v,_,length,_,_ in overlay.walk_edges(s,reverse=True):offer(v,t+length/speed*(1-1e-9))
         else:
             u=s-w;other=overlay.other('car',u)

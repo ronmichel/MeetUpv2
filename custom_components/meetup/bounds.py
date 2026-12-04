@@ -6,8 +6,8 @@ certificate from a selected snap/finite transfer model alone.
 """
 from dataclasses import dataclass
 from bisect import bisect_right
-from math import inf,ceil,isfinite,radians,cos,floor
-from .tile_grid import CAR_CAP,R,N,SAFETY,distance,interpolate,strictly_covered,point_tile,tile_bbox
+from math import inf,ceil,isfinite,radians,cos,floor,sqrt
+from .tile_grid import CAR_CAP,R,N,SAFETY,distance,interpolate,strictly_covered,point_tile,tile_bbox,vector
 from .csr_graph import row
 
 
@@ -62,6 +62,25 @@ class OpenIndex:
         return cls(*(tuple(i for i,(lat,lon) in enumerate(zip(g.lat,g.lon)) if not covered(lat,lon)) for g in (network.walk,network.car)))
 
 
+def attachment_pair_lower(first,last,cap,horizon,cancel=None):
+    """Minimum relaxed prefix + chord + suffix over conservative cell boxes."""
+    def group(entries):
+        cells={}
+        for p,t in entries:
+            if t>=horizon:continue
+            v=vector(p);k=tuple(floor(x*R/500.) for x in v)
+            old=cells.get(k,(inf,v,v));cells[k]=(min(t,old[0]),tuple(map(min,zip(v,old[1]))),tuple(map(max,zip(v,old[2]))))
+        return sorted(cells.values())
+    right=group(last);best=horizon
+    for i,(t,lo,hi) in enumerate(group(first)):
+        if cancel and i%64==0:cancel()
+        for u,a,b in right:
+            if t+u>=best:break
+            d=R*sqrt(sum(max(x-y,z-w,0.)**2 for x,y,z,w in zip(lo,b,a,hi)))
+            best=min(best,t+u+max(0.,d-1e-5)/cap)
+    return best
+
+
 def outside_graph_lower(network,index,sources,target,*,result=None,max_visits=None,cancel=None,per_source=False,free_radii=None,exit_scores=None):
     """Conditional first-new-incidence relaxation; visits only open rows.
 
@@ -70,7 +89,21 @@ def outside_graph_lower(network,index,sources,target,*,result=None,max_visits=No
     """
     if target is not None and result is not None:
         from .solver import first_exit_lower
-        return first_exit_lower(network,index,sources,target,result.seconds,max_visits=max_visits,cancel=cancel,per_source=per_source,exit_scores=exit_scores),True
+        best=first_exit_lower(network,index,sources,target,result.seconds,max_visits=max_visits,cancel=cancel,per_source=per_source,exit_scores=exit_scores,two_sided=True)
+        # A new shared interior transfer can bypass either endpoint. Cover
+        # every open-open arc conservatively, including overhanging ways.
+        for kind,g,opens in (('walk',network.walk,index.walk),('car',network.car,index.car)):
+            opened=set(opens);seen=set()
+            for n in opens:
+                if cancel:cancel()
+                edges=row(g.incidence_offsets,g.incidence_edges,n) if kind=='walk' else (g.arc_edge[a] for a in (*g.outgoing(n),*row(g.node_in_offsets,g.node_in_arcs,n)))
+                for e in edges:
+                    if e in seen:continue
+                    seen.add(e);u,v=g.endpoints(e)
+                    if u not in opened or v not in opened:continue
+                    p=interpolate(g.point(u),g.point(v),.5)
+                    best=_merge_lower(best,via_lower(sources,speed_caps(sources),tuple(s.free_radius for s in sources) if free_radii is None else free_radii,target,p,g.edge_len[e]/2+SAFETY,per_source=per_source),per_source)
+        return best,True
     if max_visits is None:max_visits=50000
     caps=speed_caps(sources);free=tuple(s.free_radius for s in sources) if free_radii is None else free_radii
     best=(inf,)*len(sources) if per_source else inf;visits=0;seen=set()
