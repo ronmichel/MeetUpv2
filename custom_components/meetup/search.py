@@ -2,7 +2,7 @@
 from dataclasses import replace
 from math import inf
 from time import time,monotonic
-from .tile_grid import Coverage,SAFETY,point_tile,tile_bbox,tile_area,distance,interpolate,corridor
+from .tile_grid import Coverage,SAFETY,point_tile,tile_bbox,tile_area,distance,corridor
 from .tiles import records_key
 from .csr_graph import compile_network
 from .connector import ConnectorGuard
@@ -85,7 +85,7 @@ class SearchEngine:
                 except (OSError,ValueError):return False
             elif time()-r.fetched>self.provider.ttl:return False
         return True
-    def calculate(self,positions,flags,*,radius=100.,car_recovery=500.,target_recovery=500.,max_area=400.,tolerance=10.,cache_only=False,cancel=None,max_extensions=36,source_ids=(),traffic_cache_only=False):
+    def calculate(self,positions,flags,*,radius=100.,car_recovery=500.,target_recovery=500.,max_area=600.,tolerance=10.,cache_only=False,cancel=None,max_extensions=36,source_ids=(),traffic_cache_only=False):
         if cancel:cancel()
         self.near_groups=nearby_groups(positions,flags,self.near_groups if self.group_sources==tuple(source_ids) else ())
         self.group_sources=tuple(source_ids)
@@ -112,7 +112,9 @@ class SearchEngine:
         # A warm-start hint only: all later expansion still uses the same proof.
         warm=set();area=sum(map(tile_area,seeds))
         if not self.records and not cache_only:
-            for k in corridor(tuple(p.point for p in positions)):
+            try:hint=corridor(tuple(p.point for p in positions))
+            except ValueError:hint=()
+            for k in hint:
                 if k in seeds:continue
                 if area+tile_area(k)>max_area:break
                 warm.add(k);area+=tile_area(k)
