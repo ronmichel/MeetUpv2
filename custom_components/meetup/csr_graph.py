@@ -201,10 +201,14 @@ def routing_element(x):
     x={k:x[k] for k in ('type','id','lat','lon','nodes','members') if k in x}|{'tags':x.get('tags',{})}
     if kind=='node':
         x['tags']={k:v for k,v in x['tags'].items() if k in ('barrier','access','foot','motorcar','motor_vehicle','vehicle','kerb')}
-        # PBF uses integer nanodegrees; JSON may use another float spelling.
-        for k in ('lat','lon'):
-            if k in x:x[k]=round(x[k],9)
     return x
+
+
+def same_routing_element(a,b):
+    if a==b:return True
+    if a['type']!='node' or a.keys()!=b.keys():return False
+    # Compare PBF/JSON float spellings, without changing actual route geometry.
+    return all(abs(v-b[k])<=1e-9 if k in ('lat','lon') else v==b[k] for k,v in a.items())
 
 
 def compile_network(elements):
@@ -216,7 +220,9 @@ def compile_network(elements):
         table={'node':nodes,'way':ways,'relation':relations}.get(kind)
         if table is None:continue
         k=x['id']
-        if k in table and table[k]!=x:issues.append('conflicting_'+x['type']);continue
+        if k in table:
+            if not same_routing_element(table[k],x):issues.append('conflicting_'+x['type'])
+            continue
         table[k]=x
     def graph_data(mode):
         ids=array('q');lat=array('d');lon=array('d');u=array('I');v=array('I');length=array('d');flags=array('B');way=array('q');tags=[];lookup={};synthetic=-1
