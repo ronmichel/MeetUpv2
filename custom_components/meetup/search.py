@@ -35,7 +35,7 @@ class SearchEngine:
         self.provider=provider;self.prepared=prepared;self.client=traffic_client
         self.records={};self._invalidate_graph_memos();self.last_together=False;self.previous_point=None;self.previous_modes=None;self.previous_vehicle={};self.map_span=None;self.near_groups=();self.group_sources=();self.witness_tiles=set();self._optional_probe=None
     def _invalidate_graph_memos(self):
-        self.key=None;self.network=None;self.guard=None;self.open_index=None;self.static_memo=None;self.proof_memo=None;self._prepared_dirty=False
+        self.key=None;self.network=None;self.guard=None;self.open_index=None;self.static_memo=None;self.proof_memo=None;self._prepared_dirty=False;self._compiled_records={}
     def clear(self):
         self.records.clear();self.provider.disk.protect(());self._invalidate_graph_memos();self.previous_point=None;self.previous_modes=None;self.previous_vehicle.clear();self.map_span=None;self.near_groups=();self.witness_tiles.clear();self.provider.disk.clear();self.provider.repair_after.clear();self.prepared.clear()
     def activate(self,cancel=None):
@@ -45,13 +45,20 @@ class SearchEngine:
         if cancel:cancel()
         mark('prepared_load')
         network=self.prepared.load(self.records)
-        dirty=network is None
+        dirty=network is None;previous=None
         if dirty:
             mark('graph_compile')
-            network=compile_network(x for _,r in sorted(self.records.items()) for x in r.elements)
+            old=self._compiled_records
+            if self.network is not None and self.network.clean and hasattr(self.network,'_raw_tables') and old.keys()<=self.records.keys() and all(self.records[k].fingerprint==v for k,v in old.items()):
+                try:
+                    network=compile_network((x for k in sorted(self.records.keys()-old.keys()) for x in self.records[k].elements),self.network)
+                    previous=(self.network,self.open_index)
+                except ValueError as exc:
+                    if str(exc)!='graph_delta_conflict':raise
+            if network is None:network=compile_network(x for _,r in sorted(self.records.items()) for x in r.elements)
             if cancel:cancel()
         mark('graph_activation')
-        self._invalidate_graph_memos();self.key=key;self.network=network;self.guard=ConnectorGuard(network);self.open_index=OpenIndex.build(network,Coverage(frozenset(self.records)));self._prepared_dirty=dirty
+        self._invalidate_graph_memos();self.key=key;self.network=network;self.guard=ConnectorGuard(network);self.open_index=OpenIndex.build(network,Coverage(frozenset(self.records)),previous);self._prepared_dirty=dirty;self._compiled_records={k:r.fingerprint for k,r in self.records.items()}
     def _static(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.):
         key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous,self.near_groups,tolerance)
         if self.static_memo and self.static_memo[0]==key:return self.static_memo[1]

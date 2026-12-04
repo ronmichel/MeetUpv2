@@ -111,13 +111,22 @@ class CarCSR:
 class SpatialIndex:
     """Flat BVH arrays; the complete index is included in binary snapshots."""
     ARRAY_NAMES=('lo','hi','left','right','offset','count','edges')
-    def __init__(self,graph):
+    def __init__(self,graph,previous=None):
         from math import sqrt
         self.graph=graph;self.lo=array('d');self.hi=array('d');self.left=array('i');self.right=array('i')
         self.offset=array('I');self.count=array('I');self.edges=array('I');boxes=[]
-        vertices=[vector(graph.point(n)) for n in range(len(graph.osm_id))] if hasattr(graph,'osm_id') else None
-        for e,length in enumerate(graph.edge_len):
-            u,v=graph.endpoints(e);a,b=(vertices[u],vertices[v]) if vertices is not None else (vector(graph.point(u)),vector(graph.point(v)))
+        # Bound the depth of append-only BVH joins; periodically compact.
+        if previous is not None and getattr(previous,'_joins',0)>=8:previous=None
+        start=len(previous.graph.edge_len) if previous is not None else 0
+        vertices={} if start else [vector(graph.point(n)) for n in range(len(graph.osm_id))] if hasattr(graph,'osm_id') else None
+        def at(n):
+            if isinstance(vertices,dict):
+                if n not in vertices:vertices[n]=vector(graph.point(n))
+                return vertices[n]
+            return vertices[n] if vertices is not None else vector(graph.point(n))
+        for e in range(start,len(graph.edge_len)):
+            length=graph.edge_len[e]
+            u,v=graph.endpoints(e);a,b=at(u),at(v)
             x,y,z=a[0]+b[0],a[1]+b[1],a[2]+b[2];norm=sqrt(x*x+y*y+z*z);r=length/(2*R)+1e-12
             if not norm:raise ValueError('antipodal road segment')
             x/=norm;y/=norm;z/=norm
@@ -145,7 +154,20 @@ class SpatialIndex:
                 lo=tuple(min(self.lo[a*3+i],self.lo[b*3+i]) for i in range(3));hi=tuple(max(self.hi[a*3+i],self.hi[b*3+i]) for i in range(3))
             self.lo[node*3:node*3+3]=array('d',lo);self.hi[node*3:node*3+3]=array('d',hi)
             return node
-        self.root=build(0,len(boxes))
+        self.root=build(0,len(boxes));self._joins=0
+        if previous is not None and previous.root>=0:
+            if self.root<0:
+                for name in self.ARRAY_NAMES:setattr(self,name,getattr(previous,name))
+                self.root=previous.root;self._joins=getattr(previous,'_joins',0)
+            else:
+                a,b=previous,self;shift=1+len(a.left);offset=len(a.edges)
+                lo=[min(x,y) for x,y in zip(a.lo[:3],b.lo[:3])];hi=[max(x,y) for x,y in zip(a.hi[:3],b.hi[:3])]
+                for name in ('left','right'):
+                    root=1 if name=='left' else shift
+                    setattr(self,name,array('i',[root])+array('i',(x+1 if x>=0 else -1 for x in getattr(a,name)))+array('i',(x+shift if x>=0 else -1 for x in getattr(b,name))))
+                self.lo=array('d',lo)+a.lo+b.lo;self.hi=array('d',hi)+a.hi+b.hi
+                self.offset=array('I',[0])+a.offset+array('I',(x+offset for x in b.offset));self.count=array('I',[0])+a.count+b.count;self.edges=a.edges+b.edges
+                self.root=0;self._joins=getattr(previous,'_joins',0)+1
     @classmethod
     def restore(cls,graph,values):
         obj=cls.__new__(cls);obj.graph=graph
@@ -222,17 +244,29 @@ def routing_element(x):
     return x
 
 
-def compile_network(elements):
+def compile_network(elements,previous=None):
     """Compile complete OSM ways; unsupported restrictions fail closed locally."""
-    nodes={};ways={};relations={};issues=[];tables={'node':nodes,'way':ways,'relation':relations}
+    tables={k:dict(v) for k,v in previous._raw_tables.items()} if previous is not None else {k:{} for k in ('node','way','relation')}
+    nodes,ways,relations=(tables[k] for k in ('node','way','relation'));issues=list(previous.issues) if previous is not None else [];new_ways=set()
     for x in elements:
         kind=x.get('type');table=tables.get(kind)
         if table is None:continue
-        k=x['id'];old=table.setdefault(k,x)
-        if old is not x and old!=x and routing_element(old)!=routing_element(x):issues.append('conflicting_'+kind)
+        k=x['id']
+        if kind=='way' and k not in table:new_ways.add(k)
+        old=table.setdefault(k,x)
+        if old is not x and old!=x and routing_element(old)!=routing_element(x):
+            if previous is not None:raise ValueError('graph_delta_conflict')
+            issues.append('conflicting_'+kind)
     lengths={}
     def graph_data(mode):
         ids=array('q');lat=array('d');lon=array('d');u=array('I');v=array('I');length=array('d');flags=array('B');way=array('q');lookup={};synthetic=-1
+        old=previous.walk if previous is not None and mode=='walk' else previous.car if previous is not None else None
+        if old is not None:
+            ids,lat,lon,u,v,length,way=(array(getattr(old,k).typecode,getattr(old,k)) for k in ('osm_id','lat','lon','edge_u','edge_v','edge_len','edge_way'))
+            flags=array('B',old.edge_flags) if mode=='walk' else array('B',[0])*len(u)
+            if mode=='car':
+                for e,f in zip(old.arc_edge,old.arc_flags):flags[e]|=FWD if f&FWD else BWD
+            lookup={n:i for i,n in enumerate(ids) if n>=0};synthetic=min(0,min(ids,default=0))-1
         keys=('foot','access') if mode=='walk' else ('motorcar','motor_vehicle','vehicle','access')
         passable={'entrance','cattle_grid','kerb'}|({'bollard','cycle_barrier','stile','kissing_gate'} if mode=='walk' else set())
         def add(n):
@@ -246,7 +280,8 @@ def compile_network(elements):
             if closed:synthetic-=1
             else:lookup[n]=j
             return j
-        for wid,w in sorted(ways.items()):
+        for wid in sorted(new_ways):
+            w=ways[wid]
             t=w.get('tags',{});road=t.get('highway');ns=w.get('nodes',[])
             if road not in (FOOT if mode=='walk' else ROADS) or not accessible(t,mode):continue
             if mode=='walk' and (t.get('motorroad')=='yes' or road in ('motorway','motorway_link')):continue
@@ -269,10 +304,15 @@ def compile_network(elements):
     walk=WalkCSR(wi,wl,wo,wu,wv,wd,wf,ww,*csr(len(wi),adj),*csr(len(wi),rev),*csr(len(wi),inc))
     ci,cl,co,cu,cv,cd,cf,cw=graph_data('car');lengths.clear()
     ae=array('I');au=array('I');av=array('I');al=array('d');at=array('d');ar=array('B');af=array('B')
-    previous=None
-    for e,(u,v,d,f,wid) in enumerate(zip(cu,cv,cd,cf,cw)):
-        if wid!=previous:
-            previous=wid;t=ways[wid].get('tags',{});road=t['highway'];road_index=ROADS.index(road)
+    start=0
+    if previous is not None:
+        start=len(previous.car.edge_len)
+        ae,au,av,al,at,ar,af=(array(getattr(previous.car,k).typecode,getattr(previous.car,k)) for k in ('arc_edge','arc_u','arc_v','arc_len','arc_base_time','arc_road','arc_flags'))
+    last_way=None
+    for e in range(start,len(cu)):
+        u,v,d,f,wid=cu[e],cv[e],cd[e],cf[e],cw[e]
+        if wid!=last_way:
+            last_way=wid;t=ways[wid].get('tags',{});road=t['highway'];road_index=ROADS.index(road)
             stop=road not in ('motorway','motorway_link','trunk','trunk_link') and t.get('motorroad')!='yes' and t.get('junction')!='roundabout' and t.get('stopping')!='no' and not any(t.get(k) in ('no_stopping','no_stopping_zone') for k in ('parking:both','parking:left','parking:right','parking:condition:both'))
             gps=t.get('service') not in ('driveway','parking_aisle','drive-through') and t.get('access') not in DENIED
             profiles=tuple((forward,speed(t,forward),(FWD if forward else 0)|(STOP if stop else 0)|(GPS if gps else 0)|(UNRESTRICTED if road=='motorway' and t.get('maxspeed:'+('forward' if forward else 'backward'),t.get('maxspeed','')).lower().strip()=='none' else 0)) for forward in (True,False) if f&(FWD if forward else BWD))
@@ -334,10 +374,15 @@ def compile_network(elements):
     for e,(u,v) in enumerate(zip(cu,cv)):
         a,b=c2w[u],c2w[v];j=shared.get((cw[e],min(a,b),max(a,b)),-1) if min(a,b)>=0 else -1
         c2e.append(j);same.append(int(j>=0 and wu[j]==a))
-    obstacles=[]
-    for w in ways.values():
+    obstacles=list(previous.obstacles) if previous is not None else []
+    for wid in new_ways:
+        w=ways[wid]
         t=w.get('tags',{});ns=w.get('nodes',[])
         if t.get('barrier') in BARRIERS or t.get('highway') in ('motorway','motorway_link') or t.get('motorroad')=='yes':
             for a,b in zip(ns,ns[1:]):
                 if a in nodes and b in nodes:obstacles.append(((nodes[a]['lat'],nodes[a]['lon']),(nodes[b]['lat'],nodes[b]['lon'])))
-    return CSRNetwork(walk,car,w2c,c2w,c2e,same,not any(i.startswith('conflicting_') or i=='missing_node' for i in issues),tuple(sorted(set(issues))),tuple(obstacles))
+    wi=SpatialIndex(walk,previous.walk_index) if previous is not None else None
+    ci=SpatialIndex(car,previous.car_index) if previous is not None else None
+    network=CSRNetwork(walk,car,w2c,c2w,c2e,same,not any(i.startswith('conflicting_') or i=='missing_node' for i in issues),tuple(sorted(set(issues))),tuple(obstacles),wi,ci)
+    network._raw_tables=tables
+    return network

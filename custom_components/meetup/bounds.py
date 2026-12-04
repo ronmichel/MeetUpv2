@@ -50,7 +50,7 @@ class OpenIndex:
     walk:tuple
     car:tuple
     @classmethod
-    def build(cls,network,coverage):
+    def build(cls,network,coverage,previous=None):
         # Away from tile seams one lookup covers all four margin corners.
         edges=tuple(-tile_bbox((y,0))[2] for y in range(N));keys=coverage.keys
         margin=2e-6+1e-10;xm=margin*N/360
@@ -59,7 +59,12 @@ class OpenIndex:
             if abs(edges[y]+lat)<=margin or y+1<N and abs(edges[y+1]+lat)<=margin or not xm<xx-x<1-xm:
                 return strictly_covered((lat,lon),keys)
             return (y,x) in keys
-        return cls(*(tuple(i for i,(lat,lon) in enumerate(zip(g.lat,g.lon)) if not covered(lat,lon)) for g in (network.walk,network.car)))
+        from itertools import chain
+        def scan(kind):
+            g=getattr(network,kind)
+            indices=range(len(g.lat)) if previous is None else chain(getattr(previous[1],kind),range(len(getattr(previous[0],kind).lat),len(g.lat)))
+            return tuple(i for i in indices if not covered(g.lat[i],g.lon[i]))
+        return cls(scan('walk'),scan('car'))
 
 
 def attachment_pair_lower(first,last,cap,horizon,cancel=None):
