@@ -60,9 +60,6 @@ class Budget:
             row[1]+=amount;atomic_write(self.path,canonical(rows))
             return tuple(row)
 
-    def grow(self,token,max_bytes):
-        return self.reserve(max_bytes,token=token)
-
     def settle(self,token,count):
         with self.lock:
             rows=self._rows()
@@ -146,13 +143,13 @@ class OverpassPool:
                     length=int(length) if length and length.isdigit() else None
                     wire_limit=self.max_response+(65536 if encoding=='gzip' else 0)
                     if length is not None and length>wire_limit:raise FetchDeferred('response_limit')
-                    while True:
+                    if length is not None:wire_limit=length
+                    while length is None or len(raw)<length:
                         if cancel:cancel()
-                        if length is not None and len(raw)==length:break
                         if deadline is not None and time.monotonic()>=deadline:raise FetchDeferred('map_time_limit')
                         if len(raw)==reservation[1]:
                             if len(raw)>=wire_limit:raise FetchDeferred('response_limit')
-                            try:reservation=self.budget.grow(reservation,min(4*1024*1024,wire_limit-len(raw)))
+                            try:reservation=self.budget.reserve(min(4*1024*1024,wire_limit-len(raw)),token=reservation)
                             except FetchDeferred as exc:
                                 if str(exc)=='download_budget':
                                     with self.budget.lock:
@@ -160,7 +157,6 @@ class OverpassPool:
                                 raise
                         size=min(65536,reservation[1]-len(raw),wire_limit-len(raw))
                         if size<=0:raise FetchDeferred('response_limit')
-                        if length is not None:size=min(size,length-len(raw))
                         # Only the current unread block is uncertain on a
                         # socket error, not the entire remaining reservation.
                         count=len(raw)+size
