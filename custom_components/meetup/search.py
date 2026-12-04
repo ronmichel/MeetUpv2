@@ -83,7 +83,7 @@ class SearchEngine:
         self.provider.disk.protect(set(self.records)|set(keys))
         loaded=0;reason=None
         for key,record,error in self.provider.get_many(keys,cache_only=cache_only,cancel=cancel,deadline=deadline):
-            if error:reason=error
+            if error and (reason is None or reason in ('overpass_cooldown','overpass_busy') or error not in ('overpass_cooldown','overpass_busy')):reason=error
             if record is not None:self.records[key]=record;loaded+=1
         self.provider.disk.protect(self.records)
         return loaded,reason
@@ -274,7 +274,8 @@ class SearchEngine:
                 remaining-=1;batch.append(k);area+=tile_area(k)
             loaded,error=self._acquire(batch,cache_only=cache_only,cancel=cancel,deadline=expansion_deadline)
             if not loaded:
-                reason=error or reason or 'osm_unavailable';blocked=True;continue
+                if error not in (None,'overpass_cooldown','overpass_busy') or reason is None:reason=error or reason or 'osm_unavailable'
+                blocked=True;continue
             self.map_span=max(self.map_span,span);reason=None
         coverage=Coverage(frozenset(self.records))
         budget=self.provider.blocked_budget() if pending and (result is None or reason in ('request_budget','download_budget')) else {}
