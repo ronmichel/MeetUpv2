@@ -64,7 +64,8 @@ class MeetUpConfigFlow(config_entries.ConfigFlow,domain=DOMAIN):
     async def async_step_user(self,user_input=None):
         problem=error(user_input,self.hass) if user_input is not None else None
         if user_input is not None and not problem:
-            user_input=slot_settings(user_input)
+            assigned=sum(s!=UNASSIGNED for s in user_input.get('sources',()))
+            user_input=slot_settings({**user_input,'source_count':max(int(user_input.get('source_count',2)),assigned)})
             return self.async_create_entry(title='MeetUp',data=user_input)
         return self.async_show_form(step_id='user',data_schema=schema(user_input),errors={'base':problem} if problem else {})
     @staticmethod

@@ -114,7 +114,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         zone=entity.startswith('zone.')
         age=self.settings.get('max_gps_age_seconds',0)
         if check_age and age and not zone:
-            stamp=getattr(state,'last_reported',state.last_updated)
+            stamp=getattr(state,'last_reported',None) or state.last_updated
             if (datetime.now(timezone.utc)-stamp).total_seconds()>age:return None
         accuracy=0. if zone else a.get('gps_accuracy')
         try:accuracy=float(accuracy) if accuracy is not None else None
@@ -160,10 +160,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
             stationary=self._last_input is not None and not self.changed(self._last_input,snap)
             pause=not self.settings.get('traffic_refresh_stationary',False)
             completed=stationary and self.data and self.data.get('route_available') and not self.data.get('search_pending')
-            if completed and any(f and p.mode in ('car','taxi') for p,f in zip(*snap)):
+            active_traffic=any(f and p.mode in ('car','taxi') for p,f in zip(*snap))
+            if completed and active_traffic:
                 completed=not self.data.get('traffic_data_incomplete') and self.data.get('traffic_reason') not in ('refresh_limit','time_limit','backoff','http_429','fetch_error','osm_first','cache_only','no_tile_progress','traffic_validation_limit','request_budget','budget_ledger_error','download_budget','auth_disabled','no_api_key','http_401','http_403')
             if stationary:snap=self._last_input
-            if completed and (pause or not any(snap[1])):
+            if completed and (pause or not active_traffic):
                 current=not self.data.get('map_cache_expired')
                 if current and monotonic()-self._last_calculated>=60:
                     def check_map():
@@ -200,6 +201,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
             entry=er.async_get(self.hass).async_get(value)
             if entry and entry.platform=='meetup':raise ValueError('MeetUp source cycle')
         opts=dict(self.entry.options);values=list(getattr(self,{'sources':'slots','modes':'modes','speeds':'speeds','traffic':'traffic'}[key]));values[i]=value;opts[key]=values
+        if key=='sources' and value!=UNASSIGNED:
+            for j in range(self.count,SLOTS):
+                if values[j]==value:values[j]=UNASSIGNED
         await self.update_settings(opts)
     async def update_count(self,count):
         if count not in (2,3,4):raise ValueError('invalid participant count')
