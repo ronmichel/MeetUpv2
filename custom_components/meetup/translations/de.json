@@ -33,7 +33,8 @@
           "traffic_refresh_stationary": "Verkehr im Stillstand aktualisieren",
           "traffic_geometry_cache_mib": "Traffic-Geometriecache (MiB)",
           "source_count": "Teilnehmerzahl",
-          "max_gps_age_seconds": "Maximales GPS-Alter (s, 0 = aus)"
+          "max_gps_age_seconds": "Maximales GPS-Alter (s, 0 = aus)",
+          "slow_log_seconds": "Slow-Log-Schwelle (s, 0 = aus)"
         }
       }
     },
@@ -75,7 +76,8 @@
           "traffic_ttl": "Verkehrs-Cache-Laufzeit (s)",
           "traffic_refresh_stationary": "Verkehr im Stillstand aktualisieren",
           "traffic_geometry_cache_mib": "Traffic-Geometriecache (MiB)",
-          "max_gps_age_seconds": "Maximales GPS-Alter (s, 0 = aus)"
+          "max_gps_age_seconds": "Maximales GPS-Alter (s, 0 = aus)",
+          "slow_log_seconds": "Slow-Log-Schwelle (s, 0 = aus)"
         }
       }
     },

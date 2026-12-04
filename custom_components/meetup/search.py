@@ -14,6 +14,7 @@ from .traffic.scheduler import evaluate,TrafficSession,recover_blocked
 from .uncertainty import estimate,unavailable
 from .proximity import classify,nearby_groups
 from .presentation import publish
+from .slowlog import mark
 
 
 def tile_distance(p,key):
@@ -38,11 +39,15 @@ class SearchEngine:
         key=records_key(self.records)
         if self.key==key:return
         if cancel:cancel()
+        mark('prepared_load')
         network=self.prepared.load(self.records)
         if network is None:
+            mark('graph_compile')
             network=compile_network(x for _,r in sorted(self.records.items()) for x in r.elements)
             if cancel:cancel()
+            mark('prepared_save')
             self.prepared.save(self.records,network)
+        mark('graph_activation')
         self._invalidate_graph_memos();self.key=key;self.network=network;self.guard=ConnectorGuard(network);self.open_index=OpenIndex.build(network,Coverage(frozenset(self.records)))
     def _static(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.):
         key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous,self.near_groups,tolerance)
@@ -90,6 +95,7 @@ class SearchEngine:
             p=positions[anchor].point if anchor is not None else min(x.point for x in positions)
             return dict(status=state,route_available=True,estimate=False,travel_seconds=0.,individual_seconds=[0.]*len(positions),latitude=p[0],longitude=p[1],path_km=[0.]*len(positions),paths=[None]*len(positions),within_tolerance=True)
         if any(abs(p.point[0])>85.05112878 for p in positions):return dict(status='unsupported_geography',route_available=False)
+        mark('map_acquisition')
         seeds={point_tile(p.point) for p in positions};max_area=max(max_area,sum(map(tile_area,seeds)))
         span=max(distance(a.point,b.point) for a in positions for b in positions)
         if self.map_span and span<self.map_span/3 and len(self.records)>8:
@@ -152,6 +158,7 @@ class SearchEngine:
         optional_stop=False;pending=True;result=None;meta={};sources=();target=None;traffic=None;views=None;blocked=False;recovered_traffic=()
         while True:
             if cancel:cancel()
+            mark('graph_activation')
             coverage=Coverage(frozenset(self.records));self.activate(cancel)
             if repair_budget and not self.network.clean and any(x.startswith('conflicting_') for x in self.network.issues):
                 seen={};conflicts=set()
@@ -163,9 +170,11 @@ class SearchEngine:
                     repair_budget-=1;r=self.provider.repair(k,cache_only=cache_only,cancel=cancel)
                     if r is not None:self.records[k]=r
                 self.activate(cancel)
+            mark('static_routing')
             sources=();target=None;meta={}
             try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel,previous,tolerance)
             except SnapError as e:result=None;reason=str(e)
+            mark('map_proof')
             domains=[radius+car_recovery if p.mode=='car' and not p.stationary else radius for p in positions]
             for i,s in zip(mobile,sources):
                 if s.mode=='car' or any(a.fallback for a in s.roots):domains[i]=radius+car_recovery
@@ -203,6 +212,7 @@ class SearchEngine:
             terminal=not candidates or remaining<=0 or blocked
             traffic=None;views=None;recovered_traffic=()
             if session is not None and result and (static_ready or terminal):
+                mark('traffic_routing')
                 traffic=evaluate(self.network,sources,target,enabled,self.client,static=result,tolerance=tolerance,
                     session=session,cache_only=cache_only or traffic_cache_only,cancel=cancel,coverage=coverage)
                 if traffic.nominal is None or any(f and s.mode=='car' and not r.arcs for f,s,r in zip(enabled,sources,traffic.nominal.routes)):
@@ -226,6 +236,7 @@ class SearchEngine:
                         traffic=evaluate(self.network,sources,target,enabled,self.client,static=baseline,tolerance=tolerance,session=session,cache_only=cache_only or traffic_cache_only,cancel=cancel,coverage=coverage)
                     recovered_traffic=tuple(accepted)
                 result=traffic.nominal;views=traffic.nominal_views
+                mark('traffic_proof')
                 witness=traffic.upper or traffic.nominal
                 # Re-evaluate the optimistic outside horizon against the
                 # actual traffic witness (including unrestricted motorways).
@@ -264,6 +275,7 @@ class SearchEngine:
                     mandatory=mandatory or any(priority==0 for priority,_,_ in candidates)
                 candidates.sort(key=lambda x:(x[0],meta.get('frontier_scores',{}).get(x[2],x[1]),x[2]))
             # Load a ranked frontier batch before rebuilding the CSR once.
+            mark('map_expansion')
             loaded=0;area=coverage.area
             for priority,_,k in candidates:
                 if remaining<=0 or loaded>=3:break
@@ -282,6 +294,7 @@ class SearchEngine:
         if result is None:
             if traffic is not None:return dict(status='traffic_route_unavailable',traffic_reason=traffic.reason,route_available=False,**common)
             return dict(status='search_area_exhausted' if optional_stop else 'no_common_path' if not pending else 'waiting_for_osm_tiles',route_available=False,**common)
+        mark('finalize')
         held=False
         modes=tuple(p.mode for p in positions)
         if target is None and (not any(enabled) or traffic and meta.get('within_tolerance') and not traffic.incomplete and not recovered_traffic) and tolerance>0 and self.previous_point is not None and self.previous_modes==modes and distance(self.previous_point,result.point)>1e-5:
@@ -331,6 +344,7 @@ class SearchEngine:
             if data['status'] in ('optimal_model','within_tolerance'):data['status']='estimate'
         data['traffic_gps_recovery_sources']=list(recovered_traffic)
         data.update(common,car_start_fallback=[i for i,s in zip(mobile,sources) if any(a.fallback for a in s.roots)],snap_recovered=[i for i,s in zip(mobile,sources) if s.recovered],target_recovered=bool(target and target.recovered))
+        mark('sensitivity')
         if recovered_traffic or fallback:data.update(unavailable('position_assumption_uncertain'))
         elif pending or not meta.get('snap_covered') or not self.network.clean:data.update(unavailable('map_incomplete'))
         else:data.update(estimate(self.network,self.guard,coverage,sources,tuple(positions[i].accuracy for i in mobile),target,result,radius=radius,car_recovery=car_recovery,cost_views=views,cancel=cancel,target_accuracy=positions[anchor].accuracy if anchor is not None else 0.))

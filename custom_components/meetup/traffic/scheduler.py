@@ -5,6 +5,7 @@ from time import monotonic
 from .matching import Matcher,TrafficCostView,raster_candidate
 from ..overpass import FetchDeferred
 from ..solver import solve
+from ..slowlog import mark
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
     def same_costs(a,b):
         return all(x is y or x is not None and y is not None and x.costs==y.costs and x.pieces==y.pieces for x,y in zip(a,b))
     def solve_views():
+        mark('traffic_solve')
         lv,nv,uv=views('lower'),views('nominal'),views('upper')
         strict_fixed=target is not None and not target.meeting_only and any(s.mode=='car' for s in sources)
         def static_usable(vs):
@@ -84,7 +86,9 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
                 remaining=time_budget-(monotonic()-start)
                 if remaining<=0:raise FetchDeferred('time_limit')
                 session.attempted.add((kind,k))
+                mark('traffic_fetch')
                 client.fetch(run,kind,k,timeout=min(8.,remaining),cache_only=cache_only)
+                mark('traffic_match')
                 if run.get(kind,k) is None:raise FetchDeferred('no_tile_progress')
                 for a in list(observations):
                     if kind=='raster' or k in matcher.tiles(a):observations[a]=matcher.observe(a,run)
@@ -104,15 +108,18 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
     while True:
         if cancel:cancel()
         if lower is not None and monotonic()-start>=time_budget:reason='refresh_limit';break
+        mark('traffic_match')
         for a in {a for f,r in zip(flags,(lower or static).routes) if f for a in r.arcs} if lower or static else ():
             if a not in observations:observations[a]=matcher.observe(a,run)
         lower,nominal,upper,nominal_views=solve_views()
         if lower is None:reason='traffic_no_route';break
+        mark('traffic_witness')
         needed=needs(lower)
         for witness in (nominal,upper):
             for k,v in needs(witness).items():needed[k]=max(needed.get(k,0.),v)
         new_arcs={a for result in (lower,nominal) if result for f,r in zip(flags,result.routes) if f for a in r.arcs if a not in observations}
         if new_arcs:
+            mark('traffic_match')
             for a in new_arcs:observations[a]=matcher.observe(a,run)
             continue
         if upper is not None and upper.seconds-lower.seconds<=tolerance+1e-8:reason='local_within_tolerance';break
@@ -124,6 +131,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         if reason and (reason!='request_budget' or strategy not in ('hybrid','raster_first')):break
     # Recompute after the final pinned acquisition, even if a later tile
     # hit quota. No replacing an expired tile in this Run.
+    mark('traffic_match')
     for a in list(observations):observations[a]=matcher.observe(a,run)
     lower,nominal,upper,nominal_views=solve_views()
     # Even at the fetch deadline, a returned route must have been checked
@@ -133,6 +141,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         if cancel:cancel()
         unseen={a for f,r in zip(flags,nominal.routes) if f for a in r.arcs if a not in observations} if nominal else set()
         if not unseen:break
+        mark('traffic_match')
         for a in unseen:observations[a]=matcher.observe(a,run)
         lower,nominal,upper,nominal_views=solve_views()
     if nominal and any(a not in observations for f,r in zip(flags,nominal.routes) if f for a in r.arcs):
@@ -168,6 +177,7 @@ def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,sessi
     from ..csr_graph import GPS
     from ..snapping import Attachment
     from ..tile_grid import distance
+    mark('traffic_start_recovery')
     matcher=Matcher.shared(network,client);out=list(sources);changed=[]
     c=network.car
     if getattr(client,'strategy','vector')=='raster':return tuple(out),()

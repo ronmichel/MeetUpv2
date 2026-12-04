@@ -20,6 +20,7 @@ def schema(defaults=None,*,setup=True):
         opt('max_area',400):vol.All(vol.Coerce(float),vol.Range(min=1,max=4096)),
         opt('refresh_seconds',15):vol.All(vol.Coerce(int),vol.Range(min=5,max=3600)),
         opt('max_gps_age_seconds',0):vol.All(vol.Coerce(int),vol.Range(min=0,max=86400)),
+        opt('slow_log_seconds',30):vol.All(vol.Coerce(int),vol.Range(min=0,max=3600)),
         opt('movement_m',5):vol.All(vol.Coerce(float),vol.Range(min=0,max=100)),
         opt('pbf_path',''):str,opt('pbf_coverage',''):str,opt('pbf_index_dir',''):str,
         opt('cache_days',7):vol.All(vol.Coerce(int),vol.Range(min=1,max=90)),

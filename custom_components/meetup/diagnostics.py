@@ -1,0 +1,38 @@
+"""Strict diagnostic allowlist. No source IDs, coordinates, keys, URLs or paths."""
+from math import isfinite
+from .presentation import TRAFFIC_ERRORS
+
+_NUMBERS=frozenset(('travel_seconds','lower_bound_seconds','conditional_lower_seconds','conditional_gap_seconds','optimality_gap_seconds','traffic_lower_seconds','traffic_upper_seconds','traffic_model_gap_seconds','traffic_requests','loaded_tiles','missing_tiles','search_area_km2','settled_phase1','settled_phase2','grid_cells','uncertainty_scenarios','uncertainty_solves','time_uncertainty_seconds','meeting_accuracy_m','grouped_route_gap_seconds','graph_outside_lower_seconds','outside_lower_seconds','optimal_time_uncertainty_seconds'))
+_FLAGS=frozenset(('route_available','estimate','within_tolerance','conditional_map_within_tolerance','snap_covered','graph_outside_complete','target_snap_sealed','search_pending','clean','map_cache_expired','traffic_data_incomplete','traffic_model_within_tolerance','traffic_gps_recovery_assumed','gps_snapshot_superseded','position_assumption_uncertain','target_air_fallback','target_recovered','grouped_route_approximation','held_previous_point','outside_infinite','global_certified','traffic_map_deferred','map_deferred'))
+_STATUS=set(TRAFFIC_ERRORS.values())|{'optimal_model','within_tolerance','estimate','co_located','stationary_conflict','unsupported_geography','waiting_for_sources','waiting_for_gps','gps_changed_recalculating','waiting_for_osm_tiles','traffic_route_unavailable','search_area_exhausted','no_common_path','traffic_data_incomplete'}
+_REASONS=set(TRAFFIC_ERRORS)|{'local_within_tolerance','unobserved_or_ambiguous_path','no_tile_progress','traffic_validation_limit','conditional_map_bound','traffic_map_bound','traffic_map_deferred','area_limit_or_no_frontier','map_step_limit','osm_unavailable','estimated','accuracy_unknown','incomplete_scenarios','nominal_mismatch','map_incomplete','position_assumption_uncertain','not_applicable','no_route','optimality_unproven','traffic_no_route','overpass_unavailable','overpass_cooldown','request_budget','download_budget','meeting_not_exactly_on_graph','time_limit','scenario_limit'}
+_SETTINGS=frozenset(('source_count','max_snap','car_gps_recovery_m','target_recovery_m','optimization_tolerance','max_area','refresh_seconds','movement_m','max_gps_age_seconds','cache_days','cache_max_mib','max_response_mib','overpass_requests','overpass_bytes','traffic_zoom','traffic_ttl','traffic_vector_limit','traffic_raster_limit','traffic_reset_day','traffic_refresh_stationary','traffic_geometry_cache_mib','slow_log_seconds'))
+
+
+def _number(value):
+    try:return type(value) in (int,float) and isfinite(value)
+    except OverflowError:return False
+
+
+def safe_result(data):
+    data=data if isinstance(data,dict) else {}
+    out={k:v for k,v in data.items() if k in _NUMBERS and (v is None or _number(v)) or k in _FLAGS and type(v) is bool}
+    for key in ('status','traffic_reason','map_reason','uncertainty_status'):
+        value=data.get(key)
+        if isinstance(value,str) and value in (_STATUS if key=='status' else _REASONS):out[key]=value
+    scope=data.get('proof_scope')
+    if scope in ('physical_lower_only','conditional_stable_snap_full_way','conditional_stable_snap_restriction_model','conditional_stable_snap_traffic','conditional_stable_snap_traffic_restriction_model','traffic_gps_recovery_assumed'):out['proof_scope']=scope
+    for key in ('individual_seconds','traffic_green_nominal_individual_seconds'):
+        v=data.get(key)
+        if isinstance(v,(list,tuple)) and len(v)<=4 and all(_number(x) for x in v):out[key]=list(v)
+    return out
+
+
+async def async_get_config_entry_diagnostics(hass,entry):
+    coordinator=entry.runtime_data;settings=coordinator.settings
+    config={k:v for k,v in settings.items() if k in _SETTINGS and (_number(v) or type(v) is bool)}
+    strategy=settings.get('traffic_strategy')
+    if strategy in ('vector','hybrid','raster_first','raster'):config['traffic_strategy']=strategy
+    config['local_pbf_configured']=bool(settings.get('pbf_path'))
+    config['traffic_key_configured']=bool(settings.get('tomtom_key'))
+    return {'configuration':config,'result':safe_result(coordinator.data)}
