@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "MeetUp v2",
-        "description": "Choose two to four participants. Sources may be assigned later using the select entities.",
+        "description": "Select up to four coordinate sources. The participant count follows the selection automatically (at least two). Change sources and count later using the entities.",
         "data": {
           "sources": "Coordinate sources",
           "max_snap": "Snap radius (m)",
@@ -32,7 +32,6 @@
           "traffic_ttl": "Traffic cache lifetime (s)",
           "traffic_refresh_stationary": "Refresh traffic while stationary",
           "traffic_geometry_cache_mib": "Traffic geometry cache (MiB)",
-          "source_count": "Participant count",
           "max_gps_age_seconds": "Maximum GPS age (s, 0 = off)",
           "slow_log_seconds": "Slow-log threshold (s, 0 = off)"
         }

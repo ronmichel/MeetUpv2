@@ -33,7 +33,12 @@ async def smoke(directory):
             hass.states.async_set(f'device_tracker.fixture_{i}','home',{'latitude':p[0],'longitude':p[1],'gps_accuracy':3,'source_type':'gps','friendly_name':f'Fixture {i}','entity_picture':'/local/fixture.png'})
         for i,p in enumerate(points):source(i,p)
         form=await hass.config_entries.flow.async_init('meetup',context={'source':'user'})
-        result=await hass.config_entries.flow.async_configure(form['flow_id'],{'sources':[],'source_count':2,'max_area':1,'max_snap':10,'slow_log_seconds':0})
+        fields={str(k):v for k,v in form['data_schema'].schema.items()}
+        assert 'source_count' not in fields
+        assert fields['sources'].serialize()['selector']['entity']['multiple']
+        for name in ('max_snap','max_area','refresh_seconds','overpass_bytes','traffic_vector_limit'):
+            assert fields[name].serialize()['selector']['number']['mode']=='box'
+        result=await hass.config_entries.flow.async_configure(form['flow_id'],{'sources':[],'max_area':1,'max_snap':10,'slow_log_seconds':0})
         assert result['type']=='create_entry',result['type']
         entry=result['result']
         await hass.async_block_till_done()
@@ -92,10 +97,13 @@ async def smoke(directory):
         # Clean registration with assigned sources must not use their names.
         await hass.config_entries.async_remove(entry.entry_id)
         form=await hass.config_entries.flow.async_init('meetup',context={'source':'user'})
-        result=await hass.config_entries.flow.async_configure(form['flow_id'],{'sources':['device_tracker.fixture_0','device_tracker.fixture_1'],'source_count':2,'max_area':1,'max_snap':10,'slow_log_seconds':0})
+        result=await hass.config_entries.flow.async_configure(form['flow_id'],{'sources':['device_tracker.fixture_0','device_tracker.fixture_1','device_tracker.fixture_2'],'max_area':1,'max_snap':10,'slow_log_seconds':0})
         assert result['type']=='create_entry'
         entry=result['result'];await hass.async_block_till_done()
         assert entry.state==ConfigEntryState.LOADED
+        assert entry.runtime_data.count==3
+        assert registry.async_get(entity('select','coordinate_source_3')).hidden_by is None
+        assert registry.async_get(entity('select','coordinate_source_4')).hidden_by==er.RegistryEntryHider.INTEGRATION
         assert entity('sensor','departure_delay_1')=='sensor.meetup_departure_delay_1'
         assert label('sensor.meetup_departure_delay_1')=='Departure delay Fixture 0'
         assert await hass.config_entries.async_unload(entry.entry_id)
