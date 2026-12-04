@@ -53,8 +53,10 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         mark('traffic_solve')
         lv,nv,uv=views('lower'),views('nominal'),views('upper')
         strict_fixed=target is not None and not target.meeting_only and any(s.mode=='car' for s in sources)
+        def zero_stop(result):
+            return bool(result and target is None and any(f and not r.arcs and evidence(src,r) for f,src,r in zip(flags,sources,result.routes)))
         def static_usable(vs):
-            return all(not f or not v.faster and (not strict_fixed or v.kind!='upper' and all(isfinite(x) for x in v.costs) and all(isfinite(rate) for rows in v.pieces.values() for _,_,rate in rows)) and all(v.cost(a)==network.car.arc_base_time[a] and not v.pieces.get(a) for a in r.arcs) for f,v,r in zip(flags,vs,static.routes))
+            return all(not f or not v.faster and (v.kind!='upper' or not zero_stop(static)) and (not strict_fixed or v.kind!='upper' and all(isfinite(v.costs[a]) for a in v.states) and all(isfinite(rate) for rows in v.pieces.values() for _,_,rate in rows)) and all(v.cost(a)==network.car.arc_base_time[a] and not v.pieces.get(a) for a in r.arcs) for f,v,r in zip(flags,vs,static.routes))
         lo=static if static.group_lower is None and static_usable(lv) else solve(network,sources,target,cost_views=lv,cancel=cancel,coverage=coverage)
         nom=lo if same_costs(lv,nv) else static if static_usable(nv) else solve(network,sources,target,cost_views=nv,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
         if strict_fixed:
@@ -62,7 +64,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
             # unknown in the pessimistic view. Verify that same destination.
             reference=tuple(replace(p,nodes=(n,)) if p is not None else None for p,n in zip(nom.parkings,nom.parked_nodes)) if nom else None
             up=solve(network,sources,target,cost_views=uv,cancel=cancel,coverage=coverage,parking_reference=reference) if reference else None
-        else:up=lo if same_costs(lv,uv) else nom if same_costs(nv,uv) else static if static_usable(uv) else solve(network,sources,target,cost_views=uv,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
+        else:up=lo if same_costs(lv,uv) and not zero_stop(lo) else nom if same_costs(nv,uv) and not zero_stop(nom) else static if static_usable(uv) else solve(network,sources,target,cost_views=uv,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
         memo=(dict(observations),(lo,nom,up,nv));return memo[1]
     strategy=getattr(client,'strategy','vector')
     from ..csr_graph import ROADS

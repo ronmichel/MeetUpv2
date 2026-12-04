@@ -49,7 +49,12 @@ class SearchEngine:
         if dirty:
             mark('graph_compile')
             old=self._compiled_records
-            if self.network is not None and self.network.clean and hasattr(self.network,'_raw_tables') and old.keys()<=self.records.keys() and all(self.records[k].fingerprint==v for k,v in old.items()):
+            if self.network is not None and self.network.clean and old.keys()<=self.records.keys() and all(self.records[k].fingerprint==v for k,v in old.items()):
+                if not hasattr(self.network,'_raw_tables'):
+                    tables={k:{} for k in ('node','way','relation')}
+                    for k in sorted(old):
+                        for x in self.records[k].elements:tables[x['type']].setdefault(x['id'],x)
+                    self.network._raw_tables=tables
                 try:
                     network=compile_network((x for k in sorted(self.records.keys()-old.keys()) for x in self.records[k].elements),self.network)
                     previous=(self.network,self.open_index)
@@ -266,7 +271,7 @@ class SearchEngine:
                 meta['conditional_lower_seconds']=lo
                 if traffic.lower and traffic.upper and outside_ok:
                     meta['conditional_gap_seconds']=max(0.,traffic.upper.seconds-lo)
-                    certified=meta['conditional_gap_seconds']<=tolerance+1e-8 and not traffic.incomplete and not recovered_traffic
+                    certified=lo<=traffic.upper.seconds+1e-7 and meta['conditional_gap_seconds']<=tolerance+1e-8 and not traffic.incomplete and not recovered_traffic
                 else:meta['conditional_gap_seconds']=None
                 meta.update(conditional_map_within_tolerance=certified,within_tolerance=certified,optimality_gap_seconds=None,
                     proof_scope=('conditional_stable_snap_traffic_restriction_model' if self.network.issues else 'conditional_stable_snap_traffic') if certified else 'physical_lower_only')

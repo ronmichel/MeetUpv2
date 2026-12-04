@@ -318,3 +318,19 @@ def test_two_sided_attachment_bound_uses_suffix_cost():
     a,b=xy(0),xy(1000)
     assert attachment_pair_lower([(a,20.)],[(b,40.)],10.,500.)==pytest.approx(160.,abs=.01)
     assert attachment_pair_lower([(a,20.)],[],10.,500.)==500.
+
+
+def test_append_new_turn_rows_and_components_with_later_restriction():
+    points=[xy(0),xy(100),xy(200),xy(100,100)]
+    raw=osm(points,[((1,2),{'oneway':'yes'}),((2,3),{'oneway':'yes'}),((2,4),{'oneway':'yes'})])
+    base=compile_network(raw[:4]+[raw[4],raw[6]])
+    grown=compile_network([raw[5]],base)
+    cold=compile_network(raw)
+    def topology(n):
+        c=n.car
+        key=lambda a:(c.edge_way[c.arc_edge[a]],c.osm_id[c.arc_u[a]],c.osm_id[c.arc_v[a]])
+        return {key(a):{key(b) for b in c.turns(a)} for a in range(len(c.arc_edge))}
+    assert topology(grown)==topology(cold)
+    assert grown.car.component_lengths==pytest.approx(cold.car.component_lengths)
+    rel={'type':'relation','id':7,'tags':{'type':'restriction:vehicle','restriction:vehicle':'no_straight_on'},'members':[{'type':'way','role':'from','ref':100},{'type':'node','role':'via','ref':2},{'type':'way','role':'to','ref':101}]}
+    assert topology(compile_network([rel],grown))==topology(compile_network(raw+[rel]))

@@ -194,7 +194,7 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
         # The representative's optimum is a conditional bound, not an
         # exact per-source optimum after grouping.
         conditional=min(conditional,max(air,min(result.group_lower,outside))) if sealed else min(U,air)
-    certified=sealed and complete and U-conditional<=tolerance+1e-8
+    certified=sealed and complete and air<=U+1e-7 and U-conditional<=tolerance+1e-8
     return dict(lower_bound_seconds=min(U,air),optimality_gap_seconds=max(0.,U-air),
                 conditional_lower_seconds=conditional,conditional_gap_seconds=max(0.,U-conditional),
                 graph_outside_lower_seconds=graph_value if isfinite(graph_value) else None,graph_outside_complete=complete,
