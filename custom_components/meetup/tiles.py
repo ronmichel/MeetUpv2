@@ -125,10 +125,7 @@ class TileProvider:
 
     def _remote(self,keys,*,cancel=None,deadline=None,version=''):
         if deadline is not None and time.monotonic()>=deadline:raise ValueError('map_time_limit')
-        if hasattr(self.overpass,'fetch_batch'):
-            data=self.overpass.fetch_batch(keys,cancel=cancel,deadline=deadline)
-        else:
-            data={k:tuple(self.overpass.tile(tile_bbox(k),cancel=cancel)) for k in keys}
+        data=self.overpass.fetch_batch(keys,cancel=cancel,deadline=deadline)
         fetched=time.time();records=[]
         for key in keys:
             record=TileRecord(key,tuple(data[key]),fetched,'overpass',version)
@@ -146,7 +143,7 @@ class TileProvider:
             else:missing[key]=old
         if not missing:return tuple(rows[k] for k in keys)
         groups=list(tile_clusters(missing))
-        workers=min(len(groups),getattr(self.overpass,'parallelism',1))
+        workers=min(len(groups),self.overpass.parallelism)
         def load(group,split=True):
             if cancel:cancel()
             try:return [(r.key,r,None) for r in self._remote(group,cancel=cancel,deadline=deadline)]
