@@ -119,13 +119,18 @@ def segment_hits(a,b,bbox):
 
 
 
+def rectangle(keys):
+    ys,xs=zip(*keys)
+    return tuple((y,x) for y in range(min(ys),max(ys)+1) for x in range(min(xs),max(xs)+1))
+
+
 def cluster_bbox(keys):
-    boxes=[tile_bbox(k) for k in keys]
-    return min(b[0] for b in boxes),min(b[1] for b in boxes),max(b[2] for b in boxes),max(b[3] for b in boxes)
+    ys,xs=zip(*keys);s,w,_,_=tile_bbox((max(ys),min(xs)));_,_,n,e=tile_bbox((min(ys),max(xs)))
+    return s,w,n,e
 
 
 def tile_clusters(keys,max_tiles=12):
-    """Ranked non-overlapping rectangles, with at most 30% extra cells."""
+    """Ranked non-overlapping rectangles, at least half requested cells."""
     pending=dict.fromkeys(keys);used=set()
     while pending:
         y,x=next(iter(pending));best={(y,x)};best_count=1
@@ -136,7 +141,7 @@ def tile_clusters(keys,max_tiles=12):
                         if a<0 or b<0 or a+h>N or b+w>N:continue
                         cells={(i,j) for i in range(a,a+h) for j in range(b,b+w)}
                         count=len(cells.intersection(pending))
-                        if not cells&used and len(cells)<=1.3*count and (count,-len(cells))>(best_count,-len(best)):
+                        if not cells&used and len(cells)<=2*count and (count,-len(cells))>(best_count,-len(best)):
                             best,best_count=cells,count
         group=tuple(k for k in pending if k in best)
         yield group

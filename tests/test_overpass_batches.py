@@ -291,3 +291,84 @@ def test_cooldown_does_not_block_healthy_host(tmp_path,monkeypatch):
     assert pool.tile((1,1,2,2))==[]
     assert seen==[URLS[0],URLS[1],URLS[1]]
     assert not pool.inflight
+
+
+def test_diagonal_two_rectangles_and_disk_only_bycatch(tmp_path,monkeypatch):
+    from custom_components.meetup.tile_grid import rectangle
+    keys=tuple((Y+i//2,X+(i+1)//2) for i in range(12))
+    groups=list(tile_clusters(keys))
+    assert len(groups)==2 and all(len(rectangle(g))<=12 for g in groups)
+    cells=[set(rectangle(g)) for g in groups]
+    assert not cells[0]&cells[1]
+    extras=set.union(*cells)-set(keys)
+    assert extras
+    disk=TileDisk(tmp_path)
+    keep=sorted(extras)[:2]
+    import time
+    for k,source,version in zip(keep,('pbf','overpass'),('fixture','conflict-repair')):
+        disk.write(TileRecord(k,(),time.time(),source,version))
+    original={k:disk.path(k).read_bytes() for k in keep}
+    calls=[];barrier=Barrier(2)
+    def request(req,**kw):
+        calls.append(req.full_url);barrier.wait(timeout=3)
+        return Response(b'{"elements":[]}')
+    monkeypatch.setattr(overpass,'urlopen',request)
+    provider=TileProvider(disk,overpass.OverpassPool(URLS,overpass.Budget(tmp_path/'budget.json')))
+    rows=provider.get_many(keys)
+    assert tuple(k for k,_,_ in rows)==keys
+    assert all(r is not None and error is None for _,r,error in rows)
+    assert len(calls)==2
+    assert all(disk.read(k) is not None for k in extras)
+    assert all(disk.path(k).read_bytes()==v for k,v in original.items())
+    assert all(r is not None for _,r,_ in provider.get_many(sorted(extras-set(keep))))
+    assert len(calls)==2
+
+
+@pytest.mark.parametrize('delta',[-1,0,1])
+def test_uncompressed_unknown_length_exact_response_limit(tmp_path,monkeypatch,delta):
+    limit=128
+    payload=b'{"elements":[]}'+b' '*(limit+delta-len(b'{"elements":[]}'))
+    monkeypatch.setattr(overpass,'urlopen',lambda *a,**kw:Response(payload))
+    pool=overpass.OverpassPool(URLS[:1],overpass.Budget(tmp_path/'budget.json',5,1024))
+    pool.max_response=limit
+    if delta>0:
+        with pytest.raises(overpass.FetchDeferred,match='response_limit'):pool.tile((0,0,1,1))
+    else:assert pool.tile((0,0,1,1))==[]
+    assert json.loads(pool.budget.path.read_text())[0][1]==len(payload)
+
+
+def test_504_healthy_mirror_avoids_repeated_timeout(tmp_path,monkeypatch):
+    calls=[]
+    def request(req,**kw):
+        calls.append(req.full_url)
+        if req.full_url==URLS[0]:raise HTTPError(req.full_url,504,'timeout',{},BytesIO())
+        return Response(b'{"elements":[]}')
+    monkeypatch.setattr(overpass,'urlopen',request)
+    pool=overpass.OverpassPool(URLS,overpass.Budget(tmp_path/'budget.json'))
+    assert pool.fetch_batch(KEYS)=={k:() for k in KEYS}
+    assert pool.fetch_batch(((Y,X+20),(Y,X+21)))=={(Y,X+20):(),(Y,X+21):()}
+    assert calls==[URLS[0],URLS[1],URLS[1]]
+
+
+def test_single_tile_504_cooldown(tmp_path,monkeypatch):
+    def request(req,**kw):raise HTTPError(req.full_url,504,'timeout',{},BytesIO())
+    monkeypatch.setattr(overpass,'urlopen',request)
+    pool=overpass.OverpassPool(URLS[:1],overpass.Budget(tmp_path/'budget.json'))
+    with pytest.raises(overpass.FetchDeferred,match='response_limit'):pool.fetch_batch((KEY,))
+    with pytest.raises(overpass.FetchDeferred,match='overpass_cooldown'):pool.fetch_batch((KEY,))
+
+
+def test_slicing_prefilter_keeps_dateline_and_skips_distant_segments(monkeypatch):
+    from custom_components.meetup.tile_grid import N
+    east=point_tile((0.01,179.99));west=(east[0],0)
+    assert east[1]==N-1
+    data=[dict(type='node',id=i,lat=.01,lon=x) for i,x in enumerate((179.98,-179.98,10.,11.),1)]
+    data.extend([dict(type='way',id=10,nodes=[1,2],tags={'highway':'residential'}),
+                 dict(type='way',id=11,nodes=[3,4],tags={'highway':'residential'})])
+    calls=[];original=overpass.segment_hits
+    def hits(a,b,box):
+        calls.append((a,b));return original(a,b,box)
+    monkeypatch.setattr(overpass,'segment_hits',hits)
+    rows=overpass.slice_tiles(data,(east,west))
+    assert all({e['id'] for e in row}=={1,2,10} for row in rows.values())
+    assert not calls # inside endpoints are sufficient; distant segments are skipped

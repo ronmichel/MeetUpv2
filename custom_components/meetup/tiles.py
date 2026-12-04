@@ -5,7 +5,7 @@ from threading import RLock
 from weakref import WeakKeyDictionary
 from hashlib import sha256
 import gzip,json,os,tempfile,time
-from .tile_grid import CACHE_SCHEMA,tile_bbox,tile_clusters
+from .tile_grid import CACHE_SCHEMA,tile_bbox,tile_clusters,rectangle
 
 
 def atomic_write(path,data):
@@ -122,13 +122,21 @@ class TileProvider:
         if record is None and error:raise ValueError(error)
         return record
 
-    def _remote(self,keys,*,cancel=None,deadline=None,version=''):
+    def _remote(self,keys,*,cancel=None,deadline=None,version='',retry=False):
         if deadline is not None and time.monotonic()>=deadline:raise ValueError('map_time_limit')
-        data=self.overpass.fetch_batch(keys,cancel=cancel,deadline=deadline)
+        keys=tuple(keys)
+        extras=tuple(k for k in rectangle(keys) if k not in keys and not self.disk.path(k).exists())
+        data=self.overpass.fetch_batch(keys+extras,cancel=cancel,deadline=deadline,retry=retry)
         fetched=time.time();records=[]
         for key in keys:
             record=TileRecord(key,tuple(data[key]),fetched,'overpass',version)
             self.disk.write(record);records.append(record)
+        for key in extras:
+            # Recheck under the shared lock: another provider may have written it.
+            with self.disk.lock:
+                if not self.disk.path(key).exists():
+                    try:self.disk.write(TileRecord(key,tuple(data[key]),fetched,'overpass'))
+                    except OSError:pass # speculative cache fill must not discard requested results
         return records
 
     def get_many(self,keys,*,cache_only=False,cancel=None,deadline=None):
@@ -145,7 +153,7 @@ class TileProvider:
         workers=min(len(groups),self.overpass.parallelism)
         def load(group,split=True):
             if cancel:cancel()
-            try:return [(r.key,r,None) for r in self._remote(group,cancel=cancel,deadline=deadline)]
+            try:return [(r.key,r,None) for r in self._remote(group,cancel=cancel,deadline=deadline,retry=not split)]
             except (OSError,ValueError) as exc:
                 reason=str(exc)
                 if reason=='response_limit' and split and len(group)>1:
@@ -153,9 +161,11 @@ class TileProvider:
                     ordered=sorted(group,key=lambda k:k[axis]);mid=len(ordered)//2
                     return load(ordered[:mid],False)+load(ordered[mid:],False)
                 return [(k,missing[k],None if missing[k] is not None else reason) for k in group]
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            batches=pool.map(load,groups) if workers>1 else map(load,groups)
-            rows.update((row[0],row) for batch in batches for row in batch)
+        if workers>1:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                rows.update((row[0],row) for batch in pool.map(load,groups) for row in batch)
+        else:
+            rows.update((row[0],row) for group in groups for row in load(group))
         for group in groups:
             busy=tuple(k for k in group if rows[k][2]=='overpass_busy')
             if busy:rows.update((row[0],row) for row in load(busy))
