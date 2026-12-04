@@ -146,7 +146,8 @@ def test_query_filters_and_obstacle_exception(tmp_path,monkeypatch):
     assert 'rel(bw.hw)' in query and 'out body qt' in query
     assert 'way[highway](' in query and 'way[barrier](' in query and 'node[barrier]' in query
     assert 'way[highway~' not in query and 'node.n[~' not in query
-    assert 'node.n[barrier];node.n[access];' in query
+    from custom_components.meetup.csr_graph import _NODE_TAGS
+    assert all(f'node.n["{k}"];' in query for k in _NODE_TAGS)
     assert all(overpass.selected_way({'highway':k}) for k in set(ROADS)|FOOT)
     assert all(overpass.selected_way({'barrier':k}) for k in BARRIERS)
     assert overpass.selected_way({'highway':'construction','motorroad':'yes'})

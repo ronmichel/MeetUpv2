@@ -209,12 +209,13 @@ def test_large_closure_pocket_reuses_failed_forward_labels():
     assert r and r.seconds==pytest.approx(.3+(len(pts)-2)*3/1.4,abs=.01)
     assert sum(step[3] for step in r.routes[0].steps if step[0]=='car')==pytest.approx(3.,abs=.001)
 
-def test_taxi_no_free_snap_through_wall_when_only_road_nearby():
+def test_taxi_vehicle_hypothesis_is_not_a_physical_walk_through_wall():
     from custom_components.meetup.snapping import SnapError
     a,b,p,q=xy(0),xy(100),xy(-10,5),xy(110,5)
     n=compile_network(osm([a,b,p,q],[((1,2),{'foot':'no'}),((3,4),{'highway':'','barrier':'wall'})]))
-    with pytest.raises(SnapError):
-        src(n,xy(20,8),radius=15)
+    s=src(n,xy(20,8),radius=15)
+    assert all(a.fallback and a.seconds==0 for a in s.roots)
+    assert not ConnectorGuard(n).permits(s.point,s.roots[0].point)
 
 
 def test_fixed_taxi_does_not_reverse_flood_remote_walk_graph(monkeypatch):
@@ -263,3 +264,40 @@ def test_target_direct_radius_between_25_and_max_snap():
     assert t.parking_cuts[0].meters==pytest.approx(40.,abs=.01)
     r=solve(n,[src(n,c,'car',1.)],t)
     assert r and r.seconds==pytest.approx(100/(30/3.6)+40/1.4,abs=.01)
+
+
+def test_directional_access_and_locked_barrier():
+    from custom_components.meetup.csr_graph import FWD,BWD
+    points=[xy(0),xy(100),xy(200),xy(300)]
+    n=compile_network(osm(points,[((1,2),{'foot:forward':'no','oneway:motorcar':'-1'}),
+                                   ((2,3),{'highway':'track'}),((3,4),{'highway':'cycleway','foot':'yes'})]))
+    assert n.walk.edge_flags[0]==BWD
+    assert len(n.car.arc_edge)==1 and not n.car.arc_flags[0]&FWD
+    data=osm(points[:3],[((1,2,3),{})]);data[1]['tags']={'barrier':'gate','locked':'yes','foot':'yes'}
+    n=compile_network(data)
+    assert n.walk.edge_v[0]!=n.walk.edge_u[1]
+
+
+def test_incremental_csr_and_walk_labels_match_cold():
+    from custom_components.meetup.prepared import encode,decode
+    from custom_components.meetup.bounds import OpenIndex
+    points=[xy(0),xy(100,100),xy(200),xy(100)]
+    raw=osm(points,[((1,2,3),{}),((1,4,3),{})])
+    base=raw[:3]+[raw[4]]
+    n=compile_network(base)
+    starts=[src(n,xy(40,40),'walking',1.),src(n,xy(160,40),'walking',1.)]
+    before=solve(n,starts);assert before
+    # Stable old identities and a new connection between the old endpoints.
+    extended=compile_network([raw[3],raw[5]],n)
+    cold=compile_network(raw)
+    assert extended.walk.osm_id[:len(n.walk.osm_id)]==n.walk.osm_id
+    assert extended.car.arc_base_time[:len(n.car.arc_base_time)]==n.car.arc_base_time
+    for p in points:
+        assert sorted((e,round(d,6)) for e,_,_,d in extended.walk_index.radius(p,1000))==sorted((e,round(d,6)) for e,_,_,d in cold.walk_index.radius(p,1000))
+    resumed=solve(extended,starts);fresh=solve(cold,starts)
+    assert resumed.seconds==pytest.approx(fresh.seconds,abs=1e-7)
+    assert resumed.settled_phase1<=fresh.settled_phase1
+    restored=decode(encode(extended,b'v'*32),b'v'*32)
+    assert solve(restored,starts).seconds==pytest.approx(fresh.seconds,abs=1e-7)
+    coverage=Coverage(frozenset({point_tile(points[0])}))
+    assert OpenIndex.build(extended,coverage,(n,OpenIndex.build(n,coverage)))==OpenIndex.build(extended,coverage)
