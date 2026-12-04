@@ -1,0 +1,3 @@
+# MeetUpv2 v0.6.0 — Diagnostics and release infrastructure
+
+Optional removable slow-run logger with aggregate phase timings, atomic JSON writes, 20-file retention, and media/config fallback. Default threshold 30 s; zero disables logging. Strict allowlisted native HA diagnostics exclude coordinates, source IDs, keys, paths, URLs and routes. MIT license, local branding, clean-install documentation and HACS validation. Includes all v0.5.1 fixes. No new runtime dependencies or solver changes. Slow-run logging measures the executor calculation; no hang checkpoint or independent background PBF build timing. Regional live HA/TomTom field validation remains Package 6.
