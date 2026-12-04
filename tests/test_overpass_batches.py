@@ -423,3 +423,28 @@ def test_backoff_cap_and_retry_after(tmp_path,monkeypatch):
     assert next(iter(pool._state().values()))[0]==100300.
     pool._mark(URLS[0],600)
     assert next(iter(pool._state().values()))[0]==100600.
+
+
+def test_long_mirror_timeouts_leave_time_for_singletons(tmp_path,monkeypatch):
+    from urllib.parse import parse_qs
+    from custom_components.meetup.tile_grid import cluster_bbox
+    clock=[100.]
+    monkeypatch.setattr(overpass.time,'monotonic',lambda:clock[0])
+    keys=tuple((Y,X+i) for i in range(4))
+    boxes={','.join(f'{v:.10f}' for v in cluster_bbox((k,))) for k in keys}
+    calls=[]
+    def request(req,timeout):
+        query=parse_qs(req.data.decode())['data'][0]
+        single=any(f'way[highway]({box})' in query for box in boxes)
+        calls.append((single,timeout))
+        if not single:
+            clock[0]+=timeout
+            raise TimeoutError('simulated slow mirror')
+        clock[0]+=.01
+        return Response(b'{"elements":[]}')
+    monkeypatch.setattr(overpass,'urlopen',request)
+    pool=overpass.OverpassPool(URLS,overpass.Budget(tmp_path/'budget.json'))
+    provider=TileProvider(TileDisk(tmp_path),pool)
+    assert all(r is not None for _,r,_ in provider.get_many(keys,deadline=145.))
+    assert len(calls)==10 and sum(single for single,_ in calls)==4
+    assert clock[0]<145. and pool._state()=={}

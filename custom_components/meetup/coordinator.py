@@ -189,7 +189,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 if latest is None:return self.waiting()
                 prior_reason=result.get('map_reason')
                 snap=latest;result=await self.hass.async_add_executor_job(calculate,snap,True);check()
-                if not result.get('route_available') and result.get('map_reason') in (None,'osm_unavailable'):result['map_reason']=prior_reason
+                if not result.get('route_available') and result.get('map_reason') in (None,'osm_unavailable'):
+                    result['map_reason']=prior_reason
+                    if prior_reason in ('request_budget','download_budget'):result['status']='waiting_for_osm_budget'
                 if generation!=self._generation:raise SearchSuperseded
                 if self.changed(snap,self.snapshot()):
                     if self.snapshot() is None:return self.waiting()
