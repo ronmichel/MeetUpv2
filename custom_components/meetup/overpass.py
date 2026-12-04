@@ -188,6 +188,7 @@ class OverpassPool:
                 errors.append('http');exc.close()
             except FetchDeferred:raise
             except (OSError,ValueError,EOFError,zlib.error) as exc:
+                if deadline is not None and time.monotonic()>=deadline:raise FetchDeferred('map_time_limit') from exc
                 self._mark(endpoint,30);errors.append(type(exc).__name__)
             finally:
                 with self.budget.lock:
