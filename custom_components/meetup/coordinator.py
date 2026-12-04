@@ -197,7 +197,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             result['position_quality']=['unknown' if p.accuracy is None else 'good' if p.accurate else 'low' for p in snap[0]]
             safe,prior=safe_result(result),safe_result(self.data)
             fields=('route_available','status','map_reason','reason','traffic_reason')
-            if (not safe.get('route_available') or safe.get('map_reason') or safe.get('traffic_reason')) and any(safe.get(k)!=prior.get(k) for k in fields):
+            if (not safe.get('route_available') or safe.get('map_reason') not in (None,'conditional_map_bound','traffic_map_bound') or safe.get('traffic_reason') not in (None,'local_within_tolerance')) and any(safe.get(k)!=prior.get(k) for k in fields):
                 _LOGGER.warning('MeetUp result: route_available=%s, status=%s, map_reason=%s, traffic_reason=%s',safe.get('route_available'),safe.get('status'),safe.get('map_reason') or safe.get('reason'),safe.get('traffic_reason'))
             return schedule(result,[p.stationary for p in snap[0]],self.data)
         except SearchSuperseded:return self.data if generation!=self._generation and self.data else pending_data()
