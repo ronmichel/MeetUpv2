@@ -154,7 +154,7 @@ class OverpassPool:
             count=0;started=time.monotonic();outcome='cancelled'
             try:
                 req=Request(endpoint,data=urlencode({'data':query}).encode(),headers={'User-Agent':'MeetUpv2/0.1','Accept':'application/json','Accept-Encoding':'gzip'})
-                with urlopen(req,timeout=min(self.timeout+4,max(.1,deadline-time.monotonic())) if deadline is not None else self.timeout+3) as r:
+                with urlopen(req,timeout=min(self.timeout+4,max(.1,deadline-time.monotonic())) if deadline is not None else self.timeout+4) as r:
                     raw=bytearray()
                     headers=getattr(r,'headers',{})
                     encoding=headers.get('Content-Encoding','').lower()
@@ -187,7 +187,11 @@ class OverpassPool:
                     with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:raw=stream.read(self.max_response+1)
                 elif encoding not in ('','identity'):raise ValueError('unsupported_response_encoding')
                 if len(raw)>self.max_response:raise FetchDeferred('response_limit')
-                body=json.loads(raw)
+                try:body=json.loads(raw)
+                except (ValueError,UnicodeError):
+                    prefix=raw.lstrip()[:32].lower()
+                    outcome='non_json_html' if prefix.startswith((b'<!doctype html',b'<html')) else 'non_json_xml' if prefix.startswith(b'<') else 'empty_response' if not prefix else 'invalid_json'
+                    raise ValueError('incomplete_overpass_response') from None
                 if isinstance(body,dict) and body.get('remark'):
                     remark=str(body['remark']).lower()
                     outcome='remark_timeout' if 'timed out' in remark or 'timeout' in remark or 'time limit' in remark else 'remark_memory' if 'memory' in remark else 'remark_other'
