@@ -34,7 +34,9 @@ def test_rectangle_and_connected_corridor():
     assert set(k for group in groups for k in group)==set(keys)
     assert set(k for group in tile_clusters(keys+((Y, X+30),)) for k in group) == set(keys+((Y, X+30),))
     points = ((47.97, 11.35), (48.15, 11.58))
-    cells = set(corridor(points))
+    capped=set(corridor(points))
+    assert len(capped)<=8 and {point_tile(p) for p in points}<=capped
+    cells = set(corridor(points,limit=24))
     reached = {point_tile(points[0])}
     todo = deque(reached)
     while todo:

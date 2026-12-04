@@ -150,7 +150,7 @@ def tile_clusters(keys,max_tiles=4):
 
 
 def corridor(points,limit=8):
-    """Small connected warm-start hint, independent of the tile provider."""
+    """Bounded corridor hint; distant sources may remain disconnected at the cap."""
     if not points:return ()
     tree=[points[0]];pending=list(points[1:]);keys=dict.fromkeys(map(point_tile,points))
     while pending and len(keys)<limit:

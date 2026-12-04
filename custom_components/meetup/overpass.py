@@ -221,8 +221,9 @@ def slice_tiles(elements,keys):
     """Select complete ways, touching restrictions, and their full node closure."""
     nodes={};ways={};relations={}
     for element in elements:
+        if not isinstance(element,dict):raise FetchDeferred('incomplete_overpass_response')
         table={'node':nodes,'way':ways,'relation':relations}.get(element.get('type'))
-        if table is None:continue
+        if table is None:raise FetchDeferred('incomplete_overpass_response')
         k=element['id'];old=table.get(k)
         if old is not None and routing_element(old)!=routing_element(element):raise FetchDeferred('conflicting_batch_element')
         table[k]=element
