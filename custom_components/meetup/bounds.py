@@ -108,7 +108,7 @@ def attachment_pair_lower(first,last,cap,horizon,cancel=None):
 
 def open_interior_lower(network,index,sources,target,free,per_source,cancel=None):
     """Cover new interior incidences on overhanging full ways."""
-    best=(inf,)*len(sources) if per_source else inf;caps=speed_caps(sources)
+    best=(inf,)*len(sources) if per_source else inf;caps=speed_caps(sources);walk_open=set(index.walk)
     for kind,g,opens in (('walk',network.walk,index.walk),('car',network.car,index.car)):
         opened=set(opens);seen=set()
         for n in opens:
@@ -118,6 +118,9 @@ def open_interior_lower(network,index,sources,target,free,per_source,cancel=None
                 if e in seen:continue
                 seen.add(e);u,v=g.endpoints(e)
                 if u not in opened or v not in opened:continue
+                if kind=='car':
+                    j=network.car_to_walk_edge[e]
+                    if j>=0 and all(n in walk_open for n in network.walk.endpoints(j)):continue
                 parts=min(8,max(1,ceil(g.edge_len[e]/100)))
                 for i in range(parts):
                     p=interpolate(g.point(u),g.point(v),(i+.5)/parts)

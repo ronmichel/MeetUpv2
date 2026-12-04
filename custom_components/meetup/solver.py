@@ -15,6 +15,7 @@ from .tile_grid import CAR_CAP,R,distance,interpolate,vector,cross,dot,unit
 from .csr_overlay import TransferOverlay
 from .ride_adapter import CarTaxiAdapter
 from .zone_approach import TargetSnap
+from .bounds import speed_caps
 
 EPS=1e-8
 ACCESS,RIDE,EGRESS=0,1,2
@@ -92,8 +93,9 @@ def minimax_fractions(lines):
 
 
 class Labels:
-    def __init__(self,w,a):
-        self.w=w;self.a=a;self.times=array('d',[inf])*(2*w+a)
+    def __init__(self,w,a,mode):
+        self.w=0 if mode=='car' else w;self.a=0 if mode=='walking' else a
+        self.times=array('d',[inf])*(a if mode=='car' else w if mode=='walking' else 2*w+a)
         self.prev={};self.terminal={};self.pieces=defaultdict(list);self.alight={};self.access_settled=set()
     def state(self,layer,n):return n if layer==ACCESS else self.w+n if layer==RIDE else self.w+self.a+n
     def decode(self,s):return (ACCESS,s) if s<self.w else (RIDE,s-self.w) if s<self.w+self.a else (EGRESS,s-self.w-self.a)
@@ -186,26 +188,27 @@ def first_exit_lower(network,index,sources,target,U,*,max_visits=None,cancel=Non
     for n in index.car:opened[nw+n]=1
     split_walk={n for e,fs in overlay.splits['walk'].items() if len(fs)>2 for n in w.endpoints(e)}
     air=array('d',[-1.])*size if target is not None else None
-    caps=[s.walking_mps if s.mode=='walking' else CAR_CAP for s in sources];results=[];reverse={}
+    caps=speed_caps(sources);results=[];reverse={}
     for i,src in enumerate(sources):
         allow_walk=src.mode!='car' or target is not None
         allow_car=src.mode!='walking'
         if not (allow_walk and index.walk or allow_car and index.car):
             results.append(inf);continue
-        labels=array('d',[inf])*size;heap=[];best=U;visits=0;first=[];complete=True
+        labels=array('d',[inf])*(size if allow_car else nw);heap=[];best=U;visits=0;first=[];complete=True
+        walk_cap=caps[i] if src.mode=='taxi' else src.walking_mps;collect=exit_scores is not None or two_sided
         def offer(kind,n,t):
             k=n if kind=='walk' else nw+n
             if t>=labels[k] or t>=U+EPS:return
             f=t
             if air is not None:
                 if air[k]<0:air[k]=distance(overlay.point(kind,n),target.point)*(1-1e-9)
-                f+=air[k]/(src.walking_mps if kind=='walk' and src.mode!='taxi' else caps[i])
-            if f<(U if exit_scores is not None or two_sided else best)+EPS:labels[k]=t;heappush(heap,(f,t,k))
+                f+=air[k]/(walk_cap if kind=='walk' else caps[i])
+            if f<(U if collect else best)+EPS:labels[k]=t;heappush(heap,(f,t,k))
         for a in src.roots:offer(a.graph,overlay.node(a),a.seconds)
         while heap:
             f,t,k=heappop(heap)
             if t!=labels[k]:continue
-            if f>=(U if exit_scores is not None or two_sided else best):break
+            if f>=(U if collect else best):break
             if visits>=max_visits:best=min(best,f);complete=False;break
             visits+=1
             if cancel and visits%128==0:cancel()
@@ -243,7 +246,7 @@ def first_exit_lower(network,index,sources,target,U,*,max_visits=None,cancel=Non
             # transfer/turn state differs from the forward prefix.
             key=src.walking_mps,allow_car
             if key not in reverse:
-                reverse[key]=fixed_potential(overlay,target,src.walking_mps,limit=size,cancel=cancel,allow_car=allow_car)
+                reverse[key]=fixed_potential(overlay,target,src.walking_mps,limit=size,cancel=cancel,allow_car=allow_car,horizon=U)
             field=reverse[key]
             last=[(overlay.point(kind,n),field(kind,n)) for kind,ns in (('walk',index.walk),('car',index.car)) if kind=='walk' or allow_car for n in ns]
             from .bounds import attachment_pair_lower
@@ -252,7 +255,7 @@ def first_exit_lower(network,index,sources,target,U,*,max_visits=None,cancel=Non
     return tuple(results) if per_source else min(results,default=inf)
 
 
-def fixed_potential(overlay,target,speed,*,limit=250000,cancel=None,allow_car=True):
+def fixed_potential(overlay,target,speed,*,limit=250000,cancel=None,allow_car=True,horizon=inf):
     """Relaxed directed union of both profiles; permits unlimited switches.
 
     All real routes are included, turn and stop constraints are relaxed,
@@ -262,7 +265,7 @@ def fixed_potential(overlay,target,speed,*,limit=250000,cancel=None,allow_car=Tr
     w=overlay.node_count('walk');n=w+overlay.node_count('car')
     values=array('d',[inf])*n;done=bytearray(n);heap=[];settled=0
     def offer(s,t):
-        if t<values[s]:values[s]=t;heappush(heap,(t,s))
+        if t<min(values[s],horizon):values[s]=t;heappush(heap,(t,s))
     for a in target.walk+target.taxi_walk:offer(overlay.node(a),a.meters/speed*(1-1e-9))
     if allow_car:
         for a in target.exact_car+target.parking_cuts:offer(w+overlay.node(a),a.meters/speed*(1-1e-9))
@@ -279,7 +282,7 @@ def fixed_potential(overlay,target,speed,*,limit=250000,cancel=None,allow_car=Tr
             u=s-w;other=overlay.other('car',u)
             if other>=0:offer(other,t)
             for a in overlay.car_in(u):offer(w+overlay.arc(a)[1],t+overlay.optimistic_arc_cost(a)*(1-1e-9))
-    cutoff=heap[0][0] if heap else inf
+    cutoff=min(horizon,heap[0][0]) if heap else horizon
     def get(kind,node):
         s=node if kind=='walk' else w+node
         return values[s] if done[s] else cutoff
@@ -406,8 +409,8 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     parkings=[(parking_reference[i] if parking_reference is not None else approach.select(src,views[i],coverage)) if fixed and src.mode=='car' else None for i,src in enumerate(sources)]
     parked_nodes=[None]*len(sources)
     adapters=[CarTaxiAdapter(overlay,v) for v in views]
-    labels=[Labels(overlay.node_count('walk'),overlay.arc_count) for _ in sources]
-    caps=[s.walking_mps if s.mode=='walking' else CAR_CAP for s in sources]
+    labels=[Labels(overlay.node_count('walk'),overlay.arc_count,s.mode) for s in sources]
+    caps=speed_caps(sources)
     potentials={}
     if fixed and geometric and len(network.car.arc_edge)>=1000 and (use_potential is True or use_potential is None and max(distance(s.point,target.point) for s in sources)>=1500.):
         for src in sources:
@@ -420,7 +423,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                     cache[key]=fixed_potential(TransferOverlay(network,target.attachments),target,src.walking_mps,cancel=cancel)
                 potentials[src.walking_mps]=cache[key]
     balls=[]
-    for src in sources:
+    for src in sources if not fixed else ():
         center=src.roots[0].point
         balls.append((center,max(distance(center,a.point) for a in src.roots),min(a.seconds for a in src.roots)))
     best=None;U=inf;fixed_best=[None]*len(sources);heap=[];settled=[0,0];box_distance=None
@@ -495,7 +498,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                 probes+=1;probed.add(cell);bridge(k,600);break
 
     def terminal(i,kind,n,t,ref):
-        lab=labels[i];key=overlay.terminal(kind,n)
+        lab=labels[i]
         if fixed:
             s=sources[i]
             if s.mode=='car' and (kind!='car' or n not in parkings[i].nodes):return
@@ -516,7 +519,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                 fixed_best[i]=(total,Ref(ref.state,ref.tail+tail))
                 if s.mode=='car':parked_nodes[i]=n
             return
-        lab.record(key,t,ref)
+        key=overlay.terminal(kind,n);lab.record(key,t,ref)
         if all(key in x.terminal for x in labels):
             rows=tuple(x.terminal[key] for x in labels);better(max(x[0] for x in rows),rows,overlay.point(*key))
         coarse_probe(i,key,t)
@@ -549,22 +552,22 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     def drive(i,a,t,ref,has_driven=False):
         adapter=adapters[i];cost=adapter.cost(a)
         if not isfinite(cost):return
-        orig,u,v,l,r,_,_=overlay.arc(a)
+        orig,u,v,l,r,_,_=overlay.arc(a);step=adapter.leg(a)
         if overlay.stop(a):
             if has_driven and (not fixed or sources[i].mode!='car'):stop(i,u,t,ref)
-            step=adapter.leg(a);piece(i,'car',network.car.arc_edge[orig],l,r,t,cost,ref,step[1],step[2],step[3],orig)
-        offer(i,RIDE,a,t+cost,Ref(ref.state,ref.tail+(adapter.leg(a),)))
+            if not fixed:piece(i,'car',network.car.arc_edge[orig],l,r,t,cost,ref,step[1],step[2],step[3],orig)
+        offer(i,RIDE,a,t+cost,Ref(ref.state,ref.tail+(step,)))
 
     # Reuse a completed pedestrian minimax prefix on a verified append.
     # All old virtual cuts retain their edge/fraction identities.
     reusable=not fixed and _weights is None and all(s.mode=='walking' for s in sources)
     memo=getattr(network,'_walk_resume',None) if reusable else None
     if memo and memo[0]==sources and memo[1]==geometric:
-        _,_,old,old_labels,old_best=memo
-        delta=len(network.walk.osm_id)-len(old.network.walk.osm_id)
-        def node(n):return n+delta if n>=len(old.network.walk.osm_id) else n
+        _,_,old_nodes,old_edges,old_splits,old_labels,old_best=memo
+        delta=len(network.walk.osm_id)-old_nodes
+        def node(n):return n+delta if n>=old_nodes else n
         def ref(r):return Ref(node(r.state),r.tail) if r.state>=0 else r
-        if delta>=0 and all(overlay.splits['walk'].get(e)==tuple((f,node(n)) for f,n in cuts) for e,cuts in old.splits['walk'].items()):
+        if delta>=0 and all(overlay.splits['walk'].get(e)==tuple((f,node(n)) for f,n in cuts) for e,cuts in old_splits.items()):
             score,rows=old_best;best=(score,tuple((t,ref(r)) for t,r in rows));U=score[0]
             for i,(lab,prior) in enumerate(zip(labels,old_labels)):
                 for n,r in prior.prev.items():
@@ -575,7 +578,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                 for n in lab.access_settled:
                     t=lab.times[n];r=Ref(n)
                     for v,e,d,l,h in overlay.walk_edges(n):
-                        if e<len(old.network.walk.edge_len):continue
+                        if e<old_edges:continue
                         p,q=overlay.point('walk',n),overlay.point('walk',v);cost=d/sources[i].walking_mps
                         piece(i,'walk',e,l,h,t,cost,r,p,q,d)
                         offer(i,ACCESS,v,t+cost,Ref(n,(('walk',p,q,d,None),)))
@@ -600,7 +603,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             f,i,state,t=heappop(heap);lab=labels[i]
             if t!=lab.times[state]:continue
             if f>horizon(i)+EPS:
-                if not fixed:return f
+                if not fixed:break
                 continue
             layer,n=lab.decode(state);src=sources[i];ref=Ref(state)
             if layer==EGRESS and t>=lab.times[lab.state(ACCESS,n)]:continue
@@ -614,13 +617,12 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                 terminal(i,'walk',n,t,ref)
                 for v,e,d,l,r in overlay.walk_edges(n):
                     cost=d/src.walking_mps;p,q=overlay.point('walk',n),overlay.point('walk',v)
-                    piece(i,'walk',e,l,r,t,cost,ref,p,q,d)
+                    if not fixed:piece(i,'walk',e,l,r,t,cost,ref,p,q,d)
                     offer(i,layer,v,t+cost,Ref(state,(('walk',p,q,d,None),)))
                 if layer==ACCESS and src.mode=='taxi':
                     c=overlay.other('walk',n)
                     if c>=0:
                         for a in adapters[i].depart(c):drive(i,a,t,ref)
-        return inf
 
     def continuous():
         if fixed:return
@@ -672,7 +674,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         if best is None:return None
         point=best[0][2];rows=best[1]
     if reusable and best is not None and sum(len(l.prev) for l in labels)<=250000:
-        network._walk_resume=(sources,geometric,overlay,labels,best)
+        network._walk_resume=(sources,geometric,len(network.walk.osm_id),len(network.walk.edge_len),overlay.splits['walk'],labels,best)
     routes=tuple(Route(t,lab.trace(ref)) for lab,(t,ref) in zip(labels,rows))
     return Result(point,routes,settled[0],settled[1],cells,tuple(parkings),tuple(parked_nodes))
 
