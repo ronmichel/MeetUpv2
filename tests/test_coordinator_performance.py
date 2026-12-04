@@ -324,3 +324,25 @@ def test_setup_counts_only_selected_sources(monkeypatch):
         result=asyncio.run(flow.async_step_user({'sources':sources}))
         assert result['source_count']==expected and len(result['sources'])==4
         assert [x for x in result['sources'] if x!='__unassigned__']==[x for x in sources if x and x!='__unassigned__']
+
+
+def test_framework_refresh_spam_filtered_without_losing_warnings(monkeypatch,caplog):
+    import logging
+    module=load_coordinator(monkeypatch)
+    with caplog.at_level(logging.DEBUG,logger=module._LOGGER.name):
+        module._LOGGER.debug('Finished fetching %s data in %.3f seconds (success: %s)','MeetUpv2',0.,True)
+        module._LOGGER.debug('Actual diagnostic')
+        module._LOGGER.warning('MeetUp result: route_available=False')
+    assert 'Finished fetching' not in caplog.text
+    assert 'Actual diagnostic' in caplog.text and 'route_available=False' in caplog.text
+
+
+def test_overpass_budget_setting_is_mib(tmp_path,monkeypatch):
+    module=load_coordinator(monkeypatch)
+    c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
+    c._closed=False;c.entry=SimpleNamespace(entry_id='test')
+    c.hass=SimpleNamespace(config=SimpleNamespace(path=lambda name:str(tmp_path/name)))
+    for settings,expected in [({},50),({'overpass_mib':17},17)]:
+        c.settings=settings
+        engine=c._build()
+        assert engine.provider.overpass.budget.bytes_limit==expected*1024*1024

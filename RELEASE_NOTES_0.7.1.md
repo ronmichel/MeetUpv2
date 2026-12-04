@@ -1,0 +1,5 @@
+# MeetUpv2 v0.7.1 — Bounded map acquisition
+
+Focused improvement on the restored v0.7.0 baseline. Cache and PBF first; parallel Overpass requests across at most two hosts, four-cell rectangles and recursive non-overlapping splits down to individual tiles. One query and validation path, bounded gzip decoding and byte accounting, with complete geometry checked before a mirror is marked successful. Source tiles precede optional corridor acquisition; routing and optimality proofs are unchanged.
+
+Compact request and state-change warnings, no misleading generic refresh-success debug messages, capped local backoff, explicit Retry-After handling, and a distinct budget-blocked status. Normalize routing-relevant map tags and fix PBF coordinate decoding. Daily download budget now uses whole MiB (default 50); requests default to 60. Existing custom byte-budget settings must be re-entered in MiB; no migration logic or new runtime dependencies. Offline CI covers acquisition regressions; real provider behavior requires live verification.

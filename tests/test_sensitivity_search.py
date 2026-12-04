@@ -375,3 +375,20 @@ def test_grouped_fixed_car_checks_own_parking_and_uses_actual_start():
     independent=solve(n,sources,target,cost_views=[view,view])
     assert (blocked is None)==(independent is None)
     if blocked:assert blocked.individual_seconds==pytest.approx(independent.individual_seconds)
+
+
+def test_short_route_does_not_download_speculative_corridor(tmp_path,monkeypatch):
+    from custom_components.meetup import search
+    from custom_components.meetup.tile_grid import destination
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);a=((s+n)/2,(w+e)/2);b=destination(a,90,100)
+    raw=osm([a,b],[((1,2),{'maxspeed':'36'})]);requests=[]
+    class Remote:
+        parallelism=1
+        def fetch_batch(self,keys,**kw):
+            requests.append(tuple(keys))
+            return {k:raw for k in keys}
+    def unexpected(*a,**kw):raise AssertionError('corridor should not run after first valid route')
+    monkeypatch.setattr(search,'corridor',unexpected)
+    engine=SearchEngine(TileProvider(TileDisk(tmp_path),Remote()),PreparedDisk(tmp_path))
+    result=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),[False,False],radius=5.,car_recovery=0)
+    assert result['route_available'] and requests==[(key,)]

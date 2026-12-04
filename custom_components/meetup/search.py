@@ -1,10 +1,10 @@
 """One map search, deterministic recovery and optional expansion scheduling."""
 from dataclasses import replace
 from math import inf
-from time import time
-from .tile_grid import Coverage,SAFETY,point_tile,tile_bbox,tile_area,distance,interpolate
+from time import monotonic
+from .tile_grid import Coverage,SAFETY,point_tile,tile_bbox,tile_area,distance,corridor
 from .tiles import records_key
-from .csr_graph import compile_network
+from .csr_graph import compile_network,routing_element
 from .connector import ConnectorGuard
 from .snapping import make_source,walking_component,recovery_walk_roots,SnapError
 from .zone_approach import prepare_target
@@ -33,7 +33,7 @@ class SearchEngine:
     def _invalidate_graph_memos(self):
         self.key=None;self.network=None;self.guard=None;self.open_index=None;self.static_memo=None;self.proof_memo=None
     def clear(self):
-        self.records.clear();self.provider.disk.protect(());self._invalidate_graph_memos();self.previous_point=None;self.previous_modes=None;self.previous_vehicle.clear();self.map_span=None;self.near_groups=();self.witness_tiles.clear();self.provider.disk.clear();self.prepared.clear()
+        self.records.clear();self.provider.disk.protect(());self._invalidate_graph_memos();self.previous_point=None;self.previous_modes=None;self.previous_vehicle.clear();self.map_span=None;self.near_groups=();self.witness_tiles.clear();self.provider.disk.clear();self.provider.repair_after.clear();self.prepared.clear()
     def activate(self,cancel=None):
         self.provider.disk.protect(self.records)
         key=records_key(self.records)
@@ -78,14 +78,17 @@ class SearchEngine:
                     result=solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
         row=(sources,target,result);self.static_memo=(key,row);return row
     def map_current(self):
-        for k,r in self.records.items():
-            if r.source=='pbf':
-                try:
-                    if not self.provider.pbf or r.source_version!=self.provider.pbf.version or not self.provider.pbf.covers(tile_bbox(k)):return False
-                except (OSError,ValueError):return False
-            elif time()-r.fetched>self.provider.ttl:return False
-        return True
-    def calculate(self,positions,flags,*,radius=100.,car_recovery=500.,target_recovery=500.,max_area=400.,tolerance=10.,cache_only=False,cancel=None,max_extensions=3,source_ids=(),traffic_cache_only=False):
+        return all(self.provider.current(r) for r in self.records.values())
+    def _acquire(self,keys,*,cache_only,cancel,deadline):
+        self.provider.disk.protect(set(self.records)|set(keys))
+        loaded=0;reason=None
+        for key,record,error in self.provider.get_many(keys,cache_only=cache_only,cancel=cancel,deadline=deadline):
+            if error and (not reason or error not in ('overpass_cooldown','overpass_busy','map_time_limit')):reason=error
+            if record is not None:self.records[key]=record;loaded+=1
+        self.provider.disk.protect(self.records)
+        return loaded,reason
+
+    def calculate(self,positions,flags,*,radius=100.,car_recovery=500.,target_recovery=500.,max_area=600.,tolerance=10.,cache_only=False,cancel=None,max_extensions=24,source_ids=(),traffic_cache_only=False):
         if cancel:cancel()
         self.near_groups=nearby_groups(positions,flags,self.near_groups if self.group_sources==tuple(source_ids) else ())
         self.group_sources=tuple(source_ids)
@@ -96,6 +99,7 @@ class SearchEngine:
             return dict(status=state,route_available=True,estimate=False,travel_seconds=0.,individual_seconds=[0.]*len(positions),latitude=p[0],longitude=p[1],path_km=[0.]*len(positions),paths=[None]*len(positions),within_tolerance=True)
         if any(abs(p.point[0])>85.05112878 for p in positions):return dict(status='unsupported_geography',route_available=False)
         mark('map_acquisition')
+        expansion_deadline=inf if cache_only else monotonic()+45
         seeds={point_tile(p.point) for p in positions};max_area=max(max_area,sum(map(tile_area,seeds)))
         span=max(distance(a.point,b.point) for a in positions for b in positions)
         if self.map_span and span<self.map_span/3 and len(self.records)>8:
@@ -108,42 +112,20 @@ class SearchEngine:
         if Coverage(frozenset(self.records)).area>max_area:self.records={};self._invalidate_graph_memos();self.map_span=None
         if self.map_span is None or not self.records:self.map_span=span
         initial_keys=set(self.records)
-        # Cold local acquisition can warm a small straight corridor in one
-        # batch; it is only a hint, never a search boundary or PBF policy.
-        warm=set()
-        if not self.records and self.provider.pbf and not cache_only:
-            try:
-                if self.provider.pbf.ready():
-                    for p in positions:
-                        for q in positions:
-                            for i in range(1,8):warm.add(point_tile(interpolate(p.point,q.point,i/8)))
-            except (OSError,ValueError):pass
-        warm-=seeds
-        self.provider.disk.protect(seeds|set(self.records))
-        for k in sorted(warm,key=lambda k:min(tile_distance(p.point,k) for p in positions))[:max(0,8-len(seeds))]:
-            if sum(map(tile_area,seeds|set(self.records)|{k}))>max_area:continue
-            try:r=self.provider.get(k,cache_only=True,cancel=cancel)
-            except (OSError,ValueError):r=None
-            if r is not None:
-                self.records[k]=r;self.provider.disk.protect(seeds|set(self.records))
-        missing=[];reason=None
+        # Acquire source tiles first; defer speculative corridor until no route exists.
+        warm=not cache_only
+        refresh=[]
         for k in sorted(seeds|set(self.records)):
             if cancel:cancel()
             old=self.records.get(k)
-            changed_pbf=False
-            if old and old.source=='pbf':
-                try:changed_pbf=not self.provider.pbf or old.source_version!=self.provider.pbf.version or not self.provider.pbf.covers(tile_bbox(k))
-                except (OSError,ValueError):changed_pbf=True
-            if old and (old.source=='pbf' or time()-old.fetched<=self.provider.ttl) and not changed_pbf:continue
-            try:r=self.provider.get(k,cache_only=cache_only,cancel=cancel)
-            except (OSError,ValueError) as e:r=None;reason=str(e)
-            if r is not None:self.records[k]=r
-            elif changed_pbf or old is None:
-                self.records.pop(k,None)
-                if k in seeds:missing.append(k)
-        self.provider.disk.protect(seeds|set(self.records))
+            if old and self.provider.current(old):continue
+            refresh.append(k)
+            if old and old.source=='pbf':self.records.pop(k,None)
+        refresh.sort(key=lambda k:(k not in seeds,k))
+        _,reason=self._acquire(refresh,cache_only=cache_only,cancel=cancel,deadline=expansion_deadline)
         if set(self.records)-initial_keys:self.map_span=max(self.map_span,span)
-        if missing:return dict(status='waiting_for_osm_tiles',route_available=False,search_pending=True,missing_tiles=len(missing),reason=reason)
+        missing=seeds-self.records.keys()
+        if missing:return dict(status='waiting_for_osm_budget' if reason in ('request_budget','download_budget') else 'waiting_for_osm_tiles',route_available=False,search_pending=True,missing_tiles=len(missing),loaded_tiles=len(self.records),map_reason=reason)
         remaining=max(0,max_extensions);repair_budget=2
         previous=tuple(self.previous_vehicle.get(source_ids[i]) for i in mobile) if len(source_ids)==len(positions) else ()
         enabled=tuple(flags[i] and positions[i].mode in ('car','taxi') for i in mobile)
@@ -163,16 +145,29 @@ class SearchEngine:
                 seen={};conflicts=set()
                 for k,record in self.records.items():
                     for x in record.elements:
-                        identity=(x['type'],x['id']);prior=seen.setdefault(identity,(k,x))
+                        x=routing_element(x);identity=(x['type'],x['id']);prior=seen.setdefault(identity,(k,x))
                         if prior[1]!=x:conflicts.update((prior[0],k))
+                mark('map_repair')
                 for k in sorted(conflicts)[:repair_budget]:
-                    repair_budget-=1;r=self.provider.repair(k,cache_only=cache_only,cancel=cancel)
+                    if monotonic()>=expansion_deadline:break
+                    repair_budget-=1;r=self.provider.repair(k,cache_only=cache_only,cancel=cancel,deadline=expansion_deadline)
                     if r is not None:self.records[k]=r
                 self.activate(cancel)
             mark('static_routing')
             sources=();target=None;meta={}
             try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel,previous,tolerance)
-            except SnapError as e:result=None;reason=str(e)
+            except SnapError as e:result=None;reason=reason or str(e)
+            if result is None and warm and not blocked and monotonic()<expansion_deadline:
+                warm=False;area=coverage.area;batch=[]
+                try:hint=corridor(tuple(p.point for p in positions))
+                except ValueError:hint=()
+                for k in hint:
+                    if k in self.records or not remaining or area+tile_area(k)>max_area:continue
+                    remaining-=1;batch.append(k);area+=tile_area(k)
+                if batch:
+                    loaded,error=self._acquire(batch,cache_only=cache_only,cancel=cancel,deadline=expansion_deadline)
+                    if loaded:continue
+                    if error:reason=error
             mark('map_proof')
             domains=[radius+car_recovery if p.mode=='car' and not p.stationary else radius for p in positions]
             for i,s in zip(mobile,sources):
@@ -208,7 +203,7 @@ class SearchEngine:
                 candidates=[(0 if repair_distances[k]<=nearest+SAFETY else priority,rank,k) for priority,rank,k in candidates]
             candidates.sort();mandatory=bool(candidates and candidates[0][0]<2) or not meta.get('snap_covered',False)
             static_ready=bool(result and not mandatory and meta.get('conditional_map_within_tolerance'))
-            terminal=not candidates or remaining<=0 or blocked
+            terminal=not candidates or remaining<=0 or blocked or monotonic()>=expansion_deadline
             traffic=None;views=None;recovered_traffic=()
             if session is not None and result and (static_ready or terminal):
                 mark('traffic_routing')
@@ -265,8 +260,8 @@ class SearchEngine:
                 pending=False;reason='conditional_map_bound';break
             if not candidates:
                 pending=False;optional_stop=not bool(meta.get('conditional_map_within_tolerance'));reason=reason or 'area_limit_or_no_frontier';break
-            if remaining<=0 or blocked:
-                reason=reason or ('osm_unavailable' if blocked else 'map_step_limit');break
+            if remaining<=0 or blocked or monotonic()>=expansion_deadline:
+                reason=reason or ('osm_unavailable' if blocked else 'map_time_limit' if monotonic()>=expansion_deadline else 'map_step_limit');break
             if traffic is not None:
                 frontier=meta.get('target_frontier',())
                 if frontier:
@@ -275,22 +270,22 @@ class SearchEngine:
                 candidates.sort(key=lambda x:(x[0],meta.get('frontier_scores',{}).get(x[2],x[1]),x[2]))
             # Load a ranked frontier batch before rebuilding the CSR once.
             mark('map_expansion')
-            loaded=0;area=coverage.area
+            area=coverage.area;batch=[]
             for priority,_,k in candidates:
-                if remaining<=0 or loaded>=3:break
+                if remaining<=0 or len(batch)>=8:break
                 if mandatory and priority!=candidates[0][0]:break
                 if area+tile_area(k)>max_area+1e-8:continue
-                remaining-=1
-                try:r=self.provider.get(k,cache_only=cache_only,cancel=cancel)
-                except (OSError,ValueError) as e:r=None;reason=str(e)
-                if r is None:continue
-                self.records[k]=r;self.provider.disk.protect(self.records);area+=tile_area(k);loaded+=1;self.map_span=max(self.map_span,span)
+                remaining-=1;batch.append(k);area+=tile_area(k)
+            loaded,error=self._acquire(batch,cache_only=cache_only,cancel=cancel,deadline=expansion_deadline)
             if not loaded:
-                reason=reason or 'osm_unavailable';blocked=True;continue
-            reason=None
+                if error and (error not in ('overpass_cooldown','overpass_busy','map_time_limit') or reason not in ('request_budget','download_budget','overpass_unavailable','overpass_query_error','response_limit','incomplete_overpass_response','conflicting_batch_element')):reason=error
+                reason=reason or 'osm_unavailable'
+                blocked=True;continue
+            self.map_span=max(self.map_span,span);reason=None
         coverage=Coverage(frozenset(self.records))
-        common=dict(map_cache_expired=any(r.source!='pbf' and time()-r.fetched>self.provider.ttl for r in self.records.values()),search_pending=pending,search_area_km2=coverage.area,loaded_tiles=len(self.records),clean=self.network.clean,map_issues=self.network.issues,map_deferred=optional_stop,map_reason=reason,traffic_map_deferred=reason=='traffic_map_deferred')
+        common=dict(map_cache_expired=any(r.source!='pbf' and not self.provider.current(r) for r in self.records.values()),search_pending=pending,search_area_km2=coverage.area,loaded_tiles=len(self.records),clean=self.network.clean,map_issues=self.network.issues,map_deferred=optional_stop,map_reason=reason,traffic_map_deferred=reason=='traffic_map_deferred')
         if result is None:
+            if reason in ('request_budget','download_budget'):return dict(status='waiting_for_osm_budget',route_available=False,**common)
             if traffic is not None:return dict(status='traffic_route_unavailable',traffic_reason=traffic.reason,route_available=False,**common)
             return dict(status='search_area_exhausted' if optional_stop else 'no_common_path' if not pending else 'waiting_for_osm_tiles',route_available=False,**common)
         mark('finalize')

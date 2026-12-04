@@ -72,9 +72,10 @@ def test_real_pbf_binary_full_way_and_coverage(tmp_path):
     path.write_bytes(blob(b'OSMData',field(1,stringtable)+field(2,field(2,dense)+field(3,bad))))
     with pytest.raises(ValueError,match='incomplete_extract'):list(idx.tile((s,w,n,e)))
     class Fallback:
-        def tile(self,bbox,**kw):return []
+        parallelism=1
+        def fetch_batch(self,keys,**kw):return {k:() for k in keys}
     provider=TileProvider(TileDisk(tmp_path),Fallback(),idx)
-    assert provider.get(key).source=='overpass'
+    assert provider.get_many((key,))[0][1].source=='overpass'
     hole=(((w+e)/2-.001,(s+n)/2-.001),((w+e)/2+.001,(s+n)/2-.001),((w+e)/2+.001,(s+n)/2+.001),((w+e)/2-.001,(s+n)/2+.001))
     assert not covered((s,w,n,e),((tuple(map(tuple,polygon[0])),hole),))
 
@@ -97,9 +98,10 @@ def test_pbf_background_provider_does_not_build_in_search(tmp_path):
         def start(self):self.started=True
         def tile(self,*args,**kwargs):raise AssertionError('must not block on index')
     class Fallback:
-        def tile(self,bbox,**kwargs):return []
+        parallelism=1
+        def fetch_batch(self,keys,**kw):return {k:() for k in keys}
     p=Pending();provider=TileProvider(TileDisk(tmp_path),Fallback(),p)
-    assert provider.get(point_tile(xy(0))).source=='overpass'
+    assert provider.get_many((point_tile(xy(0)),))[0][1].source=='overpass'
     assert p.started
 
 def test_pbf_segment_intersection_includes_boundary_and_rejects_bbox_false_positive():
@@ -128,7 +130,7 @@ def test_overpass_retry_after_persists(tmp_path,monkeypatch):
     p=OverpassPool([url],budget);p._mark(url,120)
     from hashlib import sha256
     assert OverpassPool([url],budget)._state()[sha256(url.encode()).hexdigest()][0]>=time.time()+119
-    with pytest.raises(FetchDeferred,match='overpass_cooldown'):OverpassPool([url],budget).tile((0,0,1,1))
+    with pytest.raises(FetchDeferred,match='overpass_cooldown'):OverpassPool([url],budget).fetch_batch(((1,1),))
 
 
 def test_pbf_cancel_and_connection_lifecycle(tmp_path,monkeypatch):
@@ -157,7 +159,7 @@ def test_stale_pbf_disk_tile_cannot_be_used_after_version_change(tmp_path):
         def start(self):pass
     key=point_tile(xy(0));disk=TileDisk(tmp_path)
     disk.write(TileRecord(key,(),time.time(),'pbf','old'))
-    assert TileProvider(disk,pbf=Pending()).get(key,cache_only=True) is None
+    assert TileProvider(disk,pbf=Pending()).get_many((key,),cache_only=True)[0][1] is None
 
 
 def test_overpass_429_does_not_consume_download_budget_before_fallback(tmp_path,monkeypatch):
@@ -175,9 +177,9 @@ def test_overpass_429_does_not_consume_download_budget_before_fallback(tmp_path,
     monkeypatch.setattr(overpass,'urlopen',open_)
     budget=Budget(tmp_path/'budget.json',2,100)
     pool=overpass.OverpassPool(urls,budget)
-    assert pool.tile((0,0,1,1))==[] and seen==urls
+    assert pool.fetch_batch(((1,1),))=={(1,1):()} and seen==urls
     rows=json.loads(budget.path.read_text())
-    assert len(rows)==2 and sum(x[1] for x in rows)==len(b'{"elements":[]}')
+    assert len(rows)==1 and sum(x[1] for x in rows)==len(b'{"elements":[]}')
 
 
 def test_conflicting_tiles_are_repaired_with_cooldown(tmp_path):
@@ -196,9 +198,9 @@ def test_conflicting_tiles_are_repaired_with_cooldown(tmp_path):
         def ready(self):return True
         def tile(self,bbox,**kw):return correct
     class Remote:
-        calls=0
-        def tile(self,bbox,**kw):
-            self.calls+=1;return correct
+        calls=0;parallelism=1
+        def fetch_batch(self,keys,**kw):
+            self.calls+=1;return {k:correct for k in keys}
     remote=Remote()
     engine=SearchEngine(TileProvider(disk,remote,Local()),PreparedDisk(tmp_path))
     # Seed both records to model a conflict in already active tiles.
@@ -230,7 +232,7 @@ def test_overpass_download_limit_stops_without_backoff(tmp_path,monkeypatch):
     monkeypatch.setattr(overpass,'urlopen',open_)
     budget=Budget(tmp_path/'budget.json',5,100)
     pool=overpass.OverpassPool(['https://first.example/api','https://second.example/api'],budget)
-    with pytest.raises(FetchDeferred,match='^download_budget$'):pool.tile((0,0,1,1))
+    with pytest.raises(FetchDeferred,match='^download_budget$'):pool.fetch_batch(((1,1),))
     assert seen==['https://first.example/api']
     assert pool._state()=={}
     rows=json.loads(budget.path.read_text());assert len(rows)==1 and rows[0][1]==100
@@ -269,7 +271,7 @@ def test_old_pbf_tile_stays_in_memory_until_version_changes(tmp_path):
     local=Local()
     class CountedProvider(TileProvider):
         calls=0
-        def get(self,*a,**kw):self.calls+=1;return super().get(*a,**kw)
+        def _local(self,*a,**kw):self.calls+=1;return super()._local(*a,**kw)
     provider=CountedProvider(disk,pbf=local)
     engine=SearchEngine(provider,PreparedDisk(tmp_path))
     positions=(Position(a,'walking',1.4,0.),Position(b,'stationary',1.4,0.,True))
@@ -304,3 +306,12 @@ def test_pbf_filters_only_irrelevant_restrictions_and_preserves_fail_closed(tmp_
     assert car_restriction({'type':'restriction','restriction:motor_vehicle':'only_right_turn'})
     path.write_bytes(blob(b'OSMData',block([bicycle,exempt,real])))
     with pytest.raises(ValueError,match='incomplete_restriction_members'):list(idx.tile((.4,.4,.6,.6)))
+
+
+def test_way_conflict_ignores_only_nonrouting_tags():
+    from custom_components.meetup.csr_graph import compile_network
+    raw=osm([xy(0),xy(100)],[((1,2),{'maxspeed':'36','name':'A'})])
+    way=next(x for x in raw if x['type']=='way')
+    assert compile_network([*raw,{**way,'tags':{**way['tags'],'name':'B','surface':'asphalt'}}]).clean
+    for tags in ({'maxspeed':'10'},{'access':'private'},{'oneway':'yes'},{'motorroad':'yes'},{'parking:left':'no_stopping'}):
+        assert not compile_network([*raw,{**way,'tags':{**way['tags'],**tags}}]).clean
