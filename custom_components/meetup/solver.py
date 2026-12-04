@@ -264,7 +264,7 @@ def fixed_potential(overlay,target,speed,*,limit=250000,cancel=None,allow_car=Tr
     w=overlay.node_count('walk');n=w+overlay.node_count('car')
     values=array('d',[inf])*n;done=bytearray(n);heap=[];settled=0
     def offer(s,t):
-        if t<min(values[s],horizon):values[s]=t;heappush(heap,(t,s))
+        if t<values[s] and t<horizon:values[s]=t;heappush(heap,(t,s))
     for a in target.walk+target.taxi_walk:offer(overlay.node(a),a.meters/speed*(1-1e-9))
     if allow_car:
         for a in target.exact_car+target.parking_cuts:offer(w+overlay.node(a),a.meters/speed*(1-1e-9))
@@ -421,6 +421,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                     if len(cache)>=4:cache.pop(next(iter(cache)))
                     cache[key]=fixed_potential(TransferOverlay(network,target.attachments),target,src.walking_mps,cancel=cancel)
                 potentials[src.walking_mps]=cache[key]
+    air={kind:array('d',[-1.])*overlay.node_count(kind) for kind in ('walk','car')} if fixed and geometric and any(s.mode!='walking' for s in sources) else {}
     balls=[]
     for src in sources if not fixed else ():
         center=src.roots[0].point
@@ -428,16 +429,17 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     best=None;U=inf;fixed_best=[None]*len(sources);heap=[];settled=[0,0];box_distance=None
     coarse=[{} for _ in sources];probed=set();probes=0;allow_probe=not fixed and any(s.mode=='taxi' for s in sources)
 
-    def priority(i,layer,n,p,t):
+    def priority(i,layer,n,t):
         if not geometric:return t
         v=sources[i].walking_mps if layer==EGRESS else caps[i]
         if fixed:
-            h=distance(p,target.point)/v*(1-1e-9)
-            potential=potentials.get(sources[i].walking_mps)
             kind,node=('car',overlay.arc(n)[2]) if layer==RIDE else ('walk',n)
+            values=air[kind]
+            if values[node]<0:values[node]=distance(overlay.point(kind,node),target.point)*(1-1e-9)
+            h=values[node]/v;potential=potentials.get(sources[i].walking_mps)
             if potential is not None and node<len(overlay.graph(kind).osm_id):h=max(h,potential(kind,node))
             return t+h
-        f=t
+        p=adapters[i].coord_of(n) if layer==RIDE else overlay.point('walk',n);f=t
         for j,(center,r,start) in enumerate(balls):
             if j!=i:f=max(f,(v*t+caps[j]*start+max(0.,distance(p,center)-r)*(1-1e-9))/(v+caps[j]))
         if layer==EGRESS and box_distance:f=max(f,t+box_distance(p)/v)
@@ -527,8 +529,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         if not isfinite(t) or t>horizon(i)+EPS:return
         lab=labels[i];state=lab.state(layer,n)
         if t>=lab.times[state]:return
-        p=adapters[i].coord_of(n) if layer==RIDE else overlay.point('walk',n)
-        f=priority(i,layer,n,p,t)
+        f=priority(i,layer,n,t)
         if not isfinite(f) or f>horizon(i)+EPS:return
         lab.times[state]=t;lab.prev[state]=ref;heappush(heap,(f,i,state,t))
 
@@ -551,10 +552,11 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     def drive(i,a,t,ref,has_driven=False):
         adapter=adapters[i];cost=adapter.cost(a)
         if not isfinite(cost):return
-        orig,u,v,l,r,_,_=overlay.arc(a);step=adapter.leg(a)
-        if overlay.stop(a):
-            if has_driven and (not fixed or sources[i].mode!='car'):stop(i,u,t,ref)
-            if not fixed:piece(i,'car',network.car.arc_edge[orig],l,r,t,cost,ref,step[1],step[2],step[3],orig)
+        orig,u,_,l,r,_,_=overlay.arc(a);stoppable=overlay.stop(a)
+        if stoppable and has_driven and (not fixed or sources[i].mode!='car'):stop(i,u,t,ref)
+        if fixed and t+cost>=labels[i].times[labels[i].state(RIDE,a)]:return
+        step=adapter.leg(a)
+        if stoppable and not fixed:piece(i,'car',network.car.arc_edge[orig],l,r,t,cost,ref,step[1],step[2],step[3],orig)
         offer(i,RIDE,a,t+cost,Ref(ref.state,ref.tail+(step,)))
 
     # Reuse a completed pedestrian minimax prefix on a verified append.
