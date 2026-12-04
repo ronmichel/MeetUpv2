@@ -420,6 +420,44 @@ def test_html_gateway_response_is_classified_without_body_disclosure(tmp_path,mo
     payload=b'<!DOCTYPE html><html>private query details</html>'
     monkeypatch.setattr(overpass,'urlopen',lambda *a,**kw:Response(payload))
     pool=overpass.OverpassPool(URLS[:1],overpass.Budget(tmp_path/'budget.json'))
-    with pytest.raises(overpass.FetchDeferred,match='overpass_unavailable'):pool.fetch_batch(KEYS)
+    with pytest.raises(overpass.FetchDeferred,match='overpass_unavailable'):pool.fetch_batch((KEY,))
     assert 'non_json_html' in caplog.text and 'private query details' not in caplog.text
     assert json.loads(pool.budget.path.read_text())[0][1]==len(payload)
+
+
+@pytest.mark.parametrize('failure',['502','400','html','json'])
+def test_batch_gateway_failure_recovers_using_v065_single_tile_query(tmp_path,monkeypatch,failure):
+    from urllib.parse import parse_qs
+    calls=[]
+    def request(req,**kw):
+        query=parse_qs(req.data.decode())['data'][0]
+        calls.append(query)
+        if 'rel(bw.hw)' in query:
+            assert req.get_header('Accept-encoding')=='gzip'
+            if failure in ('502','400'):raise HTTPError(req.full_url,int(failure),'gateway',{},BytesIO())
+            return Response(b'<html>Gateway error</html>' if failure=='html' else b'invalid json')
+        assert req.get_header('Accept-encoding') is None
+        assert 'rel(bw.w)' in query and 'node.n[barrier];node.n[access];' in query
+        assert 'out body;' in query and 'out body qt' not in query
+        return Response(b'{"elements":[]}')
+    monkeypatch.setattr(overpass,'urlopen',request)
+    pool=overpass.OverpassPool(URLS[:1],overpass.Budget(tmp_path/'budget.json'))
+    provider=TileProvider(TileDisk(tmp_path),pool)
+    assert all(r is not None and error is None for _,r,error in provider.get_many(KEYS))
+    assert len(calls)==3 and provider.batch_limit==1 and pool._state()=={}
+    assert all(provider.disk.read(k) is not None for k in KEYS)
+    assert all(r is not None for _,r,_ in provider.get_many(((Y,X+20),(Y,X+21))))
+    assert len(calls)==5 and all('rel(bw.w)' in q for q in calls[1:])
+
+
+def test_batch_retry_after_not_bypassed_by_single_tile_fallback(tmp_path,monkeypatch):
+    calls=[]
+    def request(req,**kw):
+        calls.append(req.full_url)
+        raise HTTPError(req.full_url,503,'busy',{'Retry-After':'120'},BytesIO())
+    monkeypatch.setattr(overpass,'urlopen',request)
+    pool=overpass.OverpassPool(URLS[:1],overpass.Budget(tmp_path/'budget.json'))
+    provider=TileProvider(TileDisk(tmp_path),pool)
+    assert all(r is None for _,r,_ in provider.get_many(KEYS))
+    assert len(calls)==1 and provider.batch_limit==12
+    assert pool._state()
