@@ -45,6 +45,23 @@ class Budget:
         except (OSError,ValueError) as e:raise FetchDeferred('budget_ledger_error') from e
         if not isinstance(rows,list) or any(not isinstance(r,list) or len(r)!=2 or not isinstance(r[0],(int,float)) or not isinstance(r[1],int) or r[1]<0 for r in rows):raise FetchDeferred('budget_ledger_error')
         return [r for r in rows if r[0]>time.time()-self.period]
+    def blocked(self):
+        """Read the real rolling quota; do not reset or reserve anything."""
+        with self.lock:
+            rows=sorted(self._rows());used=sum(r[1] for r in rows);now=time.time()
+            waits=[]
+            if len(rows)>=self.requests:waits.append(rows[len(rows)-self.requests][0]+self.period-now)
+            if used>=self.bytes_limit:
+                left=used
+                for stamp,size in rows:
+                    left-=size
+                    if left<self.bytes_limit:waits.append(stamp+self.period-now);break
+            if not waits:return {}
+            return dict(map_reason='request_budget' if len(rows)>=self.requests else 'download_budget',
+                        overpass_requests_used=len(rows),overpass_request_limit=self.requests,
+                        overpass_bytes_used=used,overpass_byte_limit=self.bytes_limit,
+                        overpass_retry_after_seconds=max(0.,max(waits)))
+
     def reserve(self,max_bytes,share=1,token=None):
         with self.lock:
             rows=self._rows();remaining=self.bytes_limit-sum(r[1] for r in rows)
