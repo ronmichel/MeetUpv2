@@ -110,12 +110,12 @@ class SearchEngine:
         if self.map_span is None or not self.records:self.map_span=span
         initial_keys=set(self.records)
         # A warm-start hint only: all later expansion still uses the same proof.
-        warm=set();area=sum(map(tile_area,seeds))
-        if not self.records and not cache_only:
+        warm=set();area=sum(map(tile_area,seeds|set(self.records)))
+        if not cache_only and (not self.records or not seeds<=self.records.keys() or self.static_memo is None or self.static_memo[1][2] is None):
             try:hint=corridor(tuple(p.point for p in positions))
             except ValueError:hint=()
             for k in hint:
-                if k in seeds:continue
+                if k in seeds or k in self.records:continue
                 if area+tile_area(k)>max_area:break
                 warm.add(k);area+=tile_area(k)
         self.provider.disk.protect(seeds|warm|set(self.records))
@@ -161,7 +161,7 @@ class SearchEngine:
                         if prior[1]!=x:conflicts.update((prior[0],k))
                 mark('map_repair')
                 for k in sorted(conflicts)[:repair_budget]:
-                    if monotonic()>=expansion_deadline:break
+                    if not cache_only and monotonic()>=expansion_deadline:break
                     repair_budget-=1;r=self.provider.repair(k,cache_only=cache_only,cancel=cancel)
                     if r is not None:self.records[k]=r
                 self.activate(cancel)
