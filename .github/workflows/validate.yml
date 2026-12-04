@@ -121,3 +121,7 @@ jobs:
           for b,sites in bodies.items():
               if len(sites)>1:print('AUDIT_DUPLICATE',sites)
           PY
+      - run: |
+          python -m pip install ruff
+          ruff check --select F401,F811,F841,F601,F602,F821,F823 custom_components/meetup || true
+          rg -n '\.tile\(|\._local\(|\bselected_way\b|\bHIGHWAYS\b|\bunpack_refs\b' custom_components/meetup tests scripts
