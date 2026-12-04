@@ -113,7 +113,7 @@ class OverpassPool:
                '(.hw;.bar;.r;way(r.r););out body qt;>;node._->.n;'
                f'(node.n[~"^(barrier|access|foot|motorcar|motor_vehicle|vehicle|kerb)$"~".*"];node[barrier]({box});)->.tagged;'
                '.tagged out body qt;(.n;- .tagged;);out skel qt;')
-        failed=busy=oversized=False;attempted=set()
+        failed=busy=oversized=False;attempted=set();timed_out=[]
         for endpoint in self.endpoints:
             if cancel:cancel()
             if deadline is not None and time.monotonic()>=deadline:raise FetchDeferred('map_time_limit')
@@ -170,6 +170,8 @@ class OverpassPool:
                 if len(raw)>self.max_response:raise FetchDeferred('response_limit')
                 body=json.loads(raw)
                 if not isinstance(body,dict) or body.get('remark') or not isinstance(body.get('elements'),list):raise ValueError('incomplete_overpass_response')
+                # A healthy mirror succeeded at the same size: avoid the slow one next time.
+                for peer in timed_out:self._mark(peer,30)
                 self._mark(endpoint);return body['elements']
             except HTTPError as exc:
                 code=exc.code
@@ -178,6 +180,7 @@ class OverpassPool:
                 if code==504:
                     oversized=True
                     if backoff_504:self._mark(endpoint,retry_after((exc.headers or {}).get('Retry-After')))
+                    else:timed_out.append(endpoint)
                 else:self._mark(endpoint,retry_after((exc.headers or {}).get('Retry-After')))
                 failed=True;exc.close()
             except FetchDeferred:raise
