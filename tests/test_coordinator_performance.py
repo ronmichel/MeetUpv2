@@ -335,3 +335,14 @@ def test_framework_refresh_spam_filtered_without_losing_warnings(monkeypatch,cap
         module._LOGGER.warning('MeetUp result: route_available=False')
     assert 'Finished fetching' not in caplog.text
     assert 'Actual diagnostic' in caplog.text and 'route_available=False' in caplog.text
+
+
+def test_overpass_budget_setting_is_mib(tmp_path,monkeypatch):
+    module=load_coordinator(monkeypatch)
+    c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
+    c._closed=False;c.entry=SimpleNamespace(entry_id='test')
+    c.hass=SimpleNamespace(config=SimpleNamespace(path=lambda name:str(tmp_path/name)))
+    for settings,expected in [({},50),({'overpass_mib':17},17)]:
+        c.settings=settings
+        engine=c._build()
+        assert engine.provider.overpass.budget.bytes_limit==expected*1024*1024
