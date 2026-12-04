@@ -78,13 +78,7 @@ class SearchEngine:
                     result=solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
         row=(sources,target,result);self.static_memo=(key,row);return row
     def map_current(self):
-        for k,r in self.records.items():
-            if r.source=='pbf':
-                try:
-                    if not self.provider.pbf or r.source_version!=self.provider.pbf.version or not self.provider.pbf.covers(tile_bbox(k)):return False
-                except (OSError,ValueError):return False
-            elif time()-r.fetched>self.provider.ttl:return False
-        return True
+        return all(self.provider.current(r) for r in self.records.values())
     def calculate(self,positions,flags,*,radius=100.,car_recovery=500.,target_recovery=500.,max_area=600.,tolerance=10.,cache_only=False,cancel=None,max_extensions=36,source_ids=(),traffic_cache_only=False):
         if cancel:cancel()
         self.near_groups=nearby_groups(positions,flags,self.near_groups if self.group_sources==tuple(source_ids) else ())
@@ -96,7 +90,7 @@ class SearchEngine:
             return dict(status=state,route_available=True,estimate=False,travel_seconds=0.,individual_seconds=[0.]*len(positions),latitude=p[0],longitude=p[1],path_km=[0.]*len(positions),paths=[None]*len(positions),within_tolerance=True)
         if any(abs(p.point[0])>85.05112878 for p in positions):return dict(status='unsupported_geography',route_available=False)
         mark('map_acquisition')
-        expansion_deadline=monotonic()+25
+        expansion_deadline=inf if cache_only else monotonic()+25
         seeds={point_tile(p.point) for p in positions};max_area=max(max_area,sum(map(tile_area,seeds)))
         span=max(distance(a.point,b.point) for a in positions for b in positions)
         if self.map_span and span<self.map_span/3 and len(self.records)>8:
@@ -123,15 +117,11 @@ class SearchEngine:
         for k in sorted(seeds|warm|set(self.records)):
             if cancel:cancel()
             old=self.records.get(k)
-            changed_pbf=False
-            if old and old.source=='pbf':
-                try:changed_pbf=not self.provider.pbf or old.source_version!=self.provider.pbf.version or not self.provider.pbf.covers(tile_bbox(k))
-                except (OSError,ValueError):changed_pbf=True
-            if old and (old.source=='pbf' or time()-old.fetched<=self.provider.ttl) and not changed_pbf:continue
+            if old and self.provider.current(old):continue
             refresh.append(k)
-            if changed_pbf:self.records.pop(k,None)
+            if old and old.source=='pbf':self.records.pop(k,None)
         refresh.sort(key=lambda k:(k not in seeds,k))
-        for k,r,error in self.provider.get_many(refresh,cache_only=cache_only,cancel=cancel,deadline=None if cache_only else expansion_deadline):
+        for k,r,error in self.provider.get_many(refresh,cache_only=cache_only,cancel=cancel,deadline=expansion_deadline):
             if error:reason=error
             if r is not None:self.records[k]=r
             elif k not in self.records and k in seeds:missing.append(k)
@@ -161,7 +151,7 @@ class SearchEngine:
                         if prior[1]!=x:conflicts.update((prior[0],k))
                 mark('map_repair')
                 for k in sorted(conflicts)[:repair_budget]:
-                    if not cache_only and monotonic()>=expansion_deadline:break
+                    if monotonic()>=expansion_deadline:break
                     repair_budget-=1;r=self.provider.repair(k,cache_only=cache_only,cancel=cancel)
                     if r is not None:self.records[k]=r
                 self.activate(cancel)
