@@ -24,6 +24,14 @@ from .diagnostics import pbf_status,safe_result
 _LOGGER=logging.getLogger(__name__)
 
 
+def _meaningful_log(record):
+    # HA's refresh success is not a routing result, including no-op refreshes.
+    return not (record.levelno==logging.DEBUG and str(record.msg).startswith('Finished fetching %s data in'))
+
+
+_LOGGER.addFilter(_meaningful_log)
+
+
 class SearchSuperseded(RuntimeError):pass
 
 
@@ -200,8 +208,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
             result['position_quality']=['unknown' if p.accuracy is None else 'good' if p.accurate else 'low' for p in snap[0]]
             safe,prior=safe_result(result),safe_result(self.data)
             fields=('route_available','status','map_reason','reason','traffic_reason')
-            if (not safe.get('route_available') or safe.get('map_reason') not in (None,'conditional_map_bound','traffic_map_bound') or safe.get('traffic_reason') not in (None,'local_within_tolerance')) and any(safe.get(k)!=prior.get(k) for k in fields):
-                _LOGGER.warning('MeetUp result: route_available=%s, status=%s, map_reason=%s, traffic_reason=%s',safe.get('route_available'),safe.get('status'),safe.get('map_reason') or safe.get('reason'),safe.get('traffic_reason'))
+            if any(safe.get(k)!=prior.get(k) for k in fields):
+                log=_LOGGER.warning if (not safe.get('route_available') or safe.get('map_reason') not in (None,'conditional_map_bound','traffic_map_bound') or safe.get('traffic_reason') not in (None,'local_within_tolerance')) else _LOGGER.info
+                log('MeetUp result: route_available=%s, status=%s, map_reason=%s, traffic_reason=%s',safe.get('route_available'),safe.get('status'),safe.get('map_reason') or safe.get('reason'),safe.get('traffic_reason'))
             return schedule(result,[p.stationary for p in snap[0]],self.data)
         except SearchSuperseded:return self.data if generation!=self._generation and self.data else pending_data()
         except (OSError,ValueError) as exc:raise UpdateFailed(type(exc).__name__) from None
