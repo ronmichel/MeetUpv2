@@ -72,7 +72,8 @@ def test_real_pbf_binary_full_way_and_coverage(tmp_path):
     path.write_bytes(blob(b'OSMData',field(1,stringtable)+field(2,field(2,dense)+field(3,bad))))
     with pytest.raises(ValueError,match='incomplete_extract'):list(idx.tile((s,w,n,e)))
     class Fallback:
-        def tile(self,bbox,**kw):return []
+        parallelism=1
+        def fetch_batch(self,keys,**kw):return {k:() for k in keys}
     provider=TileProvider(TileDisk(tmp_path),Fallback(),idx)
     assert provider.get(key).source=='overpass'
     hole=(((w+e)/2-.001,(s+n)/2-.001),((w+e)/2+.001,(s+n)/2-.001),((w+e)/2+.001,(s+n)/2+.001),((w+e)/2-.001,(s+n)/2+.001))
@@ -97,7 +98,8 @@ def test_pbf_background_provider_does_not_build_in_search(tmp_path):
         def start(self):self.started=True
         def tile(self,*args,**kwargs):raise AssertionError('must not block on index')
     class Fallback:
-        def tile(self,bbox,**kwargs):return []
+        parallelism=1
+        def fetch_batch(self,keys,**kw):return {k:() for k in keys}
     p=Pending();provider=TileProvider(TileDisk(tmp_path),Fallback(),p)
     assert provider.get(point_tile(xy(0))).source=='overpass'
     assert p.started
@@ -196,9 +198,9 @@ def test_conflicting_tiles_are_repaired_with_cooldown(tmp_path):
         def ready(self):return True
         def tile(self,bbox,**kw):return correct
     class Remote:
-        calls=0
-        def tile(self,bbox,**kw):
-            self.calls+=1;return correct
+        calls=0;parallelism=1
+        def fetch_batch(self,keys,**kw):
+            self.calls+=1;return {k:correct for k in keys}
     remote=Remote()
     engine=SearchEngine(TileProvider(disk,remote,Local()),PreparedDisk(tmp_path))
     # Seed both records to model a conflict in already active tiles.
