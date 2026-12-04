@@ -20,6 +20,7 @@ def pending_data(status='gps_changed_recalculating',**attrs):
     return dict(status=status,route_available=False,search_pending=True,**attrs)
 
 TRAFFIC_ERRORS={'no_api_key':'traffic_api_key_missing','auth_disabled':'traffic_auth_failed','http_401':'traffic_auth_failed','http_403':'traffic_auth_failed','request_budget':'waiting_for_traffic_budget','download_budget':'waiting_for_traffic_budget','backoff':'waiting_for_traffic_retry','http_429':'waiting_for_traffic_retry','osm_first':'waiting_for_osm_tiles','cache_only':'waiting_for_traffic_cache','refresh_limit':'waiting_for_traffic_limit','time_limit':'waiting_for_traffic_limit','budget_ledger_error':'traffic_budget_error','fetch_error':'traffic_download_failed','invalid_traffic_payload':'traffic_download_failed','cache_not_permitted':'traffic_cache_not_permitted'}
+STATUS_OPTIONS=sorted(set(TRAFFIC_ERRORS.values())|{'optimal_model','within_tolerance','estimate','co_located','stationary_conflict','unsupported_geography','waiting_for_sources','waiting_for_gps','gps_changed_recalculating','waiting_for_osm_tiles','traffic_route_unavailable','search_area_exhausted','no_common_path','traffic_data_incomplete'})
 
 
 def schedule(data,stationary,previous=None,now=None):
@@ -44,7 +45,7 @@ def schedule(data,stationary,previous=None,now=None):
 def publish(result,positions,mobile,proof,traffic=None):
     times=[0.]*len(positions);paths=[None]*len(positions);lengths=[0.]*len(positions)
     for i,r in zip(mobile,result.routes):times[i]=r.seconds;paths[i]=r.geojson;lengths[i]=r.meters/1000
-    out={k:v for k,v in proof.items() if k!='frontier_scores'}
+    out={k:v for k,v in proof.items() if k not in ('frontier_scores','target_frontier','target_frontier_tiles')}
     certified=bool(proof.get('within_tolerance'))
     status=('optimal_model' if (proof.get('conditional_gap_seconds') or 0.)<=1e-8 else 'within_tolerance') if certified else 'estimate'
     out.update(status=status,route_available=True,estimate=not certified,latitude=result.point[0],longitude=result.point[1],travel_seconds=result.seconds,

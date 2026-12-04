@@ -110,7 +110,7 @@ def _overlap(a,b,c,d,limit=12.):
     if high<=low:return None
     ec,ed=abs(p[0]*uy-p[1]*ux),abs(q[0]*uy-q[1]*ux)
     if max(ec,ed)>limit:return None
-    return low,high,max(ec,ed)
+    return low,high
 
 
 def _cells(a,b,halo=0.,limit=4096):
@@ -161,17 +161,16 @@ class Matcher:
         # geometry cache is disabled or cannot fit this payload.
         local=getattr(run,'_meetup_indices',None)
         if local is None:local={};run._meetup_indices=local
-        identity=key
-        cached=local.get(identity)
+        cached=local.get(key)
         if cached is not None and cached[0] is features:return cached
         cached=self.indices.pop(key,None)
         if cached is not None:
-            if cached[0] is features:self.indices[key]=cached;local[identity]=cached;return cached
+            if cached[0] is features:self.indices[key]=cached;local[key]=cached;return cached
             self.size-=cached[3]
         index=_SegmentIndex(features)
         # Conservative accounting for rows, coordinates and cell references.
         size=1024+256*len(index.rows)+256*len(index.cells)+40*sum(map(len,index.cells.values()))
-        cached=(features,index,object(),size);local[identity]=cached
+        cached=(features,index,object(),size);local[key]=cached
         if size<=self.limit//2:
             self.indices[key]=cached;self.size+=size
             while self.size>self.limit//2:
@@ -223,7 +222,7 @@ class Matcher:
                 if not compatible(f,road):continue
                 overlap=_overlap(a,b,p,q)
                 if overlap is None:continue
-                l,r,error=overlap;middle=interpolate(a,b,(l+r)/2)
+                l,r=overlap;middle=interpolate(a,b,(l+r)/2)
                 # A tiny endpoint overlap of a much longer closure may be
                 # junction spill. Do not invent a closure or certify it open.
                 if f.closed and (l<=1e-8 or r>=1-1e-8) and (r-l)*c.arc_len[arc]<3. and distance(p,q)>10.:
@@ -282,7 +281,7 @@ def raster_candidate(network,arc):
 
 def green_observation(network,arc,run,zoom=13):
     from math import ceil,cos,radians,floor
-    from ..tile_grid import point_tile,interpolate,distance
+    from ..tile_grid import point_tile,interpolate
     N=1<<zoom
     if not raster_candidate(network,arc):return None
     c=network.car;a,b=c.point(c.arc_u[arc]),c.point(c.arc_v[arc]);length=c.arc_len[arc]

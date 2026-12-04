@@ -38,12 +38,20 @@ async def smoke(directory):
         assert fields['sources'].serialize()['selector']['entity']['multiple']
         for name in ('max_snap','max_area','refresh_seconds','overpass_bytes','traffic_vector_limit'):
             assert fields[name].serialize()['selector']['number']['mode']=='box'
+        # Both serialized selectors and their actual validated types matter.
+        for name,value in [('refresh_seconds',15.0),('traffic_zoom',13.0),('cache_days',7.0),('overpass_bytes',10485760.0)]:
+            assert type(fields[name](value)) is int
+            try:fields[name](value+.5)
+            except Exception:pass
+            else:raise AssertionError(f'{name} accepted a fractional value')
+        assert fields['max_snap'](10.5)==10.5
         result=await hass.config_entries.flow.async_configure(form['flow_id'],{'sources':[],'max_area':1,'max_snap':10,'slow_log_seconds':0})
         assert result['type']=='create_entry',result['type']
         entry=result['result']
         await hass.async_block_till_done()
         assert entry.state==ConfigEntryState.LOADED,entry.state
         c=entry.runtime_data
+        assert all(type(entry.data[name]) is int for name in ('refresh_seconds','traffic_zoom','cache_days','overpass_bytes','slow_log_seconds'))
         registry=er.async_get(hass)
         def entity(domain,key):
             value=registry.async_get_entity_id(domain,'meetup',f'{entry.entry_id}_{key}')

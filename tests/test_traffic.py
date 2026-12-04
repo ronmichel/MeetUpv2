@@ -31,7 +31,7 @@ class FakeClient:
 def test_vector_mapped_slowdown_and_unknown_separate():
     a,b=xy(0),xy(100);n=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]));s=[src(n,a,'car')];t=prepare_target(n,ConnectorGuard(n),b,1.)
     static=solve(n,s,t);assert static.seconds==pytest.approx(10,abs=1e-5)
-    feature=Feature((a,b),'residential',.5,18.,False,False)
+    feature=Feature((a,b),'residential',.5,18.,False)
     r=evaluate(n,s,t,[True],FakeClient((feature,)),static=static,tolerance=.01)
     assert r.nominal.seconds==pytest.approx(20.,abs=1e-5)
     assert r.upper.seconds==pytest.approx(r.nominal.seconds)
@@ -50,7 +50,7 @@ def test_evaluated_unmonitored_is_not_incomplete():
 
 
 def test_directional_matching_no_opposite_closure():
-    a,b=xy(0),xy(100);n=compile_network(osm([a,b],[((1,2),{})]));matcher=Matcher(n);run=FakeRun();feature=Feature((a,b),'residential',None,None,True,True)
+    a,b=xy(0),xy(100);n=compile_network(osm([a,b],[((1,2),{})]));matcher=Matcher(n);run=FakeRun();feature=Feature((a,b),'residential',None,None,True)
     for key in matcher.tiles(0)|matcher.tiles(1):run.snapshot['vector',key]=(feature,)
     first=matcher.observe(0,run);second=matcher.observe(1,run)
     assert TrafficCostView(n.car,{0:first},'nominal').cost(0)==inf
@@ -78,8 +78,8 @@ def test_seam_overlap_prefers_slower_rate_and_zoom():
     a,b=xy(0),xy(100)
     n=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
     matcher=Matcher(n,15);run=FakeRun()
-    features=(Feature((a,b),'residential',.5,18.,False,False),
-              Feature((a,b),'residential',.4,14.4,False,False))
+    features=(Feature((a,b),'residential',.5,18.,False),
+              Feature((a,b),'residential',.4,14.4,False))
     for k in matcher.tiles(0):
         assert k[0]==15
         run.snapshot['vector',k]=features
@@ -104,8 +104,8 @@ def test_endpoint_spill_does_not_discard_real_closure():
     a,b=xy(0),xy(100)
     n=compile_network(osm([a,b],[((1,2),{'oneway':'yes'})]))
     matcher=Matcher(n);run=FakeRun()
-    spill=Feature((xy(-50),xy(1)),'residential',None,None,True,True)
-    real=Feature((xy(40),xy(60)),'residential',None,None,True,True)
+    spill=Feature((xy(-50),xy(1)),'residential',None,None,True)
+    real=Feature((xy(40),xy(60)),'residential',None,None,True)
     for k in matcher.tiles(0):run.snapshot['vector',k]=(spill,real)
     o=matcher.observe(0,run)
     assert not o.known
@@ -121,7 +121,7 @@ def test_unrestricted_motorway_has_optimistic_cap_and_observed_speed():
     assert TrafficCostView(c,{},'lower').cost(0)==pytest.approx(2.25)
     assert TrafficCostView(c,{},'nominal').cost(0)==pytest.approx(3.)
     m=Matcher(n);run=FakeRun()
-    for k in m.tiles(0):run.snapshot['vector',k]=(Feature((a,b),'motorway',1.,190.,False,False),)
+    for k in m.tiles(0):run.snapshot['vector',k]=(Feature((a,b),'motorway',1.,190.,False),)
     o=m.observe(0,run)
     assert o.known
     assert TrafficCostView(c,{0:o}).cost(0)==pytest.approx(2.25)
@@ -133,7 +133,7 @@ def test_connected_closure_spill_does_not_close_next_edge():
     n=compile_network(osm([a,b,c],[((1,2,3),{'oneway':'yes'})]))
     m=Matcher(n);run=FakeRun()
     for k in m.tiles(0)|m.tiles(1):
-        run.snapshot['vector',k]=(Feature((a,xy(101)),'residential',None,None,True,False),)
+        run.snapshot['vector',k]=(Feature((a,xy(101)),'residential',None,None,True),)
     first,second=m.observe(0,run),m.observe(1,run)
     assert TrafficCostView(n.car,{0:first}).cost(0)==inf
     assert second.state=='unmonitored'
@@ -162,7 +162,7 @@ def test_pinned_traffic_closure_reopens_geographic_search(tmp_path):
     assert static['route_available'] and static['loaded_tiles']==1,static
     class Client(FakeClient):
         def __init__(self):
-            super().__init__((Feature((a,b),'residential',None,None,True,True),Feature((b,a),'residential',None,None,True,True)))
+            super().__init__((Feature((a,b),'residential',None,None,True),Feature((b,a),'residential',None,None,True)))
             self.begins=0
             self.fetched=[]
         def begin(self):
@@ -190,7 +190,7 @@ def test_confirmed_blocked_start_recovery_respects_accuracy():
     from custom_components.meetup.snapping import Attachment
     s=replace(s,roots=(Attachment('car',0,0.,a,0.,0.),))
     target=prepare_target(n,ConnectorGuard(n),d,1.)
-    client=FakeClient((Feature((a,b),'residential',None,None,True,False),Feature((c,d),'residential',.8,24.,False,False)))
+    client=FakeClient((Feature((a,b),'residential',None,None,True),Feature((c,d),'residential',.8,24.,False)))
     session=TrafficSession(client.begin());m=Matcher(n)
     for k in m.tiles(0)|m.tiles(1):client.fetch(session.run,'vector',k)
     traffic=evaluate(n,[s],target,[True],client,static=solve(n,[s],target),session=session)
@@ -294,7 +294,7 @@ def test_distant_zero_drive_recovers_to_unmonitored_road(tmp_path):
     # A foot-accessible closed spur and a parallel open public road.
     raw=osm([a,b,c,d],[((1,2),{'oneway':'yes','maxspeed':'36'}),((3,4),{'oneway':'yes','maxspeed':'36'}),((2,4),{'maxspeed':'36'})])
     disk=TileDisk(tmp_path);disk.write(TileRecord(key,tuple(raw),time(),'test'))
-    client=FakeClient((Feature((a,b),'residential',None,None,True,False),))
+    client=FakeClient((Feature((a,b),'residential',None,None,True),))
     engine=SearchEngine(TileProvider(disk),PreparedDisk(tmp_path),client)
     positions=(Position(a,'car',1.4,25.),Position(d,'stationary',1.4,0.,True))
     r=engine.calculate(positions,[True,False],radius=1.,car_recovery=50.,max_extensions=0)
@@ -316,7 +316,7 @@ def test_flexible_recovery_compares_joint_minimax_not_car_eta(tmp_path):
     raw=osm([a,b,c,d],[((1,2),{'oneway':'yes','maxspeed':'36'}),((3,4),{'oneway':'yes','maxspeed':'36'}),((2,4),{'maxspeed':'36'})])
     disk=TileDisk(tmp_path);disk.write(TileRecord(key,tuple(raw),time(),'test'))
     def calculate(accuracy):
-        client=FakeClient((Feature((a,b),'residential',None,None,True,False),))
+        client=FakeClient((Feature((a,b),'residential',None,None,True),))
         engine=SearchEngine(TileProvider(disk),PreparedDisk(tmp_path),client)
         return engine.calculate((Position(a,'car',1.4,accuracy),Position(d,'walking',1.4,0.)),[True,False],radius=1.,car_recovery=50.,max_extensions=0,tolerance=.1)
     original=calculate(0.);recovered=calculate(25.)
@@ -335,7 +335,7 @@ def test_matcher_reuses_only_identical_pinned_vector_payloads(monkeypatch):
     first=m.observe(0,client.run)
     assert first.state=='unmonitored'
     assert Matcher.shared(n,client).observe(0,client.run) is first
-    for k in m.tiles(0):client.run.snapshot['vector',k]=(Feature((a,b),'residential',None,None,True,False),)
+    for k in m.tiles(0):client.run.snapshot['vector',k]=(Feature((a,b),'residential',None,None,True),)
     second=m.observe(0,client.run)
     assert second is not first and TrafficCostView(n.car,{0:second}).cost(0)==inf
     assert m.size<=m.limit
@@ -441,7 +441,7 @@ def test_large_or_disabled_matcher_reuses_index_within_run(monkeypatch,cache_mib
     a,b,c=xy(0),xy(100),xy(200)
     n=compile_network(osm([a,b,c],[((1,2,3),{'oneway':'yes'})]))
     matcher=Matcher(n,cache_mib=cache_mib);run=FakeRun()
-    features=(Feature((a,b,c),'residential',None,None,False,False),)
+    features=(Feature((a,b,c),'residential',None,None,False),)
     keys=set().union(*(matcher.tiles(i) for i in range(len(n.car.arc_edge))))
     for k in keys:run.snapshot['vector',k]=features
     original=matching._SegmentIndex;calls=[]

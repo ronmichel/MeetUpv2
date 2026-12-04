@@ -4,8 +4,8 @@ from itertools import combinations
 from math import ceil,isfinite
 from time import monotonic
 from .tile_grid import destination,distance,SAFETY
-from .snapping import make_source,Attachment,SnapError,safe_walk,safe_stops
-from .zone_approach import Target,prepare_target
+from .snapping import make_source,SnapError,safe_walk,safe_stops
+from .zone_approach import Target,TargetSnap,prepare_target
 from .solver import solve,fixed_car_batch,make_overlay
 
 
@@ -73,7 +73,6 @@ def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_
                 walkers=[(k,s) for k,s in items.items() if s.mode=='walking']
                 if walkers:
                     from .csr_overlay import TransferOverlay
-                    from .zone_approach import TargetSnap
                     overlay=TransferOverlay(network,goal.attachments+tuple(a for _,s in walkers for a in s.roots))
                     field=TargetSnap(overlay,goal,check);calls+=1
                     for k,s in walkers:
@@ -91,13 +90,10 @@ def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_
                         memo[k]=t
                 taxis=[(k,s) for k,s in items.items() if s.mode=='taxi']
                 if taxis:
-                    from .zone_approach import TargetSnap
                     overlay=make_overlay(network,tuple(s for _,s in taxis),goal,tuple(views[k[0]] for k,_ in taxis))
                     field=TargetSnap(overlay,goal,check)
                     for k,s in taxis:
                         memo[k]=evaluate((s,),goal,(views[k[0]],),(overlay,field)).seconds
-                for (i,p),s in items.items():
-                    if (i,p) not in memo:memo[i,p]=evaluate((s,),goal,(views[i],)).seconds
                 return memo
             memo=batch(target,roots)
             center=max(memo[i,p] for i,p in enumerate(points))

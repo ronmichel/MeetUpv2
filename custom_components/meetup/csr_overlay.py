@@ -5,16 +5,15 @@ from .tile_grid import interpolate
 
 
 class TransferOverlay:
-    def __init__(self,network,attachments=(),cost_view=None):
-        self.network=network;self.cost_view=cost_view
+    def __init__(self,network,attachments=(),pieces=None):
+        self.network=network
         w,c=network.walk,network.car
         cuts={'walk':defaultdict(set),'car':defaultdict(set)}
         for a in attachments:cuts[a.graph][a.edge].add(a.fraction)
-        if cost_view:
-            for a,pieces in cost_view.pieces.items():
-                e=c.arc_edge[a]
-                for l,r,_ in pieces:
-                    cuts['car'][e].update((l,r) if c.arc_flags[a]&FWD else (1-r,1-l))
+        for a,intervals in (pieces or {}).items():
+            e=c.arc_edge[a]
+            for l,r,_ in intervals:
+                cuts['car'][e].update((l,r) if c.arc_flags[a]&FWD else (1-r,1-l))
         # Cross-map only affected edges, no whole-graph copies.
         for e,fs in tuple(cuts['walk'].items()):
             for j in network.walk_to_car_edges.get(e,()):cuts['car'][j].update(fs if network.car_to_walk_same_dir[j] else (1-f for f in fs))
@@ -90,7 +89,7 @@ class TransferOverlay:
             f=bool(c.arc_flags[a]&FWD);return a,c.arc_u[a],c.arc_v[a],0. if f else 1.,1. if f else 0.,0.,1.
         return self.c_pieces[a-len(c.arc_edge)]
     def arc_cost(self,a,view=None):
-        orig,_,_,_,_,l,r=self.arc(a);view=self.cost_view if view is None else view
+        orig,_,_,_,_,l,r=self.arc(a)
         return (r-l)*self.network.car.arc_base_time[orig] if view is None else view.cost(orig,l,r)
     def optimistic_arc_cost(self,a):
         orig=self.arc(a)[0]
