@@ -20,7 +20,7 @@ def pending_data(status='gps_changed_recalculating',**attrs):
     return dict(status=status,route_available=False,search_pending=True,**attrs)
 
 TRAFFIC_ERRORS={'no_api_key':'traffic_api_key_missing','auth_disabled':'traffic_auth_failed','http_401':'traffic_auth_failed','http_403':'traffic_auth_failed','request_budget':'waiting_for_traffic_budget','download_budget':'waiting_for_traffic_budget','backoff':'waiting_for_traffic_retry','http_429':'waiting_for_traffic_retry','osm_first':'waiting_for_osm_tiles','cache_only':'waiting_for_traffic_cache','refresh_limit':'waiting_for_traffic_limit','time_limit':'waiting_for_traffic_limit','budget_ledger_error':'traffic_budget_error','fetch_error':'traffic_download_failed','invalid_traffic_payload':'traffic_download_failed','cache_not_permitted':'traffic_cache_not_permitted'}
-STATUS_OPTIONS=sorted(set(TRAFFIC_ERRORS.values())|{'optimal_model','within_tolerance','estimate','co_located','stationary_conflict','unsupported_geography','waiting_for_sources','waiting_for_gps','gps_changed_recalculating','waiting_for_osm_tiles','traffic_route_unavailable','search_area_exhausted','no_common_path','traffic_data_incomplete'})
+STATUS_OPTIONS=sorted(set(TRAFFIC_ERRORS.values())|{'optimal_model','within_tolerance','estimate','co_located','stationary_conflict','unsupported_geography','waiting_for_sources','waiting_for_gps','gps_changed_recalculating','waiting_for_osm_tiles','waiting_for_osm_budget','map_data_conflict','traffic_route_unavailable','search_area_exhausted','no_common_path','traffic_data_incomplete'})
 
 
 def schedule(data,stationary,previous=None,now=None):
