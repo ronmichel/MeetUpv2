@@ -121,7 +121,7 @@ class OverpassPool:
                 failures=min(10,state.get(endpoint,[0,0])[1]+1)
                 state[endpoint]=[time.time()+max(delay,min(3600,30*2**(failures-1))),failures]
             atomic_write(self.state_path,canonical(state))
-    def tile(self,bbox,*,cancel=None,deadline=None,backoff_504=False):
+    def tile(self,bbox,*,cancel=None,deadline=None,backoff_504=True):
         box=','.join(f'{x:.10f}' for x in bbox)
         # Full way + all node references, and all turn relations touching
         # selected ways. Include restriction member ways and barriers.
@@ -190,7 +190,7 @@ class OverpassPool:
                 body=json.loads(raw)
                 if isinstance(body,dict) and body.get('remark'):
                     remark=str(body['remark']).lower()
-                    outcome='remark_timeout' if 'timed out' in remark or 'timeout' in remark else 'remark_memory' if 'memory' in remark else 'remark_other'
+                    outcome='remark_timeout' if 'timed out' in remark or 'timeout' in remark or 'time limit' in remark else 'remark_memory' if 'memory' in remark else 'remark_other'
                     if outcome!='remark_other' and not backoff_504:raise FetchDeferred('response_limit')
                     raise ValueError('incomplete_overpass_response')
                 if not isinstance(body,dict) or not isinstance(body.get('elements'),list):raise ValueError('incomplete_overpass_response')
