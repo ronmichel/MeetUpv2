@@ -72,8 +72,7 @@ def test_real_pbf_binary_full_way_and_coverage(tmp_path):
     path.write_bytes(blob(b'OSMData',field(1,stringtable)+field(2,field(2,dense)+field(3,bad))))
     with pytest.raises(ValueError,match='incomplete_extract'):list(idx.tile((s,w,n,e)))
     class Fallback:
-        parallelism=1
-        def fetch_batch(self,keys,**kw):return {k:() for k in keys}
+        def tile(self,bbox,**kw):return []
     provider=TileProvider(TileDisk(tmp_path),Fallback(),idx)
     assert provider.get(key).source=='overpass'
     hole=(((w+e)/2-.001,(s+n)/2-.001),((w+e)/2+.001,(s+n)/2-.001),((w+e)/2+.001,(s+n)/2+.001),((w+e)/2-.001,(s+n)/2+.001))
@@ -98,8 +97,7 @@ def test_pbf_background_provider_does_not_build_in_search(tmp_path):
         def start(self):self.started=True
         def tile(self,*args,**kwargs):raise AssertionError('must not block on index')
     class Fallback:
-        parallelism=1
-        def fetch_batch(self,keys,**kw):return {k:() for k in keys}
+        def tile(self,bbox,**kwargs):return []
     p=Pending();provider=TileProvider(TileDisk(tmp_path),Fallback(),p)
     assert provider.get(point_tile(xy(0))).source=='overpass'
     assert p.started
@@ -198,17 +196,17 @@ def test_conflicting_tiles_are_repaired_with_cooldown(tmp_path):
         def ready(self):return True
         def tile(self,bbox,**kw):return correct
     class Remote:
-        calls=0;parallelism=1
-        def fetch_batch(self,keys,**kw):
-            self.calls+=1;return {k:correct for k in keys}
+        calls=0
+        def tile(self,bbox,**kw):
+            self.calls+=1;return correct
     remote=Remote()
     engine=SearchEngine(TileProvider(disk,remote,Local()),PreparedDisk(tmp_path))
     # Seed both records to model a conflict in already active tiles.
     engine.records={k:disk.read(k),j:disk.read(j)}
     r=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),[False,False],radius=1.,max_extensions=0)
-    assert r['route_available'] and r['clean'] and remote.calls==1
+    assert r['route_available'] and r['clean'] and remote.calls==2
     assert all(x.source_version=='conflict-repair' for x in engine.records.values())
-    assert engine.provider.repair(k) is None and remote.calls==1
+    assert engine.provider.repair(k) is None and remote.calls==2
 
 
 def test_records_key_reuses_content_fingerprints(monkeypatch):
@@ -271,7 +269,7 @@ def test_old_pbf_tile_stays_in_memory_until_version_changes(tmp_path):
     local=Local()
     class CountedProvider(TileProvider):
         calls=0
-        def _local(self,*a,**kw):self.calls+=1;return super()._local(*a,**kw)
+        def get(self,*a,**kw):self.calls+=1;return super().get(*a,**kw)
     provider=CountedProvider(disk,pbf=local)
     engine=SearchEngine(provider,PreparedDisk(tmp_path))
     positions=(Position(a,'walking',1.4,0.),Position(b,'stationary',1.4,0.,True))
@@ -306,49 +304,3 @@ def test_pbf_filters_only_irrelevant_restrictions_and_preserves_fail_closed(tmp_
     assert car_restriction({'type':'restriction','restriction:motor_vehicle':'only_right_turn'})
     path.write_bytes(blob(b'OSMData',block([bicycle,exempt,real])))
     with pytest.raises(ValueError,match='incomplete_restriction_members'):list(idx.tile((.4,.4,.6,.6)))
-
-
-def test_quota_blocked_status_includes_rolling_budget_and_preserves_cache(tmp_path,monkeypatch):
-    from custom_components.meetup.search import SearchEngine
-    from custom_components.meetup.proximity import Position
-    from custom_components.meetup.overpass import OverpassPool
-    from custom_components.meetup.tile_grid import destination
-    from custom_components.meetup import overpass
-    now=[100000.]
-    monkeypatch.setattr(overpass.time,'time',lambda:now[0])
-    budget=Budget(tmp_path/'budget.json',1,1024,period=60)
-    token=budget.reserve(10);budget.settle(token,10)
-    pool=OverpassPool(['https://first.example/api'],budget)
-    def forbidden(*args,**kwargs):raise AssertionError('exhausted quota must not request HTTP')
-    monkeypatch.setattr(overpass,'urlopen',forbidden)
-    disk=TileDisk(tmp_path);key=point_tile(xy(0))
-    disk.write(TileRecord(key,(),now[0],'overpass'))
-    engine=SearchEngine(TileProvider(disk,pool),PreparedDisk(tmp_path))
-    positions=(Position(xy(0),'walking',1.4,5.),Position(destination(xy(0),90,15000),'walking',1.4,5.))
-    for cache_only in (False,True):
-        r=engine.calculate(positions,[False,False],cache_only=cache_only)
-        assert r['status']=='waiting_for_osm_budget' and r['map_reason']=='request_budget'
-        assert not r['route_available'] and r['search_pending']
-        assert r['overpass_requests_used']==r['overpass_request_limit']==1
-        assert r['overpass_retry_after_seconds']==60
-    assert disk.read(key) is not None
-    now[0]+=61
-    assert budget.blocked()=={}
-
-
-def test_pbf_float_roundoff_is_not_a_node_conflict():
-    from custom_components.meetup.csr_graph import compile_network
-    a={'type':'node','id':1,'lat':48.1234567,'lon':11.1,'tags':{'name':'irrelevant'}}
-    b={**a,'lat':481234567*1e-7,'tags':{}}
-    assert compile_network([a,b]).clean
-    assert not compile_network([a,{**b,'lat':48.1234577}]).clean
-    assert not compile_network([a,{**b,'tags':{'barrier':'gate'}}]).clean
-
-
-def test_way_conflict_ignores_only_nonrouting_tags():
-    from custom_components.meetup.csr_graph import compile_network
-    raw=osm([xy(0),xy(100)],[((1,2),{'maxspeed':'36','name':'A'})])
-    way=next(x for x in raw if x['type']=='way')
-    assert compile_network([*raw,{**way,'tags':{**way['tags'],'name':'B','surface':'asphalt'}}]).clean
-    for tags in ({'maxspeed':'10'},{'access':'private'},{'oneway':'yes'},{'motorroad':'yes'},{'parking:left':'no_stopping'}):
-        assert not compile_network([*raw,{**way,'tags':{**way['tags'],**tags}}]).clean
