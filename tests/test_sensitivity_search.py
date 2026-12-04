@@ -415,3 +415,37 @@ def test_short_route_does_not_download_speculative_corridor(tmp_path,monkeypatch
     engine=SearchEngine(TileProvider(TileDisk(tmp_path),Remote()),PreparedDisk(tmp_path))
     result=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),[False,False],radius=5.,car_recovery=0)
     assert result['route_available'] and requests==[(key,)]
+
+
+def test_open_index_matches_exact_tile_margin_at_seams():
+    from types import SimpleNamespace
+    from random import Random
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.tile_grid import N,strictly_covered
+    rng=Random(77);keys=set();points=[]
+    for y,x in ((0,0),(N-1,N-1),(2000,4000),(4096,4096),(3000,N-1)):
+        keys.update((i,j%N) for i in range(max(0,y-1),min(N,y+2)) for j in (x-1,x,x+1))
+        s,w,n,e=tile_bbox((y,x))
+        points.extend((a+d,b+f) for a in (s,n) for b in (w,e) for d in (-2.00001e-6,-2e-6,0.,2e-6,2.00001e-6) for f in (-2e-6,0.,2e-6))
+        points.extend((rng.uniform(s-.1,n+.1),rng.uniform(w-.1,e+.1)) for _ in range(100))
+    coverage=Coverage(frozenset(keys));lat,lon=zip(*points);g=SimpleNamespace(lat=lat,lon=lon)
+    expected=tuple(i for i,p in enumerate(points) if not strictly_covered(p,coverage.keys))
+    assert OpenIndex.build(SimpleNamespace(walk=g,car=g),coverage)==OpenIndex(expected,expected)
+
+
+def test_exit_hints_do_not_replace_geographic_lower_bound():
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.solver import first_exit_lower
+    from custom_components.meetup.zone_approach import Target
+    a,b,c=xy(0),xy(100),xy(200)
+    n=compile_network(osm([a,b,c],[((1,2,3),{'maxspeed':'36'})]))
+    source=src(n,a,'car',1.)
+    target=Target(xy(1000),0.,(),(),())
+    index=OpenIndex((),(n.car.osm_id.index(3),))
+    key=point_tile(c);hints={key:[inf],(key[0]+1,key[1]):[inf]}
+    exact=first_exit_lower(n,index,[source],target,1000.)
+    assert first_exit_lower(n,index,[source],target,1000.,exit_scores=hints)==pytest.approx(exact)
+    assert hints[key][0]==pytest.approx(exact)
+    assert hints[(key[0]+1,key[1])]==[inf]
+    for limit in (0,1,2,3):
+        assert first_exit_lower(n,index,[source],target,1000.,max_visits=limit)<=exact+1e-8

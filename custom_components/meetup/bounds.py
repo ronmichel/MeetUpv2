@@ -5,8 +5,9 @@ long way cannot intersect a snap ball. Never publish an unconditional
 certificate from a selected snap/finite transfer model alone.
 """
 from dataclasses import dataclass
-from math import inf,ceil,isfinite,radians,cos
-from .tile_grid import CAR_CAP,R,SAFETY,distance,interpolate,strictly_covered,point_tile
+from bisect import bisect_right
+from math import inf,ceil,isfinite,radians,cos,floor
+from .tile_grid import CAR_CAP,R,N,SAFETY,distance,interpolate,strictly_covered,point_tile,tile_bbox
 from .csr_graph import row
 
 
@@ -50,7 +51,17 @@ class OpenIndex:
     car:tuple
     @classmethod
     def build(cls,network,coverage):
-        return cls(*(tuple(n for n in range(len(g.osm_id)) if not strictly_covered(g.point(n),coverage.keys)) for g in (network.walk,network.car)))
+        # Reproduce point_tile at the four margin corners. Use the original
+        # Mercator conversion at numerical boundaries, not approximate rounding.
+        edges=tuple(-tile_bbox((y,0))[2] for y in range(N));keys=coverage.keys
+        def tile_y(lat):
+            j=max(0,bisect_right(edges,-lat)-1)
+            return point_tile((lat,0.))[0] if abs(edges[j]+lat)<1e-10 or j+1<N and abs(edges[j+1]+lat)<1e-10 else j
+        def covered(lat,lon):
+            a,b=tile_y(lat-2e-6),tile_y(lat+2e-6)
+            x=min(N-1,floor(((lon-2e-6+180)%360)/360*N));y=min(N-1,floor(((lon+2e-6+180)%360)/360*N))
+            return (a,x) in keys and (a,y) in keys and (b,x) in keys and (b,y) in keys
+        return cls(*(tuple(i for i,(lat,lon) in enumerate(zip(g.lat,g.lon)) if not covered(lat,lon)) for g in (network.walk,network.car)))
 
 
 def outside_graph_lower(network,index,sources,target,*,result=None,max_visits=50000,cancel=None,per_source=False,free_radii=None,exit_scores=None):

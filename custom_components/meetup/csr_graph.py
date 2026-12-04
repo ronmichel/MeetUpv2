@@ -112,14 +112,16 @@ class SpatialIndex:
     """Flat BVH arrays; the complete index is included in binary snapshots."""
     ARRAY_NAMES=('lo','hi','left','right','offset','count','edges')
     def __init__(self,graph):
-        from .tile_grid import unit
+        from math import sqrt
         self.graph=graph;self.lo=array('d');self.hi=array('d');self.left=array('i');self.right=array('i')
         self.offset=array('I');self.count=array('I');self.edges=array('I');boxes=[]
         vertices=[vector(graph.point(n)) for n in range(len(graph.osm_id))] if hasattr(graph,'osm_id') else None
         for e,length in enumerate(graph.edge_len):
-            u,v=graph.endpoints(e);a,b=(vertices[u],vertices[v]) if vertices is not None else (vector(graph.point(u)),vector(graph.point(v)));m=unit(tuple(x+y for x,y in zip(a,b)));r=length/(2*R)+1e-12
-            if not any(m):raise ValueError('antipodal road segment')
-            boxes.append((tuple(x-r for x in m),tuple(x+r for x in m),e))
+            u,v=graph.endpoints(e);a,b=(vertices[u],vertices[v]) if vertices is not None else (vector(graph.point(u)),vector(graph.point(v)))
+            x,y,z=a[0]+b[0],a[1]+b[1],a[2]+b[2];norm=sqrt(x*x+y*y+z*z);r=length/(2*R)+1e-12
+            if not norm:raise ValueError('antipodal road segment')
+            x/=norm;y/=norm;z/=norm
+            boxes.append(((x-r,y-r,z-r),(x+r,y+r,z+r),e))
         # Sort once in a spatially local Morton order instead of recursively
         # resorting every level. The boxes still enclose full spherical arcs.
         if boxes:
@@ -157,7 +159,7 @@ class SpatialIndex:
                 if b!=-1 or obj.offset[i]+obj.count[i]>len(obj.edges):raise ValueError('bad spatial leaf')
             elif not i<a<n or not i<b<n:raise ValueError('bad spatial child')
         return obj
-    def radius(self,p,r,cancel=None):
+    def candidates(self,p,r,cancel=None):
         v=vector(p);r2=(r/R+1e-12)**2;stack=[self.root];visits=0
         while stack:
             node=stack.pop();visits+=1
@@ -166,9 +168,11 @@ class SpatialIndex:
             j=node*3
             if sum(max(0.,self.lo[j+i]-x,x-self.hi[j+i])**2 for i,x in enumerate(v))>r2:continue
             if self.left[node]>=0:stack.extend((self.left[node],self.right[node]));continue
-            for i in range(self.offset[node],self.offset[node]+self.count[node]):
-                e=self.edges[i];u,w=self.graph.endpoints(e);f,q,d=project(p,self.graph.point(u),self.graph.point(w))
-                if d<=r+1e-7:yield e,f,q,d
+            yield from self.edges[self.offset[node]:self.offset[node]+self.count[node]]
+    def radius(self,p,r,cancel=None):
+        for e in self.candidates(p,r,cancel):
+            u,w=self.graph.endpoints(e);f,q,d=project(p,self.graph.point(u),self.graph.point(w))
+            if d<=r+1e-7:yield e,f,q,d
 
 
 @dataclass

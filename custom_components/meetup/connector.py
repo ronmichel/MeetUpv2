@@ -33,4 +33,4 @@ class ConnectorGuard:
         if length<=1e-7:return True
         if self.index is None:self.index=SpatialIndex(_ObstacleGraph(self.segments))
         mid=interpolate(a,b,.5)
-        return not any(intersects(a,b,*self.segments[e]) for e,*_ in self.index.radius(mid,length/2+1e-4))
+        return not any(intersects(a,b,*self.segments[e]) for e in self.index.candidates(mid,length/2+1e-4))
