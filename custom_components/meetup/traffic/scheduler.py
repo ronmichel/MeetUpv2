@@ -1,6 +1,6 @@
 """Shared lazy lower/nominal/upper witness scheduler for Car and Taxi."""
 from dataclasses import dataclass,field,replace
-from math import inf
+from math import inf,isfinite
 from time import monotonic
 from .matching import Matcher,TrafficCostView,raster_candidate
 from ..overpass import FetchDeferred
@@ -46,12 +46,15 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         return tuple(view if f else None for f in flags)
     def same_costs(a,b):
         return all(x is y or x is not None and y is not None and x.costs==y.costs and x.pieces==y.pieces for x,y in zip(a,b))
+    memo=None
     def solve_views():
+        nonlocal memo
+        if memo is not None and memo[0]==observations:return memo[1]
         mark('traffic_solve')
         lv,nv,uv=views('lower'),views('nominal'),views('upper')
         strict_fixed=target is not None and not target.meeting_only and any(s.mode=='car' for s in sources)
         def static_usable(vs):
-            return not strict_fixed and all(not f or not v.faster and all(v.cost(a)==network.car.arc_base_time[a] and not v.pieces.get(a) for a in r.arcs) for f,v,r in zip(flags,vs,static.routes))
+            return all(not f or not v.faster and (not strict_fixed or v.kind!='upper' and all(isfinite(x) for x in v.costs) and all(isfinite(rate) for rows in v.pieces.values() for _,_,rate in rows)) and all(v.cost(a)==network.car.arc_base_time[a] and not v.pieces.get(a) for a in r.arcs) for f,v,r in zip(flags,vs,static.routes))
         lo=static if static.group_lower is None and static_usable(lv) else solve(network,sources,target,cost_views=lv,cancel=cancel,coverage=coverage)
         nom=lo if same_costs(lv,nv) else static if static_usable(nv) else solve(network,sources,target,cost_views=nv,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
         if strict_fixed:
@@ -60,15 +63,23 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
             reference=tuple(replace(p,nodes=(n,)) if p is not None else None for p,n in zip(nom.parkings,nom.parked_nodes)) if nom else None
             up=solve(network,sources,target,cost_views=uv,cancel=cancel,coverage=coverage,parking_reference=reference) if reference else None
         else:up=lo if same_costs(lv,uv) else nom if same_costs(nv,uv) else static if static_usable(uv) else solve(network,sources,target,cost_views=uv,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
-        return lo,nom,up,nv
+        memo=(dict(observations),(lo,nom,up,nv));return memo[1]
     strategy=getattr(client,'strategy','vector')
     from ..csr_graph import ROADS
+    def evidence(src,route):
+        # Positive driven intervals already support their own boarding and
+        # alighting. A zero-drive free meeting still needs stop evidence.
+        arcs=set(route.arcs)
+        if target is None and not arcs and src.mode in ('car','taxi'):
+            for a in src.roots:
+                if a.graph=='car' and (not route.steps or route.steps[0][0]=='gps'):arcs.update(network.car.arcs(a.edge))
+        return arcs
     def needs(result):
         weights={}
         if result:
-            for f,route in zip(flags,result.routes):
+            for f,src,route in zip(flags,sources,result.routes):
                 if not f:continue
-                for a in set(route.arcs):
+                for a in evidence(src,route):
                     keys=matcher.tiles(a)
                     raster_first=strategy=='raster_first' or strategy=='hybrid' and ROADS[network.car.arc_road[a]] not in ('motorway','motorway_link','trunk','trunk_link','primary','primary_link')
                     kind='raster' if strategy=='raster' or raster_first and raster_candidate(network,a) and not any(run.get('vector',k) is not None for k in keys) and any(run.get('raster',k) is None for k in keys) else 'vector'
@@ -109,7 +120,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         if cancel:cancel()
         if lower is not None and monotonic()-start>=time_budget:reason='refresh_limit';break
         mark('traffic_match')
-        for a in {a for f,r in zip(flags,(lower or static).routes) if f for a in r.arcs} if lower or static else ():
+        for a in {a for f,src,r in zip(flags,sources,(lower or static).routes) if f for a in evidence(src,r)} if lower or static else ():
             if a not in observations:observations[a]=matcher.observe(a,run)
         lower,nominal,upper,nominal_views=solve_views()
         if lower is None:reason='traffic_no_route';break
@@ -117,7 +128,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         needed=needs(lower)
         for witness in (nominal,upper):
             for k,v in needs(witness).items():needed[k]=max(needed.get(k,0.),v)
-        new_arcs={a for result in (lower,nominal) if result for f,r in zip(flags,result.routes) if f for a in r.arcs if a not in observations}
+        new_arcs={a for result in (lower,nominal) if result for f,src,r in zip(flags,sources,result.routes) if f for a in evidence(src,r) if a not in observations}
         if new_arcs:
             mark('traffic_match')
             for a in new_arcs:observations[a]=matcher.observe(a,run)
@@ -139,14 +150,14 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
     # do not accidentally ignore a pinned closure on a newly chosen arc.
     for _ in range(8):
         if cancel:cancel()
-        unseen={a for f,r in zip(flags,nominal.routes) if f for a in r.arcs if a not in observations} if nominal else set()
+        unseen={a for f,src,r in zip(flags,sources,nominal.routes) if f for a in evidence(src,r) if a not in observations} if nominal else set()
         if not unseen:break
         mark('traffic_match')
         for a in unseen:observations[a]=matcher.observe(a,run)
         lower,nominal,upper,nominal_views=solve_views()
-    if nominal and any(a not in observations for f,r in zip(flags,nominal.routes) if f for a in r.arcs):
+    if nominal and any(a not in observations for f,src,r in zip(flags,sources,nominal.routes) if f for a in evidence(src,r)):
         nominal=None;reason='traffic_validation_limit'
-    incomplete=bool(nominal and any(f and not view.complete(r.arcs) for f,view,r in zip(flags,nominal_views,nominal.routes)))
+    incomplete=bool(nominal and any(f and not view.complete(evidence(src,r)) for f,src,view,r in zip(flags,sources,nominal_views,nominal.routes)))
     if reason=='local_within_tolerance' and (not nominal or not upper or not lower or incomplete or upper.seconds-lower.seconds>tolerance+1e-8):
         reason='unobserved_or_ambiguous_path'
     return TrafficResult(nominal,lower,upper,observations,nominal_views,incomplete,reason,run.requests)

@@ -535,6 +535,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         labels[i].add_line(key,Line(t if forward else t+cost,cost if forward else -cost,ref,p,q,length,forward,kind,arc))
 
     def stop(i,n,t,ref):
+        if not fixed and views[i] is not None and views[i].kind=='upper' and not any(overlay.stop(a) and isfinite(adapters[i].cost(a)) for a in (*overlay.car_in(n),*overlay.car_out(n))):return
         if sources[i].mode=='taxi':
             w=overlay.other('car',n)
             if w>=0:
