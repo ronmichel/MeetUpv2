@@ -79,7 +79,7 @@ class TileDisk:
 
 
 def records_key(records):
-    h=sha256((CACHE_SCHEMA+'-normalized-graph-v1').encode())
+    h=sha256((CACHE_SCHEMA+'-normalized-graph-v2').encode())
     for key,record in sorted(records.items()):
         h.update(record.fingerprint)
     return h.digest()
