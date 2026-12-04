@@ -111,3 +111,28 @@ def test_pbf_status_live_diagnostics_and_slowlog(tmp_path,monkeypatch):
     assert 'private.sqlite' not in json.dumps(report) and '/secret' not in json.dumps(report)
     index.ready=lambda:(_ for _ in ()).throw(FileNotFoundError('/secret'))
     assert pbf_status(engine,True)=='pending'
+
+
+def test_fast_blocked_calculation_logs_without_spam(tmp_path,monkeypatch,caplog):
+    monkeypatch.setattr(slowlog,'_MEDIA',tmp_path/'absent'/'meetup'/'slow-logs')
+    clock=[100.]
+    monkeypatch.setattr(slowlog,'monotonic',lambda:clock[0])
+    state={};directory=tmp_path/'logs'
+    result=dict(status='waiting_for_osm_budget',route_available=False,search_pending=True,map_reason='request_budget',overpass_requests_used=24,overpass_request_limit=24)
+    def calculate():
+        clock[0]+=.2;return result
+    for _ in range(3):slowlog.run_logged(lambda:directory,calculate,threshold=30.,failure_state=state)
+    logs=list(directory.glob('*.json'))
+    assert len(logs)==1
+    report=json.loads(logs[0].read_text())
+    assert report['outcome']=='blocked' and report['elapsed_seconds']<1.
+    assert report['result']==result
+    assert 'route_available=False' in caplog.text
+    result.update(map_reason='download_budget')
+    slowlog.run_logged(lambda:directory,calculate,failure_state=state)
+    assert len(list(directory.glob('*.json')))==2
+    clock[0]+=301
+    slowlog.run_logged(lambda:directory,calculate,failure_state=state)
+    assert len(list(directory.glob('*.json')))==3
+    slowlog.run_logged(lambda:directory,lambda:dict(route_available=True),failure_state=state)
+    assert not state

@@ -195,18 +195,40 @@ def car_restriction(tags):
             and any(tags.get(k) for k in ('restriction','restriction:motorcar','restriction:motor_vehicle','restriction:conditional','restriction:motorcar:conditional','restriction:motor_vehicle:conditional')))
 
 
+_WAY_TAGS=frozenset(('highway','barrier','access','foot','motorcar','motor_vehicle','vehicle','motorroad','area',
+                     'maxspeed','maxspeed:forward','maxspeed:backward','oneway','oneway:foot','junction','stopping',
+                     'parking:both','parking:left','parking:right','parking:condition:both','service'))
+
+
+def routing_element(x):
+    """Compare the same OSM fields used by the compiler and conflict repair."""
+    kind=x.get('type')
+    x={k:x[k] for k in ('type','id','lat','lon','nodes','members') if k in x}|{'tags':x.get('tags',{})}
+    if kind=='node':
+        x['tags']={k:v for k,v in x['tags'].items() if k in ('barrier','access','foot','motorcar','motor_vehicle','vehicle','kerb')}
+    elif kind=='way':x['tags']={k:v for k,v in x['tags'].items() if k in _WAY_TAGS}
+    return x
+
+
+def same_routing_element(a,b):
+    if a==b:return True
+    if a['type']!='node' or a.keys()!=b.keys():return False
+    # Compare PBF/JSON float spellings, without changing actual route geometry.
+    return all(abs(v-b[k])<=1e-9 if k in ('lat','lon') else v==b[k] for k,v in a.items())
+
+
 def compile_network(elements):
     """Compile complete OSM ways; unsupported restrictions fail closed locally."""
     nodes={};ways={};relations={};issues=[]
     for x in elements:
         kind=x.get('type')
-        if kind in ('node','way','relation'):
-            x={k:x[k] for k in ('type','id','lat','lon','nodes','members') if k in x}|{'tags':x.get('tags',{})}
-            if kind=='node':x['tags']={k:v for k,v in x['tags'].items() if k in ('barrier','access','foot','motorcar','motor_vehicle','vehicle','kerb')}
+        if kind in ('node','way','relation'):x=routing_element(x)
         table={'node':nodes,'way':ways,'relation':relations}.get(kind)
         if table is None:continue
         k=x['id']
-        if k in table and table[k]!=x:issues.append('conflicting_'+x['type']);continue
+        if k in table:
+            if not same_routing_element(table[k],x):issues.append('conflicting_'+x['type'])
+            continue
         table[k]=x
     def graph_data(mode):
         ids=array('q');lat=array('d');lon=array('d');u=array('I');v=array('I');length=array('d');flags=array('B');way=array('q');tags=[];lookup={};synthetic=-1

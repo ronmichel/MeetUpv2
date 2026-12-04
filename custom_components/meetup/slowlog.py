@@ -44,7 +44,7 @@ def _save(directory,report):
         for old in sorted(directory.glob('meetup-slow-*.json'),reverse=True)[20:]:old.unlink(missing_ok=True)
 
 
-def run_logged(fallback,calculate,*args,threshold=30.,pbf_state=None,**kwargs):
+def run_logged(fallback,calculate,*args,threshold=30.,pbf_state=None,failure_state=None,**kwargs):
     if threshold<=0:return calculate(*args,**kwargs)
     trace=Trace();token=_TRACE.set(trace);result=None;outcome='completed'
     try:
@@ -54,10 +54,19 @@ def run_logged(fallback,calculate,*args,threshold=30.,pbf_state=None,**kwargs):
         raise
     finally:
         trace.mark('finished');_TRACE.reset(token);elapsed=trace.last-trace.started
-        if elapsed>=threshold:
-            _LOGGER.warning('Slow MeetUp calculation: %.1f s (%s)',elapsed,outcome)
+        safe=safe_result(result)
+        failed=outcome=='error' or (safe.get('route_available') is False and safe.get('status') not in ('stationary_conflict','unsupported_geography'))
+        if failed and outcome=='completed':outcome='blocked'
+        signature=(outcome,safe.get('status'),safe.get('map_reason') or safe.get('reason'),safe.get('traffic_reason'),tuple(safe.get('map_issues',())))
+        first_failure=failed and (failure_state is None or failure_state.get('signature')!=signature or trace.last-failure_state.get('time',0)>=300)
+        if not failed and outcome=='completed' and failure_state is not None:failure_state.clear()
+        if first_failure or elapsed>=threshold:
+            if first_failure:
+                _LOGGER.warning('MeetUp calculation blocked: %s (%s), route_available=%s',safe.get('status',outcome),safe.get('map_reason') or safe.get('reason') or safe.get('traffic_reason'),safe.get('route_available'))
+                if failure_state is not None:failure_state.update(signature=signature,time=trace.last)
+            else:_LOGGER.warning('Slow MeetUp calculation: %.1f s (%s)',elapsed,outcome)
             try:
-                report={'elapsed_seconds':elapsed,'outcome':outcome,'phases':trace.phases,'result':safe_result(result)}
+                report={'elapsed_seconds':elapsed,'outcome':outcome,'phases':trace.phases,'result':safe}
                 if pbf_state is not None:
                     state=pbf_state()
                     if state in _PBF_STATES:report['pbf_status']=state

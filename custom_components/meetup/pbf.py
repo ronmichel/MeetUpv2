@@ -68,7 +68,7 @@ def single(g,k,default=None):return g.get(k,[default])[-1]
 def primitive(data,kinds=None):
     b=groups(data);strings=[x.decode('utf-8') for k,x in fields(single(b,1,b'')) if k==1];gran=single(b,17,100);la=signed(single(b,19,0));lo=signed(single(b,20,0))
     def tags(g):return {strings[k]:strings[v] for k,v in zip(packed(g,2),packed(g,3),strict=True)}
-    def node(i,a,o,t):return dict(type='node',id=i,lat=(la+gran*a)*1e-9,lon=(lo+gran*o)*1e-9,tags=t)
+    def node(i,a,o,t):return dict(type='node',id=i,lat=(la+gran*a)/1_000_000_000,lon=(lo+gran*o)/1_000_000_000,tags=t)
     for raw in b.get(2,()):
         for k,value in fields(raw):
             if kinds is not None and k not in kinds:continue

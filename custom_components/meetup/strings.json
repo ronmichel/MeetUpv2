@@ -123,6 +123,8 @@
           "waiting_for_gps": "Waiting for GPS",
           "gps_changed_recalculating": "Recalculating",
           "waiting_for_osm_tiles": "Waiting for map tiles",
+          "waiting_for_osm_budget": "Waiting for Overpass budget",
+          "map_data_conflict": "Conflicting map data",
           "traffic_route_unavailable": "Traffic route unavailable",
           "search_area_exhausted": "Search area exhausted",
           "no_common_path": "No common path",

@@ -324,3 +324,23 @@ def test_setup_counts_only_selected_sources(monkeypatch):
         result=asyncio.run(flow.async_step_user({'sources':sources}))
         assert result['source_count']==expected and len(result['sources'])==4
         assert [x for x in result['sources'] if x!='__unassigned__']==[x for x in sources if x and x!='__unassigned__']
+
+
+def test_quota_blocked_stationary_result_does_not_spin(monkeypatch):
+    module=load_coordinator(monkeypatch)
+    c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
+    snap=((Position(xy(0),'walking',1.4,5.),Position(xy(100),'walking',1.4,5.)),(False,False))
+    c._last_input=snap;c._last_calculated=monotonic();c._generation=0;c._closed=False;c.slots=('a','b');c.count=2
+    c._engine_lock=RLock();c.settings={'slow_log_seconds':0}
+    c.data=dict(status='waiting_for_osm_budget',route_available=False,search_pending=True,map_reason='request_budget')
+    c.snapshot=lambda:snap
+    calls=[]
+    async def executor(fn,*args):
+        calls.append(fn.__name__);return fn(*args)
+    c.hass=SimpleNamespace(async_add_executor_job=executor)
+    c._engine=SimpleNamespace(calculate=lambda *a,**kw:dict(status='estimate',route_available=True,search_pending=False))
+    result=asyncio.run(c._async_update_data())
+    assert result['map_reason']=='request_budget' and not calls
+    c._last_calculated-=61
+    result=asyncio.run(c._async_update_data())
+    assert result['route_available'] and calls==['calculate']

@@ -4,13 +4,15 @@ from hashlib import sha256
 from threading import RLock
 from urllib.request import Request,urlopen
 from urllib.parse import urlencode,urlsplit
-from urllib.error import HTTPError
+from urllib.error import HTTPError,URLError
 from email.utils import parsedate_to_datetime
 from datetime import timezone
-import gzip,io,json,time,zlib
+import gzip,io,json,time,zlib,logging
 from .tiles import atomic_write,canonical
 from .tile_grid import cluster_bbox,tile_bbox,segment_hits
 from .csr_graph import ROADS,FOOT,BARRIERS
+
+_LOGGER=logging.getLogger(__name__)
 
 HIGHWAYS=frozenset(ROADS)|FOOT
 HIGHWAY_RE='|'.join(sorted(HIGHWAYS))
@@ -37,7 +39,7 @@ def retry_after(value,default=30.):
 
 class Budget:
     _locks={}
-    def __init__(self,path,requests=24,bytes_limit=50*1024*1024,period=86400):
+    def __init__(self,path,requests=60,bytes_limit=50*1024*1024,period=86400):
         self.path=Path(path);self.requests=requests;self.bytes_limit=bytes_limit;self.period=period;self.lock=self._locks.setdefault(str(self.path.resolve()),RLock())
     def _rows(self):
         try:rows=json.loads(self.path.read_text())
@@ -45,6 +47,23 @@ class Budget:
         except (OSError,ValueError) as e:raise FetchDeferred('budget_ledger_error') from e
         if not isinstance(rows,list) or any(not isinstance(r,list) or len(r)!=2 or not isinstance(r[0],(int,float)) or not isinstance(r[1],int) or r[1]<0 for r in rows):raise FetchDeferred('budget_ledger_error')
         return [r for r in rows if r[0]>time.time()-self.period]
+    def blocked(self):
+        """Read the real rolling quota; do not reset or reserve anything."""
+        with self.lock:
+            rows=sorted(self._rows());used=sum(r[1] for r in rows);now=time.time()
+            waits=[]
+            if len(rows)>=self.requests:waits.append(rows[len(rows)-self.requests][0]+self.period-now)
+            if used>=self.bytes_limit:
+                left=used
+                for stamp,size in rows:
+                    left-=size
+                    if left<self.bytes_limit:waits.append(stamp+self.period-now);break
+            if not waits:return {}
+            return dict(map_reason='request_budget' if len(rows)>=self.requests else 'download_budget',
+                        overpass_requests_used=len(rows),overpass_request_limit=self.requests,
+                        overpass_bytes_used=used,overpass_byte_limit=self.bytes_limit,
+                        overpass_retry_after_seconds=max(0.,max(waits)))
+
     def reserve(self,max_bytes,share=1,token=None):
         with self.lock:
             rows=self._rows();remaining=self.bytes_limit-sum(r[1] for r in rows)
@@ -79,7 +98,7 @@ def overpass_endpoints(primary=None,fallback='auto'):
 
 class OverpassPool:
     _inflight={}
-    def __init__(self,endpoints,budget,timeout=12,max_response_mib=10):
+    def __init__(self,endpoints,budget,timeout=18,max_response_mib=10):
         self.endpoints=tuple(endpoints);self.budget=budget;self.timeout=timeout;self.max_response=int(max_response_mib*1024*1024);self.state_path=budget.path.with_name('overpass-backoff.json')
         if not self.endpoints or any(urlsplit(x).scheme!='https' or not urlsplit(x).hostname or urlsplit(x).username or urlsplit(x).password for x in self.endpoints):raise ValueError('HTTPS Overpass endpoints required')
         self.hosts={e:urlsplit(e).hostname for e in self.endpoints}
@@ -102,7 +121,7 @@ class OverpassPool:
                 failures=min(10,state.get(endpoint,[0,0])[1]+1)
                 state[endpoint]=[time.time()+max(delay,min(3600,30*2**(failures-1))),failures]
             atomic_write(self.state_path,canonical(state))
-    def tile(self,bbox,*,cancel=None,deadline=None,backoff_504=False):
+    def tile(self,bbox,*,cancel=None,deadline=None,backoff_504=True):
         box=','.join(f'{x:.10f}' for x in bbox)
         # Full way + all node references, and all turn relations touching
         # selected ways. Include restriction member ways and barriers.
@@ -132,10 +151,10 @@ class OverpassPool:
                     if str(exc)=='download_budget' and self.inflight:raise FetchDeferred('overpass_busy') from None
                     raise
                 self.inflight.add(host);attempted.add(host)
-            count=0
+            count=0;started=time.monotonic();outcome='cancelled'
             try:
                 req=Request(endpoint,data=urlencode({'data':query}).encode(),headers={'User-Agent':'MeetUpv2/0.1','Accept':'application/json','Accept-Encoding':'gzip'})
-                with urlopen(req,timeout=min(self.timeout+3,max(.1,deadline-time.monotonic())) if deadline is not None else self.timeout+3) as r:
+                with urlopen(req,timeout=min(self.timeout+4,max(.1,deadline-time.monotonic())) if deadline is not None else self.timeout+3) as r:
                     raw=bytearray()
                     headers=getattr(r,'headers',{})
                     encoding=headers.get('Content-Encoding','').lower()
@@ -169,12 +188,17 @@ class OverpassPool:
                 elif encoding not in ('','identity'):raise ValueError('unsupported_response_encoding')
                 if len(raw)>self.max_response:raise FetchDeferred('response_limit')
                 body=json.loads(raw)
-                if not isinstance(body,dict) or body.get('remark') or not isinstance(body.get('elements'),list):raise ValueError('incomplete_overpass_response')
+                if isinstance(body,dict) and body.get('remark'):
+                    remark=str(body['remark']).lower()
+                    outcome='remark_timeout' if 'timed out' in remark or 'timeout' in remark or 'time limit' in remark else 'remark_memory' if 'memory' in remark else 'remark_other'
+                    if outcome!='remark_other' and not backoff_504:raise FetchDeferred('response_limit')
+                    raise ValueError('incomplete_overpass_response')
+                if not isinstance(body,dict) or not isinstance(body.get('elements'),list):raise ValueError('incomplete_overpass_response')
                 # A healthy mirror succeeded at the same size: avoid the slow one next time.
                 for peer in timed_out:self._mark(peer,30)
-                self._mark(endpoint);return body['elements']
+                self._mark(endpoint);outcome='ok';return body['elements']
             except HTTPError as exc:
-                code=exc.code
+                code=exc.code;outcome=f'http_{code}'
                 if code==400:
                     exc.close();raise FetchDeferred('overpass_query_error') from exc
                 if code==504:
@@ -183,14 +207,21 @@ class OverpassPool:
                     else:timed_out.append(endpoint)
                 else:self._mark(endpoint,retry_after((exc.headers or {}).get('Retry-After')))
                 failed=True;exc.close()
-            except FetchDeferred:raise
+            except FetchDeferred as exc:
+                if outcome=='cancelled':outcome=str(exc)
+                raise
             except (OSError,ValueError,EOFError,zlib.error) as exc:
+                if outcome=='cancelled':outcome=type(exc).__name__
+                if not backoff_504 and (isinstance(exc,TimeoutError) or isinstance(exc,URLError) and isinstance(exc.reason,TimeoutError)):
+                    raise FetchDeferred('response_limit') from exc
                 if deadline is not None and time.monotonic()>=deadline:raise FetchDeferred('map_time_limit') from exc
                 self._mark(endpoint,30);failed=True
             finally:
                 with self.budget.lock:
                     try:self.budget.settle(reservation,count)
                     finally:self.inflight.discard(host)
+                log=_LOGGER.debug if outcome in ('ok','cancelled','map_time_limit','download_budget','overpass_busy') else _LOGGER.warning
+                log('Overpass request: host=%s, outcome=%s, wire_bytes=%d, seconds=%.3f',host,outcome,count,time.monotonic()-started)
         raise FetchDeferred('overpass_busy' if busy else 'response_limit' if oversized else 'overpass_unavailable' if failed else 'overpass_cooldown')
 
     def fetch_batch(self,keys,*,cancel=None,deadline=None,retry=False):
