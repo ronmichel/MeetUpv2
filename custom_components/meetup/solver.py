@@ -238,8 +238,8 @@ def first_exit_lower(network,index,sources,target,U,*,max_visits=400000,cancel=N
     return tuple(results) if per_source else min(results,default=inf)
 
 
-def fixed_potential(overlay,target,speed,*,limit=100000,cancel=None):
-    """Relaxed undirected union of both profiles; permits unlimited switches.
+def fixed_potential(overlay,target,speed,*,limit=250000,cancel=None):
+    """Relaxed directed union of both profiles; permits unlimited switches.
 
     All real routes are included, turn and stop constraints are relaxed,
     traffic uses optimistic unrestricted-motorway costs. The unsettled frontier is a valid
@@ -259,12 +259,10 @@ def fixed_potential(overlay,target,speed,*,limit=100000,cancel=None):
         if s<w:
             other=overlay.other('walk',s)
             if other>=0:offer(w+other,t)
-            for reverse in (False,True):
-                for v,_,length,_,_ in overlay.walk_edges(s,reverse):offer(v,t+length/speed*(1-1e-9))
+            for v,_,length,_,_ in overlay.walk_edges(s,reverse=True):offer(v,t+length/speed*(1-1e-9))
         else:
             u=s-w;other=overlay.other('car',u)
             if other>=0:offer(other,t)
-            for a in overlay.car_out(u):offer(w+overlay.arc(a)[2],t+overlay.optimistic_arc_cost(a)*(1-1e-9))
             for a in overlay.car_in(u):offer(w+overlay.arc(a)[1],t+overlay.optimistic_arc_cost(a)*(1-1e-9))
     cutoff=heap[0][0] if heap else inf
     def get(kind,node):
