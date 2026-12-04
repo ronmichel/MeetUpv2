@@ -149,7 +149,7 @@ def tile_clusters(keys,max_tiles=4):
         for k in group:pending.pop(k)
 
 
-def corridor(points,limit=8):
+def corridor(points,limit=24):
     """Bounded corridor hint; distant sources may remain disconnected at the cap."""
     if not points:return ()
     tree=[points[0]];pending=list(points[1:]);keys=dict.fromkeys(map(point_tile,points))
