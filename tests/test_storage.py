@@ -343,3 +343,12 @@ def test_pbf_float_roundoff_is_not_a_node_conflict():
     assert compile_network([a,b]).clean
     assert not compile_network([a,{**b,'lat':48.1234577}]).clean
     assert not compile_network([a,{**b,'tags':{'barrier':'gate'}}]).clean
+
+
+def test_way_conflict_ignores_only_nonrouting_tags():
+    from custom_components.meetup.csr_graph import compile_network
+    raw=osm([xy(0),xy(100)],[((1,2),{'maxspeed':'36','name':'A'})])
+    way=next(x for x in raw if x['type']=='way')
+    assert compile_network([*raw,{**way,'tags':{**way['tags'],'name':'B','surface':'asphalt'}}]).clean
+    for tags in ({'maxspeed':'10'},{'access':'private'},{'oneway':'yes'},{'motorroad':'yes'},{'parking:left':'no_stopping'}):
+        assert not compile_network([*raw,{**way,'tags':{**way['tags'],**tags}}]).clean
