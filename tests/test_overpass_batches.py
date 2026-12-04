@@ -377,7 +377,7 @@ def test_slicing_prefilter_keeps_dateline_and_skips_distant_segments(monkeypatch
     assert not calls # inside endpoints are sufficient; distant segments are skipped
 
 
-@pytest.mark.parametrize('failure',['502','504','timeout','remark','json','size'])
+@pytest.mark.parametrize('failure',['504','remark','size'])
 def test_recursive_split_to_single_with_mirror_failover(tmp_path,monkeypatch,failure):
     from urllib.parse import parse_qs
     from custom_components.meetup.tile_grid import cluster_bbox
@@ -447,8 +447,10 @@ def test_batch_uses_remaining_deadline_without_premature_split(tmp_path,monkeypa
 
 
 @pytest.mark.parametrize('bad',[b'{"elements":[{"type":"way","id":10,"nodes":[1,2],"tags":{"highway":"residential"}}]}',
-                               b'{"elements":[{"type":"node","id":1,"lat":48,"lon":11},{"type":"node","id":1,"lat":49,"lon":11}]}'])
-def test_invalid_closure_is_not_success_and_splits(tmp_path,monkeypatch,bad):
+                               b'{"elements":[{"type":"node","id":1,"lat":48,"lon":11},{"type":"node","id":1,"lat":49,"lon":11}]}',
+                               b'{"elements":[{"type":"way","id":10,"tags":{"highway":"residential"}}]}',
+                               b'{"elements":[{"type":"relation","id":20,"tags":{"type":"restriction"}}]}'])
+def test_invalid_closure_marks_mirrors_without_splitting(tmp_path,monkeypatch,bad):
     from urllib.parse import parse_qs
     from custom_components.meetup.tile_grid import cluster_bbox
     box=','.join(f'{v:.10f}' for v in cluster_bbox(KEYS));calls=[]
@@ -458,8 +460,8 @@ def test_invalid_closure_is_not_success_and_splits(tmp_path,monkeypatch,bad):
     monkeypatch.setattr(overpass,'urlopen',request)
     pool=overpass.OverpassPool(URLS,overpass.Budget(tmp_path/'budget.json'))
     provider=TileProvider(TileDisk(tmp_path),pool)
-    assert all(r is not None for _,r,_ in provider.get_many(KEYS))
-    assert calls==[URLS[0],URLS[1],URLS[0],URLS[0]] and pool._state()=={}
+    assert all(r is None and error=='overpass_unavailable' for _,r,error in provider.get_many(KEYS))
+    assert calls==list(URLS) and len(pool._state())==2
 
 
 def test_incomplete_http_read_uses_other_mirror(tmp_path,monkeypatch):
@@ -487,24 +489,38 @@ def test_sparse_split_rectangles_do_not_overlap(tmp_path,monkeypatch):
     assert set(keys)<=seen[1]|seen[2]
 
 
-def test_low_budget_defers_parallel_request_without_wasting_bytes(tmp_path,monkeypatch):
-    from threading import Event
+def test_low_budget_caps_parallel_reservations(tmp_path,monkeypatch):
+    barrier=Barrier(2)
     budget=overpass.Budget(tmp_path/'budget.json',3,100)
     pool=overpass.OverpassPool(URLS,budget)
-    entered=Event();release=Event();calls=[]
     payload=b'{"elements":[]}'+b' '*25
     def request(req,**kw):
-        calls.append(req.full_url)
-        if len(calls)==1:
-            entered.set();assert release.wait(3)
+        barrier.wait(timeout=3)
+        assert all(r[1]<=50 for r in json.loads(budget.path.read_text()))
         return Response(payload)
     monkeypatch.setattr(overpass,'urlopen',request)
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        future=executor.submit(pool.fetch_batch,(KEY,))
-        assert entered.wait(3)
-        try:
-            with pytest.raises(overpass.FetchDeferred,match='overpass_busy'):pool.fetch_batch((KEYS[1],))
-        finally:release.set()
-        assert future.result()=={KEY:()}
-    assert pool.fetch_batch((KEYS[1],))=={KEYS[1]:()}
-    assert len(calls)==2 and sum(r[1] for r in json.loads(budget.path.read_text()))==2*len(payload)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures=[executor.submit(pool.fetch_batch,(key,)) for key in KEYS]
+        assert [f.result() for f in futures]==[{k:()} for k in KEYS]
+    assert sum(r[1] for r in json.loads(budget.path.read_text()))==2*len(payload)
+
+
+@pytest.mark.parametrize('failure',['502','503','json','timeout','remark'])
+def test_mirror_failure_does_not_split(tmp_path,monkeypatch,failure):
+    calls=[]
+    def request(req,**kw):
+        calls.append(req.full_url)
+        if failure in ('502','503'):raise HTTPError(req.full_url,int(failure),'private',{},BytesIO())
+        if failure=='timeout':raise TimeoutError('secret')
+        response=Response(b'<html>secret</html>' if failure=='json' else b'{"remark":"unknown error","elements":[]}')
+        response.headers['Content-Type']='text/html; private=secret'
+        return response
+    monkeypatch.setattr(overpass,'urlopen',request)
+    pool=overpass.OverpassPool(URLS,overpass.Budget(tmp_path/'budget.json'))
+    rows=TileProvider(TileDisk(tmp_path),pool).get_many(KEYS)
+    assert all(r is None and err=='overpass_unavailable' for _,r,err in rows)
+    assert calls==list(URLS) and len(pool._state())==2
+    attempts=pool.recent_attempts()
+    assert len(attempts)==2 and all(r['tiles']==2 for r in attempts)
+    assert 'secret' not in json.dumps(attempts) and 'example' not in json.dumps(attempts)
+    if failure=='json':assert all(r['outcome']=='JSONDecodeError' and r['content_type']=='text/html' for r in attempts)

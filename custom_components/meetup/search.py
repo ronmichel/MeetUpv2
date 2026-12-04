@@ -124,7 +124,7 @@ class SearchEngine:
             old=self.records.get(k)
             if old and self.provider.current(old):continue
             refresh.append(k)
-            if old and (old.source=='pbf' or self.provider.pbf_covers(k) and self.provider.pbf_ready()):self.records.pop(k,None)
+            if old and (old.source=='pbf' or self.provider.pbf_serves(k)):self.records.pop(k,None)
         refresh.sort(key=lambda k:(k not in seeds,k))
         _,reason=self._acquire(refresh,cache_only=cache_only,cancel=cancel,deadline=expansion_deadline)
         if set(self.records)-initial_keys:self.map_span=max(self.map_span,span)

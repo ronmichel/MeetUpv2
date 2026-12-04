@@ -111,3 +111,32 @@ def test_pbf_status_live_diagnostics_and_slowlog(tmp_path,monkeypatch):
     assert 'private.sqlite' not in json.dumps(report) and '/secret' not in json.dumps(report)
     index.ready=lambda:(_ for _ in ()).throw(FileNotFoundError('/secret'))
     assert pbf_status(engine,True)=='pending'
+
+
+def test_fast_blocked_log_deduplicates_rotates_and_can_be_disabled(tmp_path,monkeypatch):
+    monkeypatch.setattr(slowlog,'_MEDIA',tmp_path/'absent'/'meetup'/'slow-logs')
+    directory=tmp_path/'logs'
+    result=dict(route_available=False,status='waiting_for_osm_tiles',map_reason='overpass_unavailable',latitude=48.)
+    def details():return {'cached_tiles':4,'overpass_attempts':[dict(mirror=1,outcome='http_502',content_type='unknown',wire_bytes=0,seconds=.1,tiles=4)]}
+    for _ in range(3):slowlog.run_logged(lambda:directory,lambda:result,details=details)
+    logs=list(directory.glob('meetup-blocked-*.json'));assert len(logs)==1
+    report=json.loads(logs[0].read_text())
+    assert report['cached_tiles']==4 and report['overpass_attempts']==details()['overpass_attempts']
+    assert 'latitude' not in report['result']
+    import os,time
+    for _ in range(12):
+        for p in directory.glob('meetup-blocked-*.json'):os.utime(p,(time.time()-301,)*2)
+        slowlog.run_logged(lambda:directory,lambda:result,details=details)
+    assert len(list(directory.glob('meetup-blocked-*.json')))==10
+    def forbidden():raise AssertionError('disabled logging must not read details or paths')
+    assert slowlog.run_logged(forbidden,lambda:result,threshold=0,details=forbidden) is result
+
+
+@pytest.mark.parametrize('status,certified,blocked',[('estimate',False,True),('traffic_data_incomplete',False,True),('optimal_model',True,False),('within_tolerance',True,False),('co_located',True,False),('estimate',True,True)])
+def test_proof_blockers_are_logged_even_for_fast_runs(tmp_path,monkeypatch,status,certified,blocked):
+    monkeypatch.setattr(slowlog,'_MEDIA',tmp_path/'absent'/'meetup'/'slow-logs')
+    result=dict(route_available=True,status=status,within_tolerance=certified,map_reason='map_time_limit',conditional_gap_seconds=42)
+    slowlog.run_logged(lambda:tmp_path,lambda:result,threshold=30)
+    logs=list(tmp_path.glob('meetup-blocked-*.json'))
+    assert bool(logs)==blocked
+    if blocked:assert json.loads(logs[0].read_text())['result']==result
