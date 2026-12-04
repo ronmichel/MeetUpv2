@@ -8,7 +8,7 @@ from tempfile import NamedTemporaryFile
 from uuid import uuid4
 import json,logging
 
-from .diagnostics import safe_result
+from .diagnostics import safe_result,_PBF_STATES
 
 _LOGGER=logging.getLogger(__name__)
 _TRACE=ContextVar('meetup_trace',default=None)
@@ -44,7 +44,7 @@ def _save(directory,report):
         for old in sorted(directory.glob('meetup-slow-*.json'),reverse=True)[20:]:old.unlink(missing_ok=True)
 
 
-def run_logged(fallback,calculate,*args,threshold=30.,**kwargs):
+def run_logged(fallback,calculate,*args,threshold=30.,pbf_state=None,**kwargs):
     if threshold<=0:return calculate(*args,**kwargs)
     trace=Trace();token=_TRACE.set(trace);result=None;outcome='completed'
     try:
@@ -58,6 +58,9 @@ def run_logged(fallback,calculate,*args,threshold=30.,**kwargs):
             _LOGGER.warning('Slow MeetUp calculation: %.1f s (%s)',elapsed,outcome)
             try:
                 report={'elapsed_seconds':elapsed,'outcome':outcome,'phases':trace.phases,'result':safe_result(result)}
+                if pbf_state is not None:
+                    state=pbf_state()
+                    if state in _PBF_STATES:report['pbf_status']=state
                 if _MEDIA.parents[1].is_dir():
                     try:_save(_MEDIA,report);saved=True
                     except OSError:saved=False

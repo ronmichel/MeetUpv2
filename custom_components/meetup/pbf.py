@@ -226,6 +226,10 @@ class PBFIndex:
         return sha256(canonical([self.SCHEMA,str(self.pbf.resolve()),st.st_size,st.st_mtime_ns,self._coverage_digest])).hexdigest()
     def covers(self,bbox):
         self._refresh_coverage();return covered(bbox,self.shapes)
+    def status(self):
+        with self._lock:
+            if str(self.index.resolve()) in self._building:return 'building'
+        return 'ready' if self.ready() else 'pending'
     def ready(self):
         try:
             with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro',uri=True)) as db:return db.execute('select version from meta').fetchone()==(self.version,)
