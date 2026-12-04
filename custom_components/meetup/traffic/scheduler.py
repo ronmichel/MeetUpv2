@@ -45,18 +45,23 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         view=TrafficCostView(network.car,observations,kind)
         return tuple(view if f else None for f in flags)
     def same_costs(a,b):
-        return all(x is y or x is not None and y is not None and x.costs==y.costs and x.pieces==y.pieces for x,y in zip(a,b))
+        return next((x.costs==y.costs and x.pieces==y.pieces for x,y in zip(a,b) if x is not None),True)
+    strict_fixed=target is not None and not target.meeting_only and any(s.mode=='car' for s in sources)
+    static_arcs={a for f,r in zip(flags,static.routes) if f for a in r.arcs}
+    def zero_stop(result):
+        return bool(result and target is None and any(f and not r.arcs and evidence(src,r) for f,src,r in zip(flags,sources,result.routes)))
+    def static_usable(vs):
+        v=next((v for v in vs if v is not None),None)
+        if v is None:return True
+        if v.faster or v.kind=='upper' and zero_stop(static):return False
+        if strict_fixed and (not all(isfinite(v.costs[a]) for a in v.states) or not all(isfinite(rate) for rows in v.pieces.values() for _,_,rate in rows)):return False
+        return all(v.cost(a)==network.car.arc_base_time[a] and not v.pieces.get(a) for a in static_arcs)
     memo=None
     def solve_views():
         nonlocal memo
         if memo is not None and memo[0]==observations:return memo[1]
         mark('traffic_solve')
         lv,nv,uv=views('lower'),views('nominal'),views('upper')
-        strict_fixed=target is not None and not target.meeting_only and any(s.mode=='car' for s in sources)
-        def zero_stop(result):
-            return bool(result and target is None and any(f and not r.arcs and evidence(src,r) for f,src,r in zip(flags,sources,result.routes)))
-        def static_usable(vs):
-            return all(not f or not v.faster and (v.kind!='upper' or not zero_stop(static)) and (not strict_fixed or v.kind!='upper' and all(isfinite(v.costs[a]) for a in v.states) and all(isfinite(rate) for rows in v.pieces.values() for _,_,rate in rows)) and all(v.cost(a)==network.car.arc_base_time[a] and not v.pieces.get(a) for a in r.arcs) for f,v,r in zip(flags,vs,static.routes))
         lo=static if static.group_lower is None and static_usable(lv) else solve(network,sources,target,cost_views=lv,cancel=cancel,coverage=coverage)
         nom=lo if same_costs(lv,nv) else static if static_usable(nv) else solve(network,sources,target,cost_views=nv,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
         if strict_fixed:
@@ -76,6 +81,8 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
             for a in src.roots:
                 if a.graph=='car' and (not route.steps or route.steps[0][0]=='gps'):arcs.update(network.car.arcs(a.edge))
         return arcs
+    def arcs_of(*results):
+        return {a for result in results if result for f,src,r in zip(flags,sources,result.routes) if f for a in evidence(src,r)}
     def needs(result):
         weights={}
         if result:
@@ -93,6 +100,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
                         if run.get(kind,key) is None and (kind,key) not in session.attempted:weights[kind,key]=max(weights.get((kind,key),0.),route.seconds)
         return weights
     def acquire(needed):
+        changed=set();raster=False;failure=None
         for kind,k in sorted(needed,key=lambda k:(k[1] not in session.preferred,-needed[k],k))[:min(3,max_requests-run.requests)]:
             if cancel:cancel()
             try:
@@ -101,15 +109,19 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
                 session.attempted.add((kind,k))
                 mark('traffic_fetch')
                 client.fetch(run,kind,k,timeout=min(8.,remaining),cache_only=cache_only)
-                mark('traffic_match')
                 if run.get(kind,k) is None:raise FetchDeferred('no_tile_progress')
-                for a in list(observations):
-                    if kind=='raster' or k in matcher.tiles(a):observations[a]=matcher.observe(a,run)
+                if kind=='raster':raster=True
+                else:changed.add(k)
             except FetchDeferred as exc:
                 session.failure=str(exc)
                 if session.failure=='request_budget':session.exhausted.add(kind)
-                return session.failure
-        return None
+                failure=session.failure;break
+        if changed or raster:
+            mark('traffic_match')
+            for a in observations:
+                if cancel:cancel()
+                if raster or changed&matcher.tiles(a):observations[a]=matcher.observe(a,run)
+        return failure
     # Refresh expired previous-witness tiles only if the new static
     # witness also needs them. Use the same session, request and time cap.
     warm_failure=None
@@ -122,42 +134,40 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         if cancel:cancel()
         if lower is not None and monotonic()-start>=time_budget:reason='refresh_limit';break
         mark('traffic_match')
-        for a in {a for f,src,r in zip(flags,sources,(lower or static).routes) if f for a in evidence(src,r)} if lower or static else ():
-            if a not in observations:observations[a]=matcher.observe(a,run)
+        for a in arcs_of(lower or static)-observations.keys():observations[a]=matcher.observe(a,run)
         lower,nominal,upper,nominal_views=solve_views()
         if lower is None:reason='traffic_no_route';break
         mark('traffic_witness')
-        needed=needs(lower)
-        for witness in (nominal,upper):
-            for k,v in needs(witness).items():needed[k]=max(needed.get(k,0.),v)
-        new_arcs={a for result in (lower,nominal) if result for f,src,r in zip(flags,sources,result.routes) if f for a in evidence(src,r) if a not in observations}
+        new_arcs=arcs_of(lower,nominal)-observations.keys()
         if new_arcs:
             mark('traffic_match')
             for a in new_arcs:observations[a]=matcher.observe(a,run)
             continue
         if upper is not None and upper.seconds-lower.seconds<=tolerance+1e-8:reason='local_within_tolerance';break
+        needed=needs(lower)
+        for witness in (nominal,) if upper is nominal else (nominal,upper):
+            if witness is not lower:
+                for k,v in needs(witness).items():needed[k]=max(needed.get(k,0.),v)
         if not needed:reason=session.failure or 'unobserved_or_ambiguous_path';break
         if warm_failure and (warm_failure!='request_budget' or strategy not in ('hybrid','raster_first')):reason=warm_failure;break
         if run.requests>=max_requests or monotonic()-start>=time_budget:reason='refresh_limit';break
         if not before_fetch():reason='osm_first';break
         reason=acquire(needed)
         if reason and (reason!='request_budget' or strategy not in ('hybrid','raster_first')):break
-    # Recompute after the final pinned acquisition, even if a later tile
-    # hit quota. No replacing an expired tile in this Run.
-    mark('traffic_match')
-    for a in list(observations):observations[a]=matcher.observe(a,run)
+    # acquire() already rematched every affected observation, even if a
+    # later fetch hit quota. Reuse an unchanged solve.
     lower,nominal,upper,nominal_views=solve_views()
     # Even at the fetch deadline, a returned route must have been checked
     # against all pinned evidence. Unknown tiles remain free-flow estimates;
     # do not accidentally ignore a pinned closure on a newly chosen arc.
     for _ in range(8):
         if cancel:cancel()
-        unseen={a for f,src,r in zip(flags,sources,nominal.routes) if f for a in evidence(src,r) if a not in observations} if nominal else set()
+        unseen=arcs_of(nominal)-observations.keys()
         if not unseen:break
         mark('traffic_match')
         for a in unseen:observations[a]=matcher.observe(a,run)
         lower,nominal,upper,nominal_views=solve_views()
-    if nominal and any(a not in observations for f,src,r in zip(flags,sources,nominal.routes) if f for a in evidence(src,r)):
+    if arcs_of(nominal)-observations.keys():
         nominal=None;reason='traffic_validation_limit'
     incomplete=bool(nominal and any(f and not view.complete(evidence(src,r)) for f,src,view,r in zip(flags,sources,nominal_views,nominal.routes)))
     if reason=='local_within_tolerance' and (not nominal or not upper or not lower or incomplete or upper.seconds-lower.seconds>tolerance+1e-8):
