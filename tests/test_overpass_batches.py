@@ -394,3 +394,23 @@ def test_resource_failure_splits_without_cooling_mirror(tmp_path,monkeypatch,cap
     assert len(calls)==3 and pool._state()=={}
     assert len(json.loads(pool.budget.path.read_text()))==3
     assert 'secret query' not in caplog.text and 'first.example' in caplog.text
+
+
+def test_late_resource_failure_reduces_next_refresh_batch(tmp_path,monkeypatch):
+    from time import monotonic
+    from custom_components.meetup.tile_grid import rectangle
+    class Remote:
+        parallelism=1;timeout=18
+        def __init__(self):self.sizes=[]
+        def fetch_batch(self,keys,**kw):
+            size=len(rectangle(keys));self.sizes.append(size)
+            if size>6:raise overpass.FetchDeferred('response_limit')
+            return {k:() for k in keys}
+    remote=Remote()
+    provider=TileProvider(TileDisk(tmp_path),remote)
+    keys=tuple((Y+i,X+j) for i in range(3) for j in range(4))
+    assert all(r is not None for _,r,_ in provider.get_many(keys,deadline=monotonic()+10))
+    assert provider.batch_limit==6 and remote.sizes==[12,6,6]
+    distant=tuple((y,x+20) for y,x in keys)
+    assert all(r is not None for _,r,_ in provider.get_many(distant))
+    assert max(remote.sizes[3:])<=6
