@@ -195,12 +195,18 @@ def car_restriction(tags):
             and any(tags.get(k) for k in ('restriction','restriction:motorcar','restriction:motor_vehicle','restriction:conditional','restriction:motorcar:conditional','restriction:motor_vehicle:conditional')))
 
 
+_WAY_TAGS=frozenset(('highway','barrier','access','foot','motorcar','motor_vehicle','vehicle','motorroad','area',
+                     'maxspeed','maxspeed:forward','maxspeed:backward','oneway','oneway:foot','junction','stopping',
+                     'parking:both','parking:left','parking:right','parking:condition:both','service'))
+
+
 def routing_element(x):
     """Compare the same OSM fields used by the compiler and conflict repair."""
     kind=x.get('type')
     x={k:x[k] for k in ('type','id','lat','lon','nodes','members') if k in x}|{'tags':x.get('tags',{})}
     if kind=='node':
         x['tags']={k:v for k,v in x['tags'].items() if k in ('barrier','access','foot','motorcar','motor_vehicle','vehicle','kerb')}
+    elif kind=='way':x['tags']={k:v for k,v in x['tags'].items() if k in _WAY_TAGS}
     return x
 
 
