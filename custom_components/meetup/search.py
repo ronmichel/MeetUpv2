@@ -4,7 +4,7 @@ from math import inf
 from time import monotonic
 from .tile_grid import Coverage,SAFETY,point_tile,tile_bbox,tile_area,distance,corridor
 from .tiles import records_key
-from .csr_graph import compile_network,routing_element
+from .csr_graph import compile_network,routing_element,same_routing_element
 from .connector import ConnectorGuard
 from .snapping import make_source,walking_component,recovery_walk_roots,SnapError
 from .zone_approach import prepare_target
@@ -155,7 +155,7 @@ class SearchEngine:
                 for k,record in self.records.items():
                     for x in record.elements:
                         x=routing_element(x);identity=(x['type'],x['id']);prior=seen.setdefault(identity,(k,x))
-                        if prior[1]!=x:conflicts.update((prior[0],k))
+                        if not same_routing_element(prior[1],x):conflicts.update((prior[0],k))
                 mark('map_repair')
                 repair_keys=sorted(conflicts)[:repair_budget];repair_budget-=len(repair_keys)
                 for r in self.provider.repair_many(repair_keys,cache_only=cache_only,cancel=cancel,deadline=expansion_deadline):self.records[r.key]=r
