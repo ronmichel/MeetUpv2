@@ -14,7 +14,7 @@ from . import mvt,png
 from ..overpass import FetchDeferred,retry_after
 from ..tiles import atomic_write,canonical
 
-ATTRIBUTES='tags(road_category,road_subcategory,relative_speed,absolute_speed,road_closure,part_of_two_way_road,left_hand_traffic,openlr)'
+ATTRIBUTES='tags(road_category,road_subcategory,relative_speed,absolute_speed,road_closure)'
 
 
 class _NoRedirect(HTTPRedirectHandler):

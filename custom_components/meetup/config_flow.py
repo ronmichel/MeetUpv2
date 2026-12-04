@@ -11,7 +11,14 @@ from homeassistant.helpers import entity_registry as er
 def schema(defaults=None,*,setup=True):
     d=defaults or {}
     def opt(key,value):return vol.Optional(key,default=d.get(key,value))
-    def box(lo,hi,step=1):return selector.NumberSelector(selector.NumberSelectorConfig(min=lo,max=hi,step=step,mode=selector.NumberSelectorMode.BOX))
+    class IntegerBox(selector.NumberSelector):
+        def __call__(self,data):
+            value=super().__call__(data)
+            if not value.is_integer():raise vol.Invalid('expected a whole number')
+            return int(value)
+    def box(lo,hi,step=1):
+        cls=IntegerBox if step==1 else selector.NumberSelector
+        return cls(selector.NumberSelectorConfig(min=lo,max=hi,step=step,mode=selector.NumberSelectorMode.BOX))
     sources={opt('sources',[]):selector.EntitySelector(selector.EntitySelectorConfig(domain=['person','device_tracker','zone'],multiple=True))} if setup else {}
     return vol.Schema({**sources,
         opt('max_snap',100):box(1,1000,'any'),
@@ -63,13 +70,12 @@ def error(data,hass,exclude=None):
 class MeetUpConfigFlow(config_entries.ConfigFlow,domain=DOMAIN):
     VERSION=1
     async def async_step_user(self,user_input=None):
+        problem=None
         if user_input is not None:
             sources=[s for s in (user_input.get('sources') or ()) if s and s!=UNASSIGNED]
             user_input={**user_input,'sources':sources,'source_count':max(2,len(sources))}
-        problem=error(user_input,self.hass) if user_input is not None else None
-        if user_input is not None and not problem:
-            user_input=slot_settings(user_input)
-            return self.async_create_entry(title='MeetUp',data=user_input)
+            problem=error(user_input,self.hass)
+            if not problem:return self.async_create_entry(title='MeetUp',data=slot_settings(user_input))
         return self.async_show_form(step_id='user',data_schema=schema(user_input),errors={'base':problem} if problem else {})
     @staticmethod
     def async_get_options_flow(config_entry):return MeetUpOptionsFlow()

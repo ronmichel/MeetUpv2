@@ -47,8 +47,6 @@ class Result:
     settled_phase1:int
     settled_phase2:int
     grid_cells:int|None
-    phase1_cutoff:float
-    phase2_cutoff:float
     parkings:tuple=()
     parked_nodes:tuple=()
     group_lower:float|None=None
@@ -267,7 +265,6 @@ def fixed_potential(overlay,target,speed,*,limit=100000,cancel=None):
 
 def make_overlay(network,sources,target,views):
     # Split once at the union of traffic interval boundaries for all sources.
-    from types import SimpleNamespace
     boundaries=defaultdict(list)
     for view in views:
         if view:
@@ -277,8 +274,7 @@ def make_overlay(network,sources,target,views):
         key=(tuple(sorted({(a.graph,a.edge,a.fraction) for a in attachments})),tuple(sorted((a,tuple(sorted({f for l,r,_ in pieces for f in (l,r)}))) for a,pieces in boundaries.items())))
         cached=getattr(network,'_fixed_overlay',None)
         if cached is not None and cached[0]==key:return cached[1]
-    overlay=TransferOverlay(network,attachments,SimpleNamespace(pieces=boundaries) if boundaries else None)
-    overlay.cost_view=None
+    overlay=TransferOverlay(network,attachments,boundaries)
     if target is not None:network._fixed_overlay=(key,overlay)
     return overlay
 
@@ -588,7 +584,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                 times=[l.at(f) for l in chosen];t=max(times)
                 if t<=U+EPS:better(t,tuple((x,l.witness(f)) for x,l in zip(times,chosen)),overlay.point_on(key,f))
 
-    cutoff1=search(0);continuous();cutoff2=inf;cells=None
+    search(0);continuous();cells=None
     if allow_probe and not isfinite(U):
         common=set.intersection(*(set(c) for c in coarse))
         if common:
@@ -603,7 +599,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             if sources[i].mode!='taxi':continue
             for n,(t,ref) in lab.alight.items():
                 if t<lab.times[lab.state(ACCESS,n)]:offer(i,EGRESS,n,t,ref)
-        cutoff2=search(1);continuous()
+        search(1);continuous()
     if cancel:cancel()
     if fixed:
         # An inconclusive bounded reverse probe may have selected an
@@ -626,7 +622,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         if best is None:return None
         point=best[0][2];rows=best[1]
     routes=tuple(Route(t,lab.trace(ref)) for lab,(t,ref) in zip(labels,rows))
-    return Result(point,routes,settled[0],settled[1],cells,cutoff1,cutoff2,tuple(parkings),tuple(parked_nodes))
+    return Result(point,routes,settled[0],settled[1],cells,tuple(parkings),tuple(parked_nodes))
 
 
 def fixed_car_batch(network,sources,target,view=None,cancel=None):

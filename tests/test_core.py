@@ -97,9 +97,9 @@ def test_traffic_views_unknown_unmonitored_and_tiny_closure():
     assert TrafficCostView(c,{},'upper').cost(0)==inf
     o=Observation('unmonitored',1,1,1);assert TrafficCostView(c,{0:o},'upper').complete([0])
     o=Observation('vector',1,1,1,((.5,.50000000001,inf,inf,inf),))
-    v=TrafficCostView(c,{0:o},'nominal');overlay=TransferOverlay(n,(),v)
+    v=TrafficCostView(c,{0:o},'nominal');overlay=TransferOverlay(n,(),v.pieces)
     pieces=overlay.arc_pieces[0]
-    assert len(pieces)==3 and overlay.arc_cost(pieces[1])==inf
+    assert len(pieces)==3 and overlay.arc_cost(pieces[1],v)==inf
     assert overlay.network.car is c
     target=prepare_target(n,ConnectorGuard(n),b,1.)
     r=solve(n,[src(n,a,'car')],target,cost_views=[v]);assert r is not None

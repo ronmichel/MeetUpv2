@@ -2,7 +2,7 @@
 from array import array
 from dataclasses import dataclass
 from math import isfinite
-from .tile_grid import CAR_CAP,R,distance,interpolate,project,vector
+from .tile_grid import CAR_CAP,R,distance,project,vector
 
 FWD,BWD,STOP,GPS,UNRESTRICTED=1,2,4,8,16
 ROADS=('motorway','motorway_link','trunk','trunk_link','primary','primary_link','secondary','secondary_link','tertiary','tertiary_link','unclassified','residential','living_street','service','track','road')
