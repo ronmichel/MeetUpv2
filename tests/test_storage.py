@@ -269,7 +269,7 @@ def test_old_pbf_tile_stays_in_memory_until_version_changes(tmp_path):
     local=Local()
     class CountedProvider(TileProvider):
         calls=0
-        def get(self,*a,**kw):self.calls+=1;return super().get(*a,**kw)
+        def _local(self,*a,**kw):self.calls+=1;return super()._local(*a,**kw)
     provider=CountedProvider(disk,pbf=local)
     engine=SearchEngine(provider,PreparedDisk(tmp_path))
     positions=(Position(a,'walking',1.4,0.),Position(b,'stationary',1.4,0.,True))
