@@ -372,3 +372,25 @@ def test_slicing_prefilter_keeps_dateline_and_skips_distant_segments(monkeypatch
     rows=overpass.slice_tiles(data,(east,west))
     assert all({e['id'] for e in row}=={1,2,10} for row in rows.values())
     assert not calls # inside endpoints are sufficient; distant segments are skipped
+
+
+@pytest.mark.parametrize('failure',['remark_timeout','remark_memory','socket_timeout','wrapped_timeout'])
+def test_resource_failure_splits_without_cooling_mirror(tmp_path,monkeypatch,caplog,failure):
+    from urllib.error import URLError
+    calls=[]
+    def request(req,**kw):
+        calls.append(req.full_url)
+        if len(calls)==1:
+            if failure=='socket_timeout':raise TimeoutError('secret query')
+            if failure=='wrapped_timeout':raise URLError(TimeoutError('secret query'))
+            remark='Query timed out' if failure=='remark_timeout' else 'Query ran out of memory'
+            return Response(json.dumps({'elements':[],'remark':remark+' secret query'}).encode())
+        return Response(b'{"elements":[]}')
+    monkeypatch.setattr(overpass,'urlopen',request)
+    pool=overpass.OverpassPool(URLS[:1],overpass.Budget(tmp_path/'budget.json'))
+    provider=TileProvider(TileDisk(tmp_path),pool)
+    keys=tuple((Y+i,X+j) for i in range(3) for j in range(4))
+    assert all(record is not None and error is None for _,record,error in provider.get_many(keys))
+    assert len(calls)==3 and pool._state()=={}
+    assert len(json.loads(pool.budget.path.read_text()))==3
+    assert 'secret query' not in caplog.text and 'first.example' in caplog.text
