@@ -202,10 +202,11 @@ def test_source_tracker_is_live_without_routing_and_rebinds(monkeypatch):
     metrics=[e for e in entities.sensors(c) if e.i==0]
     controls=[entities.SlotSelect(c,0,'sources'),entities.SlotSelect(c,0,'modes'),entities.SpeedNumber(c,0),entities.TrafficSwitch(c,0),tracker]
     all_slots=metrics+controls
-    ids=[e.suggested_object_id for e in all_slots]
+    ids=[e.entity_id for e in all_slots]
     uids=[e._attr_unique_id for e in all_slots]
-    assert all(x.startswith('meetup_') and x.endswith('_1') for x in ids)
-    delay=next(e for e in metrics if e.suggested_object_id=='meetup_departure_delay_1')
+    assert all(x.split('.')[1].startswith('meetup_') and x.endswith('_1') for x in ids)
+    assert {x.split('.')[0] for x in ids}=={'sensor','select','number','switch','device_tracker'}
+    delay=next(e for e in metrics if e.entity_id=='sensor.meetup_departure_delay_1')
     assert delay.name=='Departure delay A'
     assert entities.SlotSelect(c,2,'sources').name=='Coordinate source 3'
     states['person.a']=state('A',48.001,'/new.png')
@@ -217,7 +218,7 @@ def test_source_tracker_is_live_without_routing_and_rebinds(monkeypatch):
     assert set(listeners)=={'person.b'} and tracker.latitude==49. and tracker.name.endswith('B')
     assert tracker._attr_unique_id==uid
     assert delay.name=='Departure delay B'
-    assert [e.suggested_object_id for e in all_slots]==ids
+    assert [e.entity_id for e in all_slots]==ids
     assert [e._attr_unique_id for e in all_slots]==uids
     assert all(e.name.endswith(' B') for e in all_slots)
     for fn in tracker.removers:fn()
