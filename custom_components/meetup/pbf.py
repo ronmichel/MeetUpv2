@@ -13,10 +13,8 @@ from contextlib import closing
 from time import monotonic
 from .tiles import canonical
 from .tile_grid import segment_hits
-from .csr_graph import car_restriction,_WAY_TAGS
+from .csr_graph import car_restriction,_WAY_TAGS,_NODE_TAGS
 from .overpass import selected_way
-
-_NODE_TAGS=frozenset(('barrier','access','foot','motorcar','motor_vehicle','vehicle','kerb'))
 
 
 def varint(data,i):

@@ -149,6 +149,7 @@ class TileProvider:
     def get_many(self,keys,*,cache_only=False,cancel=None,deadline=None):
         from concurrent.futures import ThreadPoolExecutor
         keys=tuple(dict.fromkeys(keys));rows={};missing={};local={}
+        if not keys:return ()
         ready=self.pbf_ready();start=False
         for key in keys:
             try:record,old=self._local(key,cache_only=cache_only,cancel=cancel)
@@ -159,10 +160,14 @@ class TileProvider:
                 if ready:local[key]=old;continue
                 start=not cache_only
             missing[key]=old
-        if start:self.pbf.start()
+        if start:
+            try:self.pbf.start()
+            except (OSError,ValueError):pass
         for record in self._pbf_tiles(local,cancel=cancel,deadline=deadline):
             rows[record.key]=(record.key,record,None);local.pop(record.key)
-        missing.update(local)
+        if deadline is not None and time.monotonic()>=deadline:
+            rows.update((key,(key,None,'map_time_limit')) for key in local)
+        else:missing.update(local)
         for key,old in tuple(missing.items()):
             if old and time.time()-old.fetched<=self.ttl or cache_only or not self.overpass:
                 rows[key]=(key,old,None);missing.pop(key)

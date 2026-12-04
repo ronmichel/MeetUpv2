@@ -182,7 +182,8 @@ def test_overpass_429_does_not_consume_download_budget_before_fallback(tmp_path,
     assert len(rows)==1 and sum(x[1] for x in rows)==len(b'{"elements":[]}')
 
 
-def test_conflicting_tiles_are_repaired_with_cooldown(tmp_path):
+@pytest.mark.parametrize('ready',[False,True])
+def test_conflicting_tiles_are_repaired_with_cooldown(tmp_path,ready):
     from custom_components.meetup.search import SearchEngine
     from custom_components.meetup.proximity import Position
     from custom_components.meetup.tile_grid import destination
@@ -195,8 +196,10 @@ def test_conflicting_tiles_are_repaired_with_cooldown(tmp_path):
     class Local:
         version='fixture'
         def covers(self,bbox):return True
-        def ready(self):return True
-        def tile(self,bbox,**kw):return correct
+        def ready(self):return ready
+        def start(self):pass
+        def tile_many(self,boxes,**kw):
+            for box in boxes:yield box,tuple(correct)
     class Remote:
         calls=0;parallelism=1
         def fetch_batch(self,keys,**kw):
@@ -206,9 +209,14 @@ def test_conflicting_tiles_are_repaired_with_cooldown(tmp_path):
     # Seed both records to model a conflict in already active tiles.
     engine.records={k:disk.read(k),j:disk.read(j)}
     r=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),[False,False],radius=1.,max_extensions=0)
-    assert r['route_available'] and r['clean'] and remote.calls==2
-    assert all(x.source_version=='conflict-repair' for x in engine.records.values())
-    assert engine.provider.repair(k) is None and remote.calls==2
+    assert r['route_available'] and r['clean']
+    if ready:
+        assert remote.calls==0 and all(x.source=='pbf' for x in engine.records.values())
+        assert engine.provider.repair(k).source=='pbf'
+        assert engine.provider.repair(k) is None and remote.calls==0
+    else:
+        assert remote.calls==2 and all(x.source_version=='conflict-repair' for x in engine.records.values())
+        assert engine.provider.repair(k) is None and remote.calls==2
 
 
 def test_records_key_reuses_content_fingerprints(monkeypatch):
@@ -362,3 +370,19 @@ def test_compact_pbf_batch_and_source_preference(tmp_path):
         row=provider.get_many((key,))[0][1]
         assert row.source=='pbf' and row.source_version==idx.version and row.elements
     assert provider.repair(key).source=='pbf'
+
+
+def test_pbf_restriction_via_node_closure(tmp_path):
+    strings=['','highway','residential','type','restriction','no_left_turn','from','via','to']
+    st=b''.join(field(1,t.encode()) for t in strings)
+    dense=field(1,pack([zz(1)]*4))+field(8,pack([zz(5000000),100,100,100]))+field(9,pack([zz(5000000),100,100,100]))+field(10,b'\0'*4)
+    def way(i,refs):
+        return field(1,i)+field(2,pack([1]))+field(3,pack([2]))+field(8,pack([zz(refs[0]),zz(refs[1]-refs[0])]))
+    def rel(via):
+        return field(1,300)+field(2,pack([3,4]))+field(3,pack([4,5]))+field(8,pack([6,7,8]))+field(9,pack([zz(100),zz(via-100),zz(101-via)]))+field(10,pack([1,0,1]))
+    path=tmp_path/'sample.pbf';area=tmp_path/'area.poly';area.write_text('area\n1\n0 0\n1 0\n1 1\n0 1\nEND\nEND\n')
+    def write(via):path.write_bytes(blob(b'OSMData',field(1,st)+field(2,field(2,dense)+field(3,way(100,[1,2]))+field(3,way(101,[2,3]))+field(4,rel(via)))))
+    write(4);idx=PBFIndex(path,tmp_path/'index.sqlite',area)
+    assert {x['id'] for x in idx.tile((.4,.4,.6,.6))}=={1,2,3,4,100,101,300}
+    write(5)
+    with pytest.raises(ValueError,match='incomplete_restriction_members'):list(idx.tile((.4,.4,.6,.6)))
