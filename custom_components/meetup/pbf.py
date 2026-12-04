@@ -4,6 +4,8 @@ The index is only an acquisition accelerator. Unsupported blob encodings
 or incomplete coverage fail closed and allow Overpass fallback.
 """
 from pathlib import Path
+from array import array
+from bisect import bisect_left
 from hashlib import sha256
 import json,os,sqlite3,struct,zlib,tempfile,logging
 from threading import Lock,Thread,Event
@@ -11,7 +13,10 @@ from contextlib import closing
 from time import monotonic
 from .tiles import canonical
 from .tile_grid import segment_hits
-from .csr_graph import car_restriction
+from .csr_graph import car_restriction,_WAY_TAGS
+from .overpass import selected_way
+
+_NODE_TAGS=frozenset(('barrier','access','foot','motorcar','motor_vehicle','vehicle','kerb'))
 
 
 def varint(data,i):
@@ -65,29 +70,42 @@ def packed(g,k):return [n for raw in g.get(k,()) for n in unpack(raw)]
 def single(g,k,default=None):return g.get(k,[default])[-1]
 
 
-def primitive(data,kinds=None):
-    b=groups(data);strings=[x.decode('utf-8') for k,x in fields(single(b,1,b'')) if k==1];gran=single(b,17,100);la=signed(single(b,19,0));lo=signed(single(b,20,0))
+def primitive(data,kinds=None,needed=None):
+    b=groups(data);strings=None
+    gran=single(b,17,100);la=signed(single(b,19,0));lo=signed(single(b,20,0))
     def tags(g):return {strings[k]:strings[v] for k,v in zip(packed(g,2),packed(g,3),strict=True)}
     def node(i,a,o,t):return dict(type='node',id=i,lat=(la+gran*a)/1_000_000_000,lon=(lo+gran*o)/1_000_000_000,tags=t)
+    def required(i):
+        if needed is None:return True
+        j=bisect_left(needed,i)
+        return j<len(needed) and needed[j]==i
     for raw in b.get(2,()):
         for k,value in fields(raw):
-            if kinds is not None and k not in kinds:continue
+            if k not in (1,2,3,4) or kinds is not None and k not in kinds:continue
+            if strings is None:
+                strings=[x.decode('utf-8') for n,x in fields(single(b,1,b'')) if n==1]
+                node_keys={i for i,t in enumerate(strings) if t in _NODE_TAGS}
             g=groups(value)
-            if k==1:yield node(zig(single(g,1)),zig(single(g,8)),zig(single(g,9)),tags(g))
+            if k==1:
+                i=zig(single(g,1));t=tags(g)
+                if required(i) or 'barrier' in t:
+                    yield node(i,zig(single(g,8)),zig(single(g,9)),{k:v for k,v in t.items() if k in _NODE_TAGS})
             elif k==2:
                 kv=packed(g,10);pos=0
                 for i,a,o in zip(deltas(packed(g,1)),deltas(packed(g,8)),deltas(packed(g,9)),strict=True):
                     t={}
                     while pos<len(kv) and kv[pos]!=0:
                         if pos+1>=len(kv):raise ValueError('dense tags truncated')
-                        t[strings[kv[pos]]]=strings[kv[pos+1]];pos+=2
+                        if kv[pos] in node_keys:t[strings[kv[pos]]]=strings[kv[pos+1]]
+                        pos+=2
                     if kv:
                         if pos>=len(kv):raise ValueError('dense tags unterminated')
                         pos+=1
-                    yield node(i,a,o,t)
+                    if required(i) or 'barrier' in t:yield node(i,a,o,t)
+                if pos!=len(kv):raise ValueError('extra dense tags')
             elif k==3:
                 t=tags(g)
-                if 'highway' in t or 'barrier' in t:yield dict(type='way',id=signed(single(g,1)),nodes=list(deltas(packed(g,8))),tags=t)
+                if selected_way(t):yield dict(type='way',id=signed(single(g,1)),nodes=list(deltas(packed(g,8))),tags={k:v for k,v in t.items() if k in _WAY_TAGS})
             elif k==4:
                 t=tags(g)
                 if car_restriction(t):
@@ -95,7 +113,7 @@ def primitive(data,kinds=None):
                     yield dict(type='relation',id=signed(single(g,1)),members=members,tags=t)
 
 
-def elements(path,cancel=None,*,kinds=None):
+def elements(path,cancel=None,*,kinds=None,needed=None):
     with open(path,'rb') as f:
         while True:
             size=f.read(4)
@@ -114,7 +132,7 @@ def elements(path,cancel=None,*,kinds=None):
                 if not d.eof or d.unconsumed_tail or len(payload)!=single(b,2) or len(payload)>64*1024*1024:raise ValueError('invalid PBF compression')
             else:raise ValueError('unsupported PBF blob compression')
             if cancel:cancel()
-            if single(h,1)==b'OSMData':yield from primitive(payload,kinds)
+            if single(h,1)==b'OSMData':yield from primitive(payload,kinds,needed)
             elif single(h,1)==b'OSMHeader':
                 required=[x for k,x in fields(payload) if k==4]
                 if any(x not in (b'OsmSchema-V0.6',b'DenseNodes') for x in required):raise ValueError('unsupported required PBF feature')
@@ -166,8 +184,77 @@ def covered(bbox,shapes):
     return False
 
 
+def pack_refs(refs):
+    out=bytearray();last=0
+    for ref in refs:
+        d=ref-last;last=ref;v=(d<<1) if d>=0 else (-d<<1)-1
+        while v>=128:out.append((v&127)|128);v>>=7
+        out.append(v)
+    return bytes(out)
+
+
+def unpack_refs(data):
+    i=last=0;refs=[]
+    while i<len(data):
+        v,i=varint(data,i);last+=zig(v);refs.append(last)
+    return refs
+
+
+def compact_coord(v):
+    i=round(v*10_000_000)
+    return i if i/10_000_000==v else v
+
+
+def coord(v):return v/10_000_000 if type(v) is int else v
+
+
+def rows_for(db,table,ids,column='id',cancel=None):
+    ids=tuple(ids)
+    for i in range(0,len(ids),900):
+        if cancel:cancel()
+        part=ids[i:i+900]
+        yield from db.execute(f'select * from {table} where {column} in ('+','.join('?'*len(part))+')',part)
+
+
+def read_nodes(db,ids,cancel):
+    return {i:dict(type='node',id=i,lat=coord(a),lon=coord(o),tags=json.loads(t) if t else {})
+            for i,a,o,t in rows_for(db,'nodes',ids,cancel=cancel)}
+
+
+def extract_tile(db,bbox,cancel=None):
+    s,w,n,e=bbox;args=(n,s,e,w)
+    query='select id from {} where minlat<=? and maxlat>=? and minlon<=? and maxlon>=?'
+    ways={};nodes={};relations={}
+    cursor=db.execute(query.format('way_boxes'),args)
+    while batch:=cursor.fetchmany(128):
+        decoded={i:(unpack_refs(r),t) for i,r,t in rows_for(db,'ways',(r[0] for r in batch),cancel=cancel)}
+        refs={i for ids,_ in decoded.values() for i in ids}
+        found=read_nodes(db,refs-nodes.keys(),cancel)
+        found.update((i,nodes[i]) for i in refs&nodes.keys())
+        if not refs<=found.keys():raise ValueError('incomplete_extract')
+        for i,(ids,t) in decoded.items():
+            points=[(found[k]['lon'],found[k]['lat']) for k in ids]
+            if not any(w<=x<=e and s<=y<=n for x,y in points) and not any(abs(a[0]-b[0])>180 or segment_hits(a,b,bbox) for a,b in zip(points,points[1:])):continue
+            ways[i]=dict(type='way',id=i,nodes=ids,tags=json.loads(t))
+            nodes.update((k,found[k]) for k in ids)
+    rel_ids={r for _,r in rows_for(db,'members',ways,'way',cancel)}
+    relations={i:json.loads(t) for i,t in rows_for(db,'rels',rel_ids,cancel=cancel)}
+    if rel_ids!=relations.keys():raise ValueError('incomplete_restriction_members')
+    member_ways={m['ref'] for r in relations.values() for m in r['members'] if m['type']=='way'}
+    for i,r,t in rows_for(db,'ways',member_ways-ways.keys(),cancel=cancel):
+        ways[i]=dict(type='way',id=i,nodes=unpack_refs(r),tags=json.loads(t))
+    if not member_ways<=ways.keys():raise ValueError('incomplete_restriction_members')
+    refs={i for way in ways.values() for i in way['nodes']}
+    refs.update(m['ref'] for r in relations.values() for m in r['members'] if m['type']=='node')
+    nodes.update(read_nodes(db,refs-nodes.keys(),cancel))
+    if not refs<=nodes.keys():raise ValueError('incomplete_restriction_members')
+    barriers=read_nodes(db,(i for i, in db.execute(query.format('barrier_boxes'),args) if i not in nodes),cancel)
+    nodes.update((i,x) for i,x in barriers.items() if s<=x['lat']<=n and w<=x['lon']<=e)
+    return tuple(nodes.values())+tuple(ways.values())+tuple(relations.values())
+
+
 class PBFIndex:
-    SCHEMA=4
+    SCHEMA=5
     _lock=Lock()
     _building=set()
     _retry={}
@@ -218,7 +305,7 @@ class PBFIndex:
         return 'ready' if self.ready() else 'pending'
     def ready(self):
         try:
-            with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro',uri=True)) as db:return db.execute('select version from meta').fetchone()==(self.version,)
+            with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro&immutable=1',uri=True)) as db:return db.execute('select version from meta').fetchone()==(self.version,)
         except sqlite3.Error:return False
     def build(self,cancel=None):
         version=self.version
@@ -231,84 +318,86 @@ class PBFIndex:
                         try:cancel();return 0
                         except Exception:return 1
                     db.set_progress_handler(progress,10000)
-                db.executescript('''pragma journal_mode=off;pragma synchronous=off;pragma cache_size=-65536;
-                  create table nodes(id integer primary key,lat real,lon real,data text);
-                  create table ways(id integer primary key,data text);
-                  create table refs(node integer,way integer,seq integer);
+                db.executescript('''pragma journal_mode=off;pragma synchronous=off;pragma cache_size=-65536;pragma temp_store=file;
+                  create table nodes(id integer primary key,lat,lon,tags text);
+                  create table ways(id integer primary key,refs blob,tags text);
                   create table rels(id integer primary key,data text);
                   create table members(way integer,rel integer);
                   create table meta(version text);
                   create table incomplete(way integer primary key);
-                  create virtual table incomplete_space using rtree(id,minlat,maxlat,minlon,maxlon);
-                  create virtual table way_boxes using rtree(id,minlat,maxlat,minlon,maxlon);''')
-                # Pass 1: retain routing ways/relations and their node IDs only.
-                ways=[];refs=[];rels=[];members=[]
+                  create virtual table way_boxes using rtree(id,minlat,maxlat,minlon,maxlon);
+                  create virtual table barrier_boxes using rtree(id,minlat,maxlat,minlon,maxlon);
+                  create temp table needed(id integer primary key);''')
+                ways=[];needed=[];rels=[];members=[]
                 def flush():
-                    db.executemany('insert into ways values(?,?)',ways);ways.clear()
-                    db.executemany('insert into refs values(?,?,?)',refs);refs.clear()
+                    db.executemany('insert into ways values(?,?,?)',ways);ways.clear()
+                    db.executemany('insert or ignore into needed values(?)',needed);needed.clear()
                     db.executemany('insert into rels values(?,?)',rels);rels.clear()
                     db.executemany('insert into members values(?,?)',members);members.clear()
                 for i,x in enumerate(elements(self.pbf,cancel,kinds={3,4})):
                     if cancel and i%4096==0:cancel()
-                    data=canonical(x).decode();k=x['id']
+                    k=x['id']
                     if x['type']=='way':
-                        ways.append((k,data));refs.extend((n,k,j) for j,n in enumerate(x['nodes']))
-                    elif x['type']=='relation':
-                        rels.append((k,data));members.extend((m['ref'],k) for m in x['members'] if m['type']=='way')
-                    if len(ways)+len(rels)>=512 or len(refs)>=50000:flush()
+                        ways.append((k,pack_refs(x['nodes']),canonical(x['tags']).decode()))
+                        needed.extend((n,) for n in x['nodes'])
+                    else:
+                        rels.append((k,canonical(x).decode()))
+                        members.extend((m['ref'],k) for m in x['members'] if m['type']=='way')
+                        needed.extend((m['ref'],) for m in x['members'] if m['type']=='node')
+                    if len(ways)+len(rels)>=4096 or len(needed)>=16384:flush()
                 flush()
-                db.executescript('create index refs_node on refs(node);create index refs_way on refs(way,seq);create index members_way on members(way);create index members_rel on members(rel);')
-                # Pass 2: filter in small batches using the reference index.
-                # No temporary database of all POIs and building nodes.
-                def store(batch):
-                    if not batch:return
-                    ids=tuple(x['id'] for x in batch)
-                    used={n for (n,) in db.execute('select distinct node from refs where node in ('+','.join('?'*len(ids))+')',ids)}
-                    db.executemany('insert into nodes values(?,?,?,?)',((x['id'],x['lat'],x['lon'],canonical(x).decode()) for x in batch if x['id'] in used or 'barrier' in x.get('tags',{})))
-                batch=[]
-                for x in elements(self.pbf,cancel,kinds={1,2}):
-                    batch.append(x)
-                    if len(batch)>=900:store(batch);batch.clear()
-                store(batch)
-                db.execute('create index nodes_coord on nodes(lat,lon)')
-                db.execute('insert into way_boxes select refs.way,min(lat),max(lat),case when max(lon)-min(lon)>180 then -180 else min(lon) end,case when max(lon)-min(lon)>180 then 180 else max(lon) end from refs join nodes on nodes.id=refs.node group by refs.way')
-                db.execute('insert into incomplete select distinct refs.way from refs left join nodes on nodes.id=refs.node where nodes.id is null')
-                # Missing coordinates cannot bound a segment: the safe extent is global.
-                db.execute('insert into incomplete_space select way,-90,90,-180,180 from incomplete')
+                db.execute('create index members_way on members(way)')
+                needed_ids=array('q',(i for i, in db.execute('select id from needed order by id')))
+                db.execute('drop table needed')
+                nodes=[];barriers=[]
+                def store():
+                    db.executemany('insert into nodes values(?,?,?,?)',nodes);nodes.clear()
+                    db.executemany('insert into barrier_boxes values(?,?,?,?,?)',barriers);barriers.clear()
+                for x in elements(self.pbf,cancel,kinds={1,2},needed=needed_ids):
+                    k,a,o,t=x['id'],x['lat'],x['lon'],x['tags']
+                    nodes.append((k,compact_coord(a),compact_coord(o),canonical(t).decode() if t else None))
+                    if 'barrier' in t:barriers.append((k,a,a,o,o))
+                    if len(nodes)>=8192:store()
+                store();del needed_ids
+                cursor=db.execute('select id,refs from ways')
+                while batch:=cursor.fetchmany(128):
+                    if cancel:cancel()
+                    decoded=[(i,set(unpack_refs(r))) for i,r in batch]
+                    found={i:(coord(a),coord(o)) for i,a,o,_ in rows_for(db,'nodes',{n for _,refs in decoded for n in refs},cancel=cancel)}
+                    good=[];bad=[]
+                    for i,refs in decoded:
+                        if not refs or not refs<=found.keys():bad.append((i,));continue
+                        lats,lons=zip(*(found[n] for n in refs))
+                        w,e=min(lons),max(lons)
+                        if e-w>180:w,e=-180.,180.
+                        good.append((i,min(lats),max(lats),w,e))
+                    db.executemany('insert into way_boxes values(?,?,?,?,?)',good)
+                    db.executemany('insert into incomplete values(?)',bad)
                 db.execute('insert into meta values(?)',(version,));db.commit()
             if cancel:cancel()
             if self.version!=version:raise ValueError('PBF changed during indexing')
             os.replace(name,self.index)
         finally:
             if os.path.exists(name):os.unlink(name)
+    def tile_many(self,bboxes,cancel=None,*,build=False):
+        if build:self.build(cancel)
+        version=self.version
+        try:
+            with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro&immutable=1',uri=True)) as db:
+                if db.execute('select version from meta').fetchone()!=(version,):raise ValueError('PBF index pending')
+                if db.execute('select 1 from incomplete limit 1').fetchone():raise ValueError('incomplete_extract')
+                for bbox in bboxes:
+                    if cancel:cancel()
+                    if not self.covers(bbox):yield bbox,None;continue
+                    try:row=extract_tile(db,bbox,cancel)
+                    except ValueError as exc:row=exc
+                    if self.version!=version:raise ValueError('PBF changed during tile read')
+                    yield bbox,row
+        except sqlite3.Error as e:raise ValueError('PBF index unavailable') from e
+
     def tile(self,bbox,cancel=None,*,build=True):
         if not self.covers(bbox):raise ValueError('outside PBF coverage')
-        try:
-            if build:self.build(cancel)
-            elif not self.ready():raise ValueError('PBF index pending')
-            s,w,n,e=bbox
-            with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro',uri=True)) as db:
-                if db.execute('select 1 from incomplete_space where minlat<=? and maxlat>=? and minlon<=? and maxlon>=? limit 1',(n,s,e,w)).fetchone():raise ValueError('incomplete_extract')
-                db.execute('create temp table selected(id integer primary key)')
-                # R-tree candidates include crossing ways even when neither
-                # endpoint lies inside; test each original OSM segment.
-                db.execute('insert or ignore into selected select id from way_boxes where minlat<=? and maxlat>=? and minlon<=? and maxlon>=?',(n,s,e,w))
-                keep=set();prev=None;previous=None
-                for j,(wid,lon,lat) in enumerate(db.execute('select refs.way,nodes.lon,nodes.lat from selected join refs on selected.id=refs.way left join nodes on nodes.id=refs.node order by refs.way,refs.seq')):
-                    if cancel and j%4096==0:cancel()
-                    if wid!=previous:prev=None;previous=wid
-                    if lon is None:
-                        keep.add(wid);prev=None;continue
-                    point=(lon,lat)
-                    if w<=lon<=e and s<=lat<=n or prev is not None and (abs(prev[0]-lon)>180 or segment_hits(prev,point,bbox)):keep.add(wid)
-                    prev=point
-                db.executemany('delete from selected where id=?',[(wid,) for (wid,) in db.execute('select id from selected') if wid not in keep])
-                rels=[json.loads(r[0]) for r in db.execute('select distinct rels.data from rels join members on rels.id=members.rel join selected on selected.id=members.way')]
-                db.executemany('insert or ignore into selected values(?)',((m['ref'],) for r in rels for m in r['members'] if m['type']=='way'))
-                if db.execute('select 1 from selected left join ways on ways.id=selected.id where ways.id is null limit 1').fetchone():raise ValueError('incomplete_restriction_members')
-                if cancel:cancel()
-                # Also retain standalone barriers inside the tile.
-                for (data,) in db.execute('select nodes.data from nodes where id in (select node from refs join selected on selected.id=refs.way) or (lat>=? and lat<=? and lon>=? and lon<=?)',(s,n,w,e)):yield json.loads(data)
-                for (data,) in db.execute('select ways.data from ways join selected on selected.id=ways.id'):yield json.loads(data)
-                yield from rels
-        except sqlite3.Error as e:raise ValueError('PBF index unavailable') from e
+        for _,row in self.tile_many((bbox,),cancel,build=build):
+            if isinstance(row,ValueError):raise row
+            if row is None:raise ValueError('outside PBF coverage')
+            yield from row
