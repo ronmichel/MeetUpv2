@@ -116,9 +116,9 @@ class OverpassPool:
                 req=Request(endpoint,data=urlencode({'data':query}).encode(),headers={'User-Agent':'MeetUpv2/0.1','Accept':'application/json','Accept-Encoding':'gzip'})
                 with urlopen(req,timeout=self.timeout+3) as r:
                     raw=bytearray()
-                    while len(raw)<=reservation[1]:
+                    while len(raw)<reservation[1]:
                         if cancel:cancel()
-                        size=min(65536,reservation[1]+1-len(raw))
+                        size=min(65536,reservation[1]-len(raw))
                         # Only the current unread block is uncertain on a
                         # socket error, not the entire remaining reservation.
                         count=len(raw)+size
@@ -126,14 +126,13 @@ class OverpassPool:
                         raw.extend(block);count=len(raw)
                         if not block:break
                     encoding=getattr(r,'headers',{}).get('Content-Encoding','').lower()
-                if count>reservation[1]:raise FetchDeferred('response_limit')
+                if count>=reservation[1]:raise FetchDeferred('response_limit')
                 if encoding=='gzip':
                     with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:raw=stream.read(self.max_response+1)
                 elif encoding not in ('','identity'):raise ValueError('unsupported_response_encoding')
                 if len(raw)>self.max_response:raise FetchDeferred('response_limit')
                 body=json.loads(raw)
                 if not isinstance(body,dict) or body.get('remark') or not isinstance(body.get('elements'),list):raise ValueError('incomplete_overpass_response')
-                if cancel:cancel()
                 self._mark(endpoint);return body['elements']
             except HTTPError as exc:
                 code=exc.code
@@ -153,7 +152,8 @@ class OverpassPool:
 
     def fetch_batch(self,keys,*,cancel=None,parallel=False,deadline=None):
         data=self.tile(cluster_bbox(keys),cancel=cancel,parallel=parallel,deadline=deadline)
-        return slice_tiles(data,keys)
+        try:return slice_tiles(data,keys)
+        except (KeyError,TypeError) as exc:raise FetchDeferred('incomplete_overpass_response') from exc
 
 
 def slice_tiles(elements,keys):
