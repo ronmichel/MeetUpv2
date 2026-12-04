@@ -105,7 +105,7 @@ def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_
                     if q[-1]!=target.point:
                         needed.setdefault(q[-1],{}).update({(i,p):roots[i,p] for i,p in enumerate(q[:-1])})
                 for p,items in needed.items():
-                    check();goal=prepare_target(network,guard,p,radius,cancel=check)
+                    check();goal=prepare_target(network,guard,p,radius,cancel=check,taxi=any(s.mode=='taxi' for s in sources))
                     if goal.air_fallback or coverage.clearance(p)<=goal.radius+SAFETY:raise SnapError('incomplete_scenarios')
                     shifted[p]=batch(goal,items)
                     displacement=max(displacement,distance(target.point,p))

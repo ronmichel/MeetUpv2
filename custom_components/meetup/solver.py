@@ -180,7 +180,7 @@ def first_exit_lower(network,index,sources,target,U,*,max_visits=None,cancel=Non
     if not index.walk and not index.car:return (inf,)*len(sources) if per_source else inf
     overlay=TransferOverlay(network,tuple(a for s in sources for a in s.roots)+(target.attachments if target else ()))
     w,c=network.walk,network.car;nw=overlay.node_count('walk');size=nw+overlay.node_count('car')
-    if max_visits is None:max_visits=max(400000,size) if target is not None else 50000
+    if max_visits is None:max_visits=max(400000,size)
     opened=bytearray(size)
     for n in index.walk:opened[n]=1
     for n in index.car:opened[nw+n]=1
@@ -263,7 +263,7 @@ def fixed_potential(overlay,target,speed,*,limit=250000,cancel=None,allow_car=Tr
     values=array('d',[inf])*n;done=bytearray(n);heap=[];settled=0
     def offer(s,t):
         if t<values[s]:values[s]=t;heappush(heap,(t,s))
-    for a in target.walk:offer(overlay.node(a),a.meters/speed*(1-1e-9))
+    for a in target.walk+target.taxi_walk:offer(overlay.node(a),a.meters/speed*(1-1e-9))
     if allow_car:
         for a in target.exact_car+target.parking_cuts:offer(w+overlay.node(a),a.meters/speed*(1-1e-9))
     while heap and settled<limit:
@@ -501,7 +501,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             if s.mode=='taxi':
                 # Fixed Taxi uses forward ACCESS/RIDE/EGRESS, never a
                 # reverse walk to an arbitrary remote alighting point.
-                a=approach.goal.get(n) if kind=='walk' else None
+                a=approach.taxi_goal.get(n) if kind=='walk' else None
                 meters=(a.meters if a else inf) if kind=='walk' else approach.direct.get(n,inf)
                 extra=meters/s.walking_mps
                 tail=(('walk',overlay.point(kind,n),target.point,meters,None),) if 0<meters<inf else ()

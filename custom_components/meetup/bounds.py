@@ -98,58 +98,38 @@ def attachment_pair_lower(first,last,cap,horizon,cancel=None):
     return best
 
 
-def outside_graph_lower(network,index,sources,target,*,result=None,max_visits=None,cancel=None,per_source=False,free_radii=None,exit_scores=None):
-    """Conditional first-new-incidence relaxation; visits only open rows.
-
-    Include long segment interiors, not just endpoint labels. If the
-    bounded scan is incomplete, a partial minimum is NOT a valid bound.
-    """
-    if target is not None and result is not None:
-        from .solver import first_exit_lower
-        best=first_exit_lower(network,index,sources,target,result.seconds,max_visits=max_visits,cancel=cancel,per_source=per_source,exit_scores=exit_scores,two_sided=True)
-        # A new shared interior transfer can bypass either endpoint. Cover
-        # every open-open arc conservatively, including overhanging ways.
-        for kind,g,opens in (('walk',network.walk,index.walk),('car',network.car,index.car)):
-            opened=set(opens);seen=set()
-            for n in opens:
-                if cancel:cancel()
-                edges=row(g.incidence_offsets,g.incidence_edges,n) if kind=='walk' else (g.arc_edge[a] for a in (*g.outgoing(n),*row(g.node_in_offsets,g.node_in_arcs,n)))
-                for e in edges:
-                    if e in seen:continue
-                    seen.add(e);u,v=g.endpoints(e)
-                    if u not in opened or v not in opened:continue
-                    p=interpolate(g.point(u),g.point(v),.5)
-                    best=_merge_lower(best,via_lower(sources,speed_caps(sources),tuple(s.free_radius for s in sources) if free_radii is None else free_radii,target,p,g.edge_len[e]/2+SAFETY,per_source=per_source),per_source)
-        return best,True
-    if max_visits is None:max_visits=50000
-    caps=speed_caps(sources);free=tuple(s.free_radius for s in sources) if free_radii is None else free_radii
-    best=(inf,)*len(sources) if per_source else inf;visits=0;seen=set()
+def open_interior_lower(network,index,sources,target,free,per_source,cancel=None):
+    """Cover new interior incidences on overhanging full ways."""
+    best=(inf,)*len(sources) if per_source else inf;caps=speed_caps(sources)
     for kind,g,opens in (('walk',network.walk,index.walk),('car',network.car,index.car)):
-        open_set=set(opens)
+        opened=set(opens);seen=set()
         for n in opens:
-            if cancel and visits%128==0:cancel()
-            best=_merge_lower(best,via_lower(sources,caps,free,target,g.point(n),SAFETY,per_source=per_source),per_source)
+            if cancel:cancel()
             edges=row(g.incidence_offsets,g.incidence_edges,n) if kind=='walk' else (g.arc_edge[a] for a in (*g.outgoing(n),*row(g.node_in_offsets,g.node_in_arcs,n)))
             for e in edges:
-                visits+=1
-                if visits>max_visits:
-                    if result is None:return ((0.,)*len(sources) if per_source else 0.),False
-                    from .solver import first_exit_lower
-                    return first_exit_lower(network,index,sources,target,result.seconds,max_visits=max_visits,cancel=cancel,per_source=per_source),True
-                if (kind,e) in seen:continue
-                seen.add((kind,e));u,v=g.endpoints(e)
-                if u not in open_set or v not in open_set:continue
-                a,b=g.point(u),g.point(v)
-                # Cover every subarc; tighter than a single long ball.
+                if e in seen:continue
+                seen.add(e);u,v=g.endpoints(e)
+                if u not in opened or v not in opened:continue
                 parts=min(8,max(1,ceil(g.edge_len[e]/100)))
                 for i in range(parts):
-                    p=interpolate(a,b,(i+.5)/parts)
+                    p=interpolate(g.point(u),g.point(v),(i+.5)/parts)
                     best=_merge_lower(best,via_lower(sources,caps,free,target,p,g.edge_len[e]/(2*parts)+SAFETY,per_source=per_source),per_source)
-    if result is not None and (min(best) if per_source else best)<result.seconds:
+    return best
+
+
+def outside_graph_lower(network,index,sources,target,*,result=None,max_visits=None,cancel=None,per_source=False,free_radii=None,exit_scores=None,include_interior=True):
+    """Conditional first-new-incidence bound; cutoff is a lower bound."""
+    free=tuple(s.free_radius for s in sources) if free_radii is None else free_radii
+    if result is not None:
         from .solver import first_exit_lower
-        relaxed=first_exit_lower(network,index,sources,target,result.seconds,max_visits=max_visits,cancel=cancel,per_source=per_source)
-        best=tuple(map(max,zip(best,relaxed))) if per_source else max(best,relaxed)
-    return best,True
+        best=first_exit_lower(network,index,sources,target,result.seconds,max_visits=max_visits,cancel=cancel,per_source=per_source,exit_scores=exit_scores,two_sided=target is not None)
+    else:
+        caps=speed_caps(sources);best=(inf,)*len(sources) if per_source else inf
+        for g,opens in ((network.walk,index.walk),(network.car,index.car)):
+            for n in opens:
+                if cancel:cancel()
+                best=_merge_lower(best,via_lower(sources,caps,free,target,g.point(n),SAFETY,per_source=per_source),per_source)
+    return (_merge_lower(best,open_interior_lower(network,index,sources,target,free,per_source,cancel),per_source) if include_interior else best),True
 
 
 def snap_covered(network,index,sources,target,coverage,radii):
@@ -157,7 +137,7 @@ def snap_covered(network,index,sources,target,coverage,radii):
     if any(coverage.clearance(s.point)<=r+SAFETY for s,r in zip(sources,radii)):return False
     if target is not None and coverage.clearance(target.point)<=target.radius+SAFETY:return False
     from .snapping import walking_component
-    recovered_walk=[a for s in sources if s.recovered for a in tuple(a for a in s.roots if a.graph=='walk')[:-1]]
+    recovered_walk=[a for s in sources if s.recovered and s.mode=='walking' for a in s.roots[:-1]]
     if any(not walking_component(network,a,coverage,directed=True)[0] for a in recovered_walk):return False
     if target is not None and any(not walking_component(network,a,coverage,directed=True,reverse=True)[0] for a in target.walk[:-1]):return False
     competing={c for s in sources for c in s.competitor_components}
@@ -183,7 +163,8 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
     exit_scores={k:[inf]*len(sources) for k in geo} if fixed else None
     geo_min=tuple(min((v[i] for v in geo.values()),default=inf) for i in range(len(sources))) if fixed else min(geo.values(),default=inf)
     sufficient=(max(min(t,v) for t,v in zip(result.individual_seconds,geo_min)) if fixed else geo_min)>=U-tolerance-1e-8
-    graph,complete=(zero,True) if sealed and sufficient else outside_graph_lower(network,index,sources,target,result=result,cancel=cancel,per_source=fixed,free_radii=free,exit_scores=exit_scores) if sealed else (zero,False)
+    interior=open_interior_lower(network,index,sources,target,free,fixed,cancel) if sealed else zero
+    graph,complete=(zero,True) if sealed and sufficient else outside_graph_lower(network,index,sources,target,result=result,cancel=cancel,per_source=fixed,free_radii=free,exit_scores=exit_scores,include_interior=False) if sealed else (zero,False)
     target_frontier=();target_tiles=()
     target_sealed=True
     if fixed:
@@ -197,7 +178,7 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
         sealed=sealed and target_sealed
     # Conditional stable attachments and complete-way incidence only.
     if fixed:
-        outside_by_source=tuple(map(max,zip(geo_min,graph))) if sealed else zero
+        outside_by_source=tuple(min(max(g,n),a) for g,n,a in zip(geo_min,graph,interior)) if sealed else zero
         outside=min(outside_by_source)
         conditional=min(U,max(air,max(min(t,o) for t,o in zip(result.individual_seconds,outside_by_source)))) if sealed else min(U,air)
         critical=[i for i,t in enumerate(result.individual_seconds) if t>=U-tolerance-1e-8]
@@ -206,7 +187,7 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
         graph_value=min(graph)
     else:
         outside_by_source=None
-        outside=max(min(geo.values(),default=inf),graph) if sealed else 0.
+        outside=min(max(min(geo.values(),default=inf),graph),interior) if sealed else 0.
         conditional=min(U,max(air,outside)) if sealed else min(U,air)
         scores=geo;hints={};graph_value=graph
     if result.group_lower is not None:

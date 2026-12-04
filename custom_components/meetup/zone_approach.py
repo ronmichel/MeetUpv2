@@ -20,11 +20,12 @@ class Target:
     recovered:bool=False
     meeting_only:bool=False
     air_fallback:bool=False
+    taxi_walk:tuple=()
     @property
-    def attachments(self):return self.walk+self.exact_car+self.parking_cuts
+    def attachments(self):return self.walk+self.exact_car+self.parking_cuts+self.taxi_walk
 
 
-def prepare_target(network,guard,p,radius,*,zone=False,recovery=500.,cancel=None):
+def prepare_target(network,guard,p,radius,*,zone=False,recovery=500.,cancel=None,taxi=False):
     """One anchor; an unbounded loaded-map connector is an estimate."""
     foot=safe_walk(network,guard,p,radius,cancel)
     used=radius
@@ -58,7 +59,7 @@ def prepare_target(network,guard,p,radius,*,zone=False,recovery=500.,cancel=None
     # last-resort anchor, with the same charged connector.
     if not foot:
         direct=direct[:1];fallback=True
-    return Target(p,max(used,direct_radius),tuple(foot[:1]),tuple(a for a in direct if a.meters<=1e-6),direct,used>radius or fallback,False,fallback)
+    return Target(p,max(used,direct_radius),tuple(foot[:1]),tuple(a for a in direct if a.meters<=1e-6),direct,used>radius or fallback,False,fallback,tuple(foot[1:]) if taxi else ())
 
 
 @dataclass(frozen=True)
@@ -79,7 +80,10 @@ class TargetSnap:
         self.overlay=overlay;self.target=target;self.cancel=cancel
         self.meters=array('d',[inf])*overlay.node_count('walk')
         self.next={};self.heap=[];self.goal={};self.done=set();self.order=[]
-        self.direct={}
+        self.direct={};self.taxi_goal={}
+        for a in target.walk+target.taxi_walk:
+            n=overlay.node(a)
+            if n not in self.taxi_goal or a.meters<self.taxi_goal[n].meters:self.taxi_goal[n]=a
         for a in target.walk:
             n=overlay.node(a)
             if a.meters<self.meters[n]:
@@ -224,7 +228,7 @@ class TargetSnap:
     @staticmethod
     def sealed(target,parking,coverage):
         if target.air_fallback:return False
-        d=max((a.meters for a in target.walk+target.parking_cuts),default=0.)
+        d=max((a.meters for a in target.walk+target.parking_cuts+target.taxi_walk),default=0.)
         # Only the selected anchor radius and actual checked reverse prefix
         # matter, not the total driving time or the entire walking graph.
         clearance=coverage.clearance(target.point)

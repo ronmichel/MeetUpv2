@@ -62,11 +62,8 @@ def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,canc
     if mode=='car':return replace(strict_car(network,p,radius,radius+car_recovery,cancel=cancel,previous=previous),walking_mps=walking_mps)
     if mode not in ('walking','taxi'):raise ValueError('invalid mobile mode')
     foot=safe_walk(network,guard,p,radius,cancel)
-    direct=safe_stops(network,guard,p,min(radius,25.),cancel)[:1] if mode=='taxi' else []
-    roots=foot[:1]+direct
-    if not roots and mode=='taxi':
-        # A legal stop within max_snap is still a physical, paid approach.
-        roots=safe_stops(network,guard,p,radius,cancel)[:1]
+    direct=safe_stops(network,guard,p,radius,cancel) if mode=='taxi' else []
+    roots=foot+direct if mode=='taxi' else foot[:1]
     roots=tuple(replace(a,seconds=a.meters/walking_mps) for a in roots)
     if mode=='taxi':
         # The paid walking and occupied-vehicle hypotheses are distinct.

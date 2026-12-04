@@ -301,3 +301,20 @@ def test_incremental_csr_and_walk_labels_match_cold():
     assert solve(restored,starts).seconds==pytest.approx(fresh.seconds,abs=1e-7)
     coverage=Coverage(frozenset({point_tile(points[0])}))
     assert OpenIndex.build(extended,coverage,(n,OpenIndex.build(n,coverage)))==OpenIndex.build(extended,coverage)
+
+
+def test_taxi_includes_pedestrian_recovery_and_strict_vehicle_domains():
+    points=[xy(0),xy(100),xy(0,5),xy(100,5)]
+    n=compile_network(osm(points,[((1,2),{'highway':'footway'}),((3,4),{'highway':'footway'})]))
+    g=ConnectorGuard(n);target=prepare_target(n,g,points[3],10.,taxi=True)
+    s=src(n,points[0],'taxi',10.)
+    assert len(s.roots)>=2 and target.taxi_walk
+    r=solve(n,[s],target)
+    assert r and r.seconds<=105/1.4+1e-6
+
+
+def test_two_sided_attachment_bound_uses_suffix_cost():
+    from custom_components.meetup.bounds import attachment_pair_lower
+    a,b=xy(0),xy(1000)
+    assert attachment_pair_lower([(a,20.)],[(b,40.)],10.,500.)==pytest.approx(160.,abs=.01)
+    assert attachment_pair_lower([(a,20.)],[],10.,500.)==500.

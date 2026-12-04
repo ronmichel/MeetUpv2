@@ -65,7 +65,7 @@ class SearchEngine:
         pp=[positions[i] for i in mobile]
         sources=tuple(make_source(self.network,self.guard,p.point,p.mode,p.walking_mps,radius,recovery,cancel=cancel,previous=previous[j] if previous else None) for j,p in enumerate(pp))
         sources=tuple(replace(s,group=self.near_groups[i]) for i,s in zip(mobile,sources))
-        target=prepare_target(self.network,self.guard,positions[anchor].point,radius,zone=positions[anchor].zone,recovery=target_recovery,cancel=cancel) if anchor is not None else None
+        target=prepare_target(self.network,self.guard,positions[anchor].point,radius,zone=positions[anchor].zone,recovery=target_recovery,cancel=cancel,taxi=any(s.mode=='taxi' for s in sources)) if anchor is not None else None
         result=solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
         if result is None:
             # Add independent roots rather than replace them in a joint
@@ -73,7 +73,7 @@ class SearchEngine:
             changed=list(sources)
             for i,src in enumerate(sources):
                 foot=next((a for a in src.roots if a.graph=='walk'),None)
-                if foot is None or coverage.clearance(src.point)<=radius+SAFETY:continue
+                if src.mode=='taxi' or foot is None or coverage.clearance(src.point)<=radius+SAFETY:continue
                 alternatives=recovery_walk_roots(self.network,self.guard,foot,src.point,radius,coverage,cancel)
                 if alternatives:
                     roots=src.roots+tuple(replace(a,seconds=a.meters/src.walking_mps) for a in alternatives)
@@ -137,7 +137,7 @@ class SearchEngine:
         missing=seeds-self.records.keys()
         if missing:return dict(status='waiting_for_osm_budget' if reason in ('request_budget','download_budget') else 'waiting_for_osm_tiles',route_available=False,search_pending=True,missing_tiles=len(missing),loaded_tiles=len(self.records),map_reason=reason)
         signature=(tuple(positions),tuple(flags),radius,car_recovery,target_recovery,tolerance)
-        remaining=max(0,max_extensions);repair_budget=2
+        remaining=max(0,max_extensions);repair_budget=2;probe_spent=False
         previous=tuple(self.previous_vehicle.get(source_ids[i]) for i in mobile) if len(source_ids)==len(positions) else ()
         enabled=tuple(flags[i] and positions[i].mode in ('car','taxi') for i in mobile)
         session=TrafficSession(self.client.begin()) if any(enabled) and self.client is not None else None
@@ -298,7 +298,9 @@ class SearchEngine:
                 if old and old[0]==signature and old[1]<=keys:
                     stalled=old[4] if old[1]==keys else old[4]+1 if result.seconds>=old[2]-max(1.,tolerance) and lower<=old[3]+max(1.,tolerance) else 0
                 self._optional_probe=(signature,keys,result.seconds,lower,stalled)
-                if stalled>=2:limit=1
+                if stalled>=2:
+                    if probe_spent:reason='proof_stalled';break
+                    limit=1;probe_spent=True
             for priority,rank,k in candidates:
                 if remaining<=0 or len(batch)>=limit:break
                 if priority==2 and horizon and not any(s.mode=='taxi' for s in sources) and meta.get('snap_covered') and meta.get('frontier_scores',{}).get(k,-inf)>=horizon.seconds-tolerance-1e-8:continue

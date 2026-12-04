@@ -252,9 +252,11 @@ def test_isolated_target_courtyard_recovers_to_public_road(tmp_path,mode):
     disk=TileDisk(tmp_path);disk.write(TileRecord(key,tuple(raw),time.time(),'test'))
     engine=SearchEngine(TileProvider(disk),PreparedDisk(tmp_path))
     result=engine.calculate((Position(a,mode,1.4,0.),Position(p,'stationary',1.4,0.,True)),[False,False],radius=25.,car_recovery=0,cache_only=True,max_extensions=0)
-    assert result['route_available'] and result['target_recovered'],result
+    assert result['route_available'],result
     sources,target,route=engine.static_memo[1]
-    assert len(target.walk)==2 and target.walk[-1].meters==pytest.approx(15.,abs=.1)
+    assert result['target_recovered'] or mode=='taxi'
+    anchors=target.walk+target.taxi_walk
+    assert len(anchors)==2 and anchors[-1].meters==pytest.approx(15.,abs=.1)
     assert route.routes[0].steps[-1][0]=='walk'
     assert route.routes[0].steps[-1][3]==pytest.approx(15.,abs=.1)
     coverage=Coverage(frozenset({key}))
