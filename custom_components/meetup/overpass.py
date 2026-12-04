@@ -7,7 +7,7 @@ from urllib.parse import urlencode,urlsplit
 from urllib.error import HTTPError
 from email.utils import parsedate_to_datetime
 from datetime import timezone
-import json,time
+import gzip,io,json,time
 from .tiles import atomic_write,canonical
 
 
@@ -34,12 +34,14 @@ class Budget:
         except (OSError,ValueError) as e:raise FetchDeferred('budget_ledger_error') from e
         if not isinstance(rows,list) or any(not isinstance(r,list) or len(r)!=2 or not isinstance(r[0],(int,float)) or not isinstance(r[1],int) or r[1]<0 for r in rows):raise FetchDeferred('budget_ledger_error')
         return [r for r in rows if r[0]>time.time()-self.period]
-    def reserve(self,max_bytes):
+    def reserve(self,max_bytes,share=1):
         with self.lock:
             rows=self._rows();remaining=self.bytes_limit-sum(r[1] for r in rows)
             if len(rows)>=self.requests:raise FetchDeferred('request_budget')
             if remaining<=0:raise FetchDeferred('download_budget')
-            amount=min(max_bytes,remaining);stamp=max(time.time(),max((r[0] for r in rows),default=0.)+1e-6)
+            amount=min(max_bytes,remaining//share)
+            if amount<=0:raise FetchDeferred('download_budget')
+            stamp=max(time.time(),max((r[0] for r in rows),default=0.)+1e-6)
             rows.append([stamp,amount]);atomic_write(self.path,canonical(rows))
             return stamp,amount
     def settle(self,token,count):
@@ -60,9 +62,13 @@ def overpass_endpoints(primary=None,fallback='auto'):
 
 
 class OverpassPool:
-    def __init__(self,endpoints,budget,timeout=30,max_response_mib=10):
+    _inflight={}
+    def __init__(self,endpoints,budget,timeout=15,max_response_mib=10):
         self.endpoints=tuple(endpoints);self.budget=budget;self.timeout=timeout;self.max_response=int(max_response_mib*1024*1024);self.state_path=budget.path.with_name('overpass-backoff.json')
         if not self.endpoints or any(urlsplit(x).scheme!='https' or not urlsplit(x).hostname or urlsplit(x).username or urlsplit(x).password for x in self.endpoints):raise ValueError('HTTPS Overpass endpoints required')
+        self.hosts={e:urlsplit(e).hostname for e in self.endpoints}
+        self.parallelism=min(2,len(set(self.hosts.values())))
+        with budget.lock:self.inflight=self._inflight.setdefault(str(budget.path.resolve()),set())
     def _state(self):
         try:
             data=json.loads(self.state_path.read_text())
@@ -76,23 +82,40 @@ class OverpassPool:
                 failures=min(10,state.get(endpoint,[0,0])[1]+1)
                 state[endpoint]=[time.time()+max(delay,min(3600,30*2**(failures-1))),failures]
             atomic_write(self.state_path,canonical(state))
-    def tile(self,bbox,*,cancel=None):
+    def tile(self,bbox,*,cancel=None,parallel=False):
         box=','.join(f'{x:.10f}' for x in bbox)
         # Full way + all node references, and all turn relations touching
         # selected ways. Include restriction member ways and barriers.
-        query=f'[out:json][timeout:{self.timeout}];(way[highway]({box});way[barrier]({box});)->.w;rel(bw.w)[type~"^restriction(:motorcar|:motor_vehicle)?$"]->.r;(.w;.r;way(r.r););out body;>;node._->.n;(node.n[barrier];node.n[access];node.n[foot];node.n[motorcar];node.n[motor_vehicle];node.n[vehicle];node.n[kerb];node[barrier]({box});)->.tagged;.tagged out body;(.n;- .tagged;);out skel;'
-        errors=[]
+        query=f'[out:json][timeout:{self.timeout}];(way[highway]({box});way[barrier]({box});)->.w;rel(bw.w)[type~"^restriction(:motorcar|:motor_vehicle)?$"]->.r;(.w;.r;way(r.r););out body qt;>;node._->.n;(node.n[barrier];node.n[access];node.n[foot];node.n[motorcar];node.n[motor_vehicle];node.n[vehicle];node.n[kerb];node[barrier]({box});)->.tagged;.tagged out body qt;(.n;- .tagged;);out skel qt;'
+        errors=[];busy=False
         for endpoint in self.endpoints:
             if cancel:cancel()
+            host=self.hosts[endpoint]
             with self.budget.lock:
-                if self._state().get(sha256(endpoint.encode()).hexdigest(),[0,0])[0]>time.time():continue
-            reservation=self.budget.reserve(self.max_response);count=0
+                state=self._state();now=time.time()
+                if state.get(sha256(endpoint.encode()).hexdigest(),[0,0])[0]>now:continue
+                if host in self.inflight or len(self.inflight)>=2:busy=True;continue
+                # Divide the remaining byte budget only when another host
+                # can work concurrently. Reservations remain atomic.
+                free={self.hosts[e] for e in self.endpoints if self.hosts[e] not in self.inflight and state.get(sha256(e.encode()).hexdigest(),[0,0])[0]<=now}
+                share=min(2-len(self.inflight),len(free)) if parallel else 1
+                try:reservation=self.budget.reserve(self.max_response,share)
+                except FetchDeferred as exc:
+                    if str(exc)=='download_budget' and self.inflight:raise FetchDeferred('overpass_busy') from None
+                    raise
+                self.inflight.add(host)
+            count=0
             try:
-                req=Request(endpoint,data=urlencode({'data':query}).encode(),headers={'User-Agent':'MeetUpv2/0.1','Accept':'application/json'})
+                req=Request(endpoint,data=urlencode({'data':query}).encode(),headers={'User-Agent':'MeetUpv2/0.1','Accept':'application/json','Accept-Encoding':'gzip'})
                 with urlopen(req,timeout=self.timeout+5) as r:
                     count=reservation[1] # unknown partial read is charged conservatively
                     raw=r.read(reservation[1]+1);count=len(raw)
+                    encoding=getattr(r,'headers',{}).get('Content-Encoding','').lower()
                 if count>reservation[1]:raise FetchDeferred('download_budget')
+                if encoding=='gzip':
+                    with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:raw=stream.read(self.max_response+1)
+                elif encoding not in ('','identity'):raise ValueError('unsupported_response_encoding')
+                if len(raw)>self.max_response:raise FetchDeferred('response_limit')
                 body=json.loads(raw)
                 if body.get('remark') or not isinstance(body.get('elements'),list):raise ValueError('incomplete_overpass_response')
                 if cancel:cancel()
@@ -100,7 +123,10 @@ class OverpassPool:
             except HTTPError as exc:
                 self._mark(endpoint,retry_after((exc.headers or {}).get('Retry-After')));errors.append('http');exc.close()
             except FetchDeferred:raise
-            except (OSError,ValueError) as exc:
+            except (OSError,ValueError,EOFError) as exc:
                 self._mark(endpoint,30);errors.append(type(exc).__name__)
-            finally:self.budget.settle(reservation,count)
-        raise FetchDeferred('overpass_unavailable' if errors else 'overpass_cooldown')
+            finally:
+                with self.budget.lock:
+                    try:self.budget.settle(reservation,count)
+                    finally:self.inflight.discard(host)
+        raise FetchDeferred('overpass_busy' if busy else 'overpass_unavailable' if errors else 'overpass_cooldown')

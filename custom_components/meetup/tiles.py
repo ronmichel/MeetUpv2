@@ -88,7 +88,7 @@ def records_key(records):
 class TileProvider:
     def __init__(self,disk,overpass=None,pbf=None,ttl=7*86400):
         self.disk=disk;self.overpass=overpass;self.pbf=pbf;self.ttl=ttl;self.repair_after={}
-    def get(self,key,*,cache_only=False,cancel=None):
+    def get(self,key,*,cache_only=False,cancel=None,parallel=False):
         if cancel:cancel()
         old=self.disk.read(key)
         # A local PBF is a data source, not a routing policy. Its coverage
@@ -112,11 +112,24 @@ class TileProvider:
         if old and (cache_only or time.time()-old.fetched<=self.ttl):return old
         if cache_only or not self.overpass:return old
         try:
-            rec=TileRecord(key,tuple(self.overpass.tile(tile_bbox(key),cancel=cancel)),time.time(),'overpass')
+            kwargs={'parallel':True} if parallel else {}
+            rec=TileRecord(key,tuple(self.overpass.tile(tile_bbox(key),cancel=cancel,**kwargs)),time.time(),'overpass')
             self.disk.write(rec);return rec
         except (OSError,ValueError):
             if old:return old
             raise
+
+    def get_many(self,keys,*,cache_only=False,cancel=None):
+        keys=tuple(dict.fromkeys(keys))
+        workers=min(len(keys),getattr(self.overpass,'parallelism',1)) if not cache_only else 1
+        def load(key):
+            try:
+                kwargs={'parallel':True} if workers>1 else {}
+                return key,self.get(key,cache_only=cache_only,cancel=cancel,**kwargs),None
+            except (OSError,ValueError) as exc:return key,None,str(exc)
+        if workers<=1:return tuple(map(load,keys))
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=workers) as pool:return tuple(pool.map(load,keys))
 
     def repair(self,key,*,cache_only=False,cancel=None):
         if cache_only or not self.overpass or time.monotonic()<self.repair_after.get(key,0):return None

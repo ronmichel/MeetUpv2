@@ -1,7 +1,7 @@
 """One map search, deterministic recovery and optional expansion scheduling."""
 from dataclasses import replace
 from math import inf
-from time import time
+from time import time,monotonic
 from .tile_grid import Coverage,SAFETY,point_tile,tile_bbox,tile_area,distance,interpolate
 from .tiles import records_key
 from .csr_graph import compile_network
@@ -85,7 +85,7 @@ class SearchEngine:
                 except (OSError,ValueError):return False
             elif time()-r.fetched>self.provider.ttl:return False
         return True
-    def calculate(self,positions,flags,*,radius=100.,car_recovery=500.,target_recovery=500.,max_area=400.,tolerance=10.,cache_only=False,cancel=None,max_extensions=3,source_ids=(),traffic_cache_only=False):
+    def calculate(self,positions,flags,*,radius=100.,car_recovery=500.,target_recovery=500.,max_area=400.,tolerance=10.,cache_only=False,cancel=None,max_extensions=8,source_ids=(),traffic_cache_only=False):
         if cancel:cancel()
         self.near_groups=nearby_groups(positions,flags,self.near_groups if self.group_sources==tuple(source_ids) else ())
         self.group_sources=tuple(source_ids)
@@ -126,7 +126,7 @@ class SearchEngine:
             except (OSError,ValueError):r=None
             if r is not None:
                 self.records[k]=r;self.provider.disk.protect(seeds|set(self.records))
-        missing=[];reason=None
+        missing=[];reason=None;refresh=[]
         for k in sorted(seeds|set(self.records)):
             if cancel:cancel()
             old=self.records.get(k)
@@ -135,16 +135,16 @@ class SearchEngine:
                 try:changed_pbf=not self.provider.pbf or old.source_version!=self.provider.pbf.version or not self.provider.pbf.covers(tile_bbox(k))
                 except (OSError,ValueError):changed_pbf=True
             if old and (old.source=='pbf' or time()-old.fetched<=self.provider.ttl) and not changed_pbf:continue
-            try:r=self.provider.get(k,cache_only=cache_only,cancel=cancel)
-            except (OSError,ValueError) as e:r=None;reason=str(e)
+            refresh.append(k)
+            if changed_pbf:self.records.pop(k,None)
+        for k,r,error in self.provider.get_many(refresh,cache_only=cache_only,cancel=cancel):
+            if error:reason=error
             if r is not None:self.records[k]=r
-            elif changed_pbf or old is None:
-                self.records.pop(k,None)
-                if k in seeds:missing.append(k)
+            elif k not in self.records and k in seeds:missing.append(k)
         self.provider.disk.protect(seeds|set(self.records))
         if set(self.records)-initial_keys:self.map_span=max(self.map_span,span)
         if missing:return dict(status='waiting_for_osm_tiles',route_available=False,search_pending=True,missing_tiles=len(missing),reason=reason)
-        remaining=max(0,max_extensions);repair_budget=2
+        remaining=max(0,max_extensions);repair_budget=2;expansion_deadline=monotonic()+25
         previous=tuple(self.previous_vehicle.get(source_ids[i]) for i in mobile) if len(source_ids)==len(positions) else ()
         enabled=tuple(flags[i] and positions[i].mode in ('car','taxi') for i in mobile)
         session=TrafficSession(self.client.begin()) if any(enabled) and self.client is not None else None
@@ -208,7 +208,7 @@ class SearchEngine:
                 candidates=[(0 if repair_distances[k]<=nearest+SAFETY else priority,rank,k) for priority,rank,k in candidates]
             candidates.sort();mandatory=bool(candidates and candidates[0][0]<2) or not meta.get('snap_covered',False)
             static_ready=bool(result and not mandatory and meta.get('conditional_map_within_tolerance'))
-            terminal=not candidates or remaining<=0 or blocked
+            terminal=not candidates or remaining<=0 or blocked or monotonic()>=expansion_deadline
             traffic=None;views=None;recovered_traffic=()
             if session is not None and result and (static_ready or terminal):
                 mark('traffic_routing')
@@ -265,8 +265,8 @@ class SearchEngine:
                 pending=False;reason='conditional_map_bound';break
             if not candidates:
                 pending=False;optional_stop=not bool(meta.get('conditional_map_within_tolerance'));reason=reason or 'area_limit_or_no_frontier';break
-            if remaining<=0 or blocked:
-                reason=reason or ('osm_unavailable' if blocked else 'map_step_limit');break
+            if remaining<=0 or blocked or monotonic()>=expansion_deadline:
+                reason=reason or ('osm_unavailable' if blocked else 'map_time_limit' if monotonic()>=expansion_deadline else 'map_step_limit');break
             if traffic is not None:
                 frontier=meta.get('target_frontier',())
                 if frontier:
@@ -275,16 +275,18 @@ class SearchEngine:
                 candidates.sort(key=lambda x:(x[0],meta.get('frontier_scores',{}).get(x[2],x[1]),x[2]))
             # Load a ranked frontier batch before rebuilding the CSR once.
             mark('map_expansion')
-            loaded=0;area=coverage.area
+            loaded=0;area=coverage.area;batch=[]
             for priority,_,k in candidates:
-                if remaining<=0 or loaded>=3:break
+                if remaining<=0 or len(batch)>=(4 if result is None else 2):break
                 if mandatory and priority!=candidates[0][0]:break
                 if area+tile_area(k)>max_area+1e-8:continue
-                remaining-=1
-                try:r=self.provider.get(k,cache_only=cache_only,cancel=cancel)
-                except (OSError,ValueError) as e:r=None;reason=str(e)
+                remaining-=1;batch.append(k);area+=tile_area(k)
+            self.provider.disk.protect(set(self.records)|set(batch))
+            for k,r,error in self.provider.get_many(batch,cache_only=cache_only,cancel=cancel):
+                if error:reason=error
                 if r is None:continue
-                self.records[k]=r;self.provider.disk.protect(self.records);area+=tile_area(k);loaded+=1;self.map_span=max(self.map_span,span)
+                self.records[k]=r;loaded+=1;self.map_span=max(self.map_span,span)
+            self.provider.disk.protect(self.records)
             if not loaded:
                 reason=reason or 'osm_unavailable';blocked=True;continue
             reason=None
