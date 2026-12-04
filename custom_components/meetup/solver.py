@@ -553,7 +553,32 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             step=adapter.leg(a);piece(i,'car',network.car.arc_edge[orig],l,r,t,cost,ref,step[1],step[2],step[3],orig)
         offer(i,RIDE,a,t+cost,Ref(ref.state,ref.tail+(adapter.leg(a),)))
 
+    # Reuse a completed pedestrian minimax prefix on a verified append.
+    # All old virtual cuts retain their edge/fraction identities.
+    reusable=not fixed and _weights is None and all(s.mode=='walking' for s in sources)
+    memo=getattr(network,'_walk_resume',None) if reusable else None
+    if memo and memo[0]==sources and memo[1]==geometric:
+        _,_,old,old_labels,old_best=memo
+        delta=len(network.walk.osm_id)-len(old.network.walk.osm_id)
+        def node(n):return n+delta if n>=len(old.network.walk.osm_id) else n
+        def ref(r):return Ref(node(r.state),r.tail) if r.state>=0 else r
+        if delta>=0 and all(overlay.splits['walk'].get(e)==tuple((f,node(n)) for f,n in cuts) for e,cuts in old.splits['walk'].items()):
+            score,rows=old_best;best=(score,tuple((t,ref(r)) for t,r in rows));U=score[0]
+            for i,(lab,prior) in enumerate(zip(labels,old_labels)):
+                for n,r in prior.prev.items():
+                    j=node(n);lab.times[j]=prior.times[n];lab.prev[j]=ref(r)
+                lab.terminal={(kind,node(n)):(t,ref(r)) for (kind,n),(t,r) in prior.terminal.items()}
+                lab.pieces.update((k,[replace(l,ref=ref(l.ref)) for l in ls]) for k,ls in prior.pieces.items())
+                lab.access_settled={node(n) for n in prior.access_settled}
+                for n in lab.access_settled:
+                    t=lab.times[n];r=Ref(n)
+                    for v,e,d,l,h in overlay.walk_edges(n):
+                        if e<len(old.network.walk.edge_len):continue
+                        p,q=overlay.point('walk',n),overlay.point('walk',v);cost=d/sources[i].walking_mps
+                        piece(i,'walk',e,l,h,t,cost,r,p,q,d)
+                        offer(i,ACCESS,v,t+cost,Ref(n,(('walk',p,q,d,None),)))
     for i,src in enumerate(sources):
+        if best is not None and reusable:continue
         for a in src.roots:
             n=overlay.node(a);connector=('gps' if src.mode=='car' or a.fallback else 'walk',src.point,a.point,a.meters,None)
             ref=Ref(-1,(connector,) if a.meters>0 else ())
@@ -644,6 +669,8 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     else:
         if best is None:return None
         point=best[0][2];rows=best[1]
+    if reusable and best is not None and sum(len(l.prev) for l in labels)<=250000:
+        network._walk_resume=(sources,geometric,overlay,labels,best)
     routes=tuple(Route(t,lab.trace(ref)) for lab,(t,ref) in zip(labels,rows))
     return Result(point,routes,settled[0],settled[1],cells,tuple(parkings),tuple(parked_nodes))
 
