@@ -26,16 +26,18 @@ class Base(CoordinatorEntity):
     def __init__(self,c,key,name,index=None):
         super().__init__(c);self.i=index;self._attr_unique_id=f'{c.entry.entry_id}_{key}'+(f'_{index+1}' if index is not None else '')
         self._attr_device_info=DeviceInfo(identifiers={(DOMAIN,c.entry.entry_id)},name='MeetUp',model='MeetUp v2')
-        self._attr_name='MeetUp '+name+(f' {index+1}' if index is not None else '')
+        self._attr_name='MeetUp '+name if index is None else name
         self._attr_entity_registry_visible_default=index is None or index<c.count
         self._attr_suggested_object_id='meetup_'+key+(f'_{index+1}' if index is not None else '')
+    @property
+    def suggested_object_id(self):return self._attr_suggested_object_id
     @property
     def active(self):return self.i is None or self.i<self.coordinator.count
     @property
     def name(self):
         if self.i is None:return self._attr_name
         source=self.coordinator.slots[self.i];state=self.coordinator.hass.states.get(source)
-        return self._attr_name+(f' – {state.name}' if state is not None else '')
+        return f'{self._attr_name} {state.name if state is not None else self.i+1}'
     @property
     def available(self):return self.active and super().available
     @property
