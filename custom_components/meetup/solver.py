@@ -173,13 +173,14 @@ def _grid(overlay,labels,sources,U,*,cell=250.,budget=60000,cancel=None):
     return meters,len(cells)
 
 
-def first_exit_lower(network,index,sources,target,U,*,max_visits=400000,cancel=None,per_source=False,exit_scores=None):
+def first_exit_lower(network,index,sources,target,U,*,max_visits=None,cancel=None,per_source=False,exit_scores=None):
     """Conditional first-incidence bound; optional cell scores are ranking only."""
     from .csr_graph import UNRESTRICTED,row
     from .tile_grid import point_tile
     if not index.walk and not index.car:return (inf,)*len(sources) if per_source else inf
     overlay=TransferOverlay(network,tuple(a for s in sources for a in s.roots)+(target.attachments if target else ()))
     w,c=network.walk,network.car;nw=overlay.node_count('walk');size=nw+overlay.node_count('car')
+    if max_visits is None:max_visits=max(400000,size) if target is not None else 50000
     opened=bytearray(size)
     for n in index.walk:opened[n]=1
     for n in index.car:opened[nw+n]=1

@@ -207,7 +207,8 @@ class SearchEngine:
                 candidates=[(0 if repair_distances[k]<=nearest+SAFETY else priority,rank,k) for priority,rank,k in candidates]
             def order(row):
                 priority,rank,k=row;hint=meta.get('frontier_hints',{}).get(k,inf)
-                return priority,not (result and hint<result.seconds),hint if result and hint<result.seconds else rank,k
+                plausible=priority==2 and result and hint<result.seconds
+                return priority,not plausible,hint if plausible else rank,k
             candidates.sort(key=order);mandatory=bool(candidates and candidates[0][0]<2) or not meta.get('snap_covered',False)
             static_ready=bool(result and not mandatory and meta.get('conditional_map_within_tolerance'))
             terminal=not candidates or remaining<=0 or blocked or monotonic()>=expansion_deadline
@@ -278,7 +279,7 @@ class SearchEngine:
             # Load a ranked frontier batch before rebuilding the CSR once.
             mark('map_expansion')
             area=coverage.area;batch=[];limit=24 if self.provider.pbf_ready() else 8
-            horizon=(traffic.upper or traffic.nominal) if traffic is not None else result if session is None else None
+            horizon=traffic.upper if traffic is not None else result if session is None else None
             for priority,rank,k in candidates:
                 if remaining<=0 or len(batch)>=limit:break
                 if priority==2 and horizon and meta.get('snap_covered') and rank>=horizon.seconds-tolerance-1e-8:continue

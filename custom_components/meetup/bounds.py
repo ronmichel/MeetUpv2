@@ -64,7 +64,7 @@ class OpenIndex:
         return cls(*(tuple(i for i,(lat,lon) in enumerate(zip(g.lat,g.lon)) if not covered(lat,lon)) for g in (network.walk,network.car)))
 
 
-def outside_graph_lower(network,index,sources,target,*,result=None,max_visits=50000,cancel=None,per_source=False,free_radii=None,exit_scores=None):
+def outside_graph_lower(network,index,sources,target,*,result=None,max_visits=None,cancel=None,per_source=False,free_radii=None,exit_scores=None):
     """Conditional first-new-incidence relaxation; visits only open rows.
 
     Include long segment interiors, not just endpoint labels. If the
@@ -72,7 +72,8 @@ def outside_graph_lower(network,index,sources,target,*,result=None,max_visits=50
     """
     if target is not None and result is not None:
         from .solver import first_exit_lower
-        return first_exit_lower(network,index,sources,target,result.seconds,max_visits=max(400000,max_visits),cancel=cancel,per_source=per_source,exit_scores=exit_scores),True
+        return first_exit_lower(network,index,sources,target,result.seconds,max_visits=max_visits,cancel=cancel,per_source=per_source,exit_scores=exit_scores),True
+    if max_visits is None:max_visits=50000
     caps=speed_caps(sources);free=tuple(s.free_radius for s in sources) if free_radii is None else free_radii
     best=(inf,)*len(sources) if per_source else inf;visits=0;seen=set()
     for kind,g,opens in (('walk',network.walk,index.walk),('car',network.car,index.car)):
