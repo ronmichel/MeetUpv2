@@ -41,11 +41,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
+      # GitHub reports the license of the default branch, not the PR tree.
+      # Verify the checked-out MIT license before the merge; main runs every HACS check.
+      - name: Verify checked-out license
+        run: |
+          test -s LICENSE
+          grep -Fxq 'MIT License' LICENSE
+          grep -Fq 'Permission is hereby granted, free of charge' LICENSE
       - name: Validate HACS integration
         uses: hacs/action@d556e736723344f83838d08488c983a15381059a # 22.5.0
         with:
           category: integration
           comment: 'false'
+          ignore: ${{ github.ref != 'refs/heads/main' && 'license' || '' }}
 
   # Publish explicitly prepared releases after validation.
   release:
