@@ -1,0 +1,24 @@
+name: Native HA field-test preparation
+on:
+  pull_request:
+  push:
+    branches: ['package/6-field-validation']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-ha:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['2026.1.0', '2026.11.0']
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Native HA Core smoke test (no external network)
+        run: |
+          docker run --rm --network none \
+            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            --entrypoint python ghcr.io/home-assistant/home-assistant:${{ matrix.version }} \
+            /repo/scripts/ha_smoke.py
