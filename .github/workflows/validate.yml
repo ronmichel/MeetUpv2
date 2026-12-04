@@ -37,10 +37,20 @@ jobs:
             exit 1
           fi
 
+  hacs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Validate HACS integration
+        uses: hacs/action@d556e736723344f83838d08488c983a15381059a # 22.5.0
+        with:
+          category: integration
+          comment: 'false'
+
   # Publish explicitly prepared releases after validation.
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [offline, hassfest]
+    needs: [offline, hassfest, hacs]
     runs-on: ubuntu-latest
     permissions:
       contents: write
