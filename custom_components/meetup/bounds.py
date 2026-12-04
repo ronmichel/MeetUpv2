@@ -28,17 +28,19 @@ def via_lower(sources,caps,free,target,p,radius=0.,*,per_source=False):
     return min(max(d[i]/caps[i],max(((d[i]+d[j])/(caps[i]+caps[j]) for j in range(len(d)) if j!=i),default=0.)) for i in range(len(d)))*(1-1e-9)
 
 
+def _merge_lower(a,b,per_source):return tuple(map(min,zip(a,b))) if per_source else min(a,b)
+
+
 def geographic_frontier(sources,target,coverage,free_radii=None,*,per_source=False):
     caps=speed_caps(sources);free=tuple(s.free_radius for s in sources) if free_radii is None else free_radii
     values={};empty=(inf,)*len(sources) if per_source else inf
-    def merge(a,b):return tuple(map(min,zip(a,b))) if per_source else min(a,b)
     for key,a,b in coverage.sides():
         length=R*radians(abs(b[1]-a[1]))*cos(radians(a[0])) if a[0]==b[0] else distance(a,b)
         count=max(1,ceil(length/40));v=empty
         for k in range(count+1):
             f=k/count;p=(a[0]+f*(b[0]-a[0]),a[1]+f*(b[1]-a[1]))
-            v=merge(v,via_lower(sources,caps,free,target,p,length/(2*count)+SAFETY,per_source=per_source))
-        values[key]=merge(v,values.get(key,empty))
+            v=_merge_lower(v,via_lower(sources,caps,free,target,p,length/(2*count)+SAFETY,per_source=per_source),per_source)
+        values[key]=_merge_lower(v,values.get(key,empty),per_source)
     return values
 
 
@@ -59,12 +61,11 @@ def outside_graph_lower(network,index,sources,target,*,result=None,max_visits=50
     """
     caps=speed_caps(sources);free=tuple(s.free_radius for s in sources) if free_radii is None else free_radii
     best=(inf,)*len(sources) if per_source else inf;visits=0;seen=set()
-    def merge(a,b):return tuple(map(min,zip(a,b))) if per_source else min(a,b)
     for kind,g,opens in (('walk',network.walk,index.walk),('car',network.car,index.car)):
         open_set=set(opens)
         for n in opens:
             if cancel and visits%128==0:cancel()
-            best=merge(best,via_lower(sources,caps,free,target,g.point(n),SAFETY,per_source=per_source))
+            best=_merge_lower(best,via_lower(sources,caps,free,target,g.point(n),SAFETY,per_source=per_source),per_source)
             edges=row(g.incidence_offsets,g.incidence_edges,n) if kind=='walk' else (g.arc_edge[a] for a in (*g.outgoing(n),*row(g.node_in_offsets,g.node_in_arcs,n)))
             for e in edges:
                 visits+=1
@@ -80,7 +81,7 @@ def outside_graph_lower(network,index,sources,target,*,result=None,max_visits=50
                 parts=min(8,max(1,ceil(g.edge_len[e]/100)))
                 for i in range(parts):
                     p=interpolate(a,b,(i+.5)/parts)
-                    best=merge(best,via_lower(sources,caps,free,target,p,g.edge_len[e]/(2*parts)+SAFETY,per_source=per_source))
+                    best=_merge_lower(best,via_lower(sources,caps,free,target,p,g.edge_len[e]/(2*parts)+SAFETY,per_source=per_source),per_source)
     if result is not None and (min(best) if per_source else best)<result.seconds:
         from .solver import first_exit_lower
         relaxed=first_exit_lower(network,index,sources,target,result.seconds,max_visits=max_visits,cancel=cancel,per_source=per_source)

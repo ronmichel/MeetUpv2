@@ -106,14 +106,6 @@ class TileProvider:
         if record.source=='pbf':return self.pbf_current(record)
         return not (self.pbf_covers(record.key) and self.pbf_ready()) and time.time()-record.fetched<=self.ttl
 
-    def _local(self,key,*,cache_only=False,cancel=None):
-        if cancel:cancel()
-        old=self.disk.read(key)
-        if old and old.source=='pbf':
-            if self.pbf_current(old):return old,None
-            old=None
-        return None,old
-
     def _pbf_tiles(self,keys,*,cancel=None,deadline=None):
         if not keys:return
         boxes={tile_bbox(k):k for k in keys}
@@ -152,10 +144,11 @@ class TileProvider:
         if not keys:return ()
         ready=self.pbf_ready();start=False
         for key in keys:
-            try:record,old=self._local(key,cache_only=cache_only,cancel=cancel)
-            except (OSError,ValueError) as exc:
-                rows[key]=(key,None,str(exc));continue
-            if record is not None:rows[key]=(key,record,None);continue
+            if cancel:cancel()
+            old=self.disk.read(key)
+            if old and old.source=='pbf':
+                if self.pbf_current(old):rows[key]=(key,old,None);continue
+                old=None
             if self.pbf_covers(key):
                 if ready:local[key]=old;continue
                 start=not cache_only

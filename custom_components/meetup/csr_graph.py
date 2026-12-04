@@ -8,8 +8,14 @@ FWD,BWD,STOP,GPS,UNRESTRICTED=1,2,4,8,16
 ROADS=('motorway','motorway_link','trunk','trunk_link','primary','primary_link','secondary','secondary_link','tertiary','tertiary_link','unclassified','residential','living_street','service','track','road')
 SPEEDS=(120,60,100,60,80,50,70,50,60,40,50,30,7,20,15,30)
 FOOT=set(ROADS)-{'motorway','motorway_link','trunk','trunk_link'}|{'footway','path','pedestrian','steps','cycleway','bridleway'}
+HIGHWAYS=frozenset(ROADS)|FOOT
 DENIED={'no','private','customers','permit','delivery','agricultural','forestry'}
 BARRIERS={'wall','fence','hedge','guard_rail','retaining_wall','jersey_barrier'}
+
+def selected_way(tags):
+    return (tags.get('highway') in HIGHWAYS or tags.get('barrier') in BARRIERS
+            or tags.get('motorroad')=='yes' and ('highway' in tags or 'barrier' in tags))
+
 
 def csr(n,rows):
     """Counting-sort adjacency; stable within each row."""
