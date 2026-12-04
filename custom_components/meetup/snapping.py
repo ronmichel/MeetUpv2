@@ -78,7 +78,7 @@ def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,canc
     raise SnapError('no_safe_walk_snap')
 
 
-def walking_component(network,attachment,coverage,*,limit=10000,cancel=None):
+def walking_component(network,attachment,coverage,*,limit=None,cancel=None):
     """A closed-component proof uses undirected physical incidence, not one-way reachability."""
     g=network.walk;seen=set();stack=list(g.endpoints(attachment.edge))
     while stack:
@@ -86,7 +86,7 @@ def walking_component(network,attachment,coverage,*,limit=10000,cancel=None):
         u=stack.pop()
         if u in seen:continue
         seen.add(u)
-        if len(seen)>limit or not strictly_covered(g.point(u),coverage.keys):return False,seen
+        if (limit is not None and len(seen)>limit) or not strictly_covered(g.point(u),coverage.keys):return False,seen
         for e in row(g.incidence_offsets,g.incidence_edges,u):
             a,b=g.endpoints(e);stack.append(b if a==u else a)
     return True,seen

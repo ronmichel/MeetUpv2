@@ -33,7 +33,7 @@ def _prefer(old,new):
 class SearchEngine:
     def __init__(self,provider,prepared,traffic_client=None):
         self.provider=provider;self.prepared=prepared;self.client=traffic_client
-        self.records={};self._invalidate_graph_memos();self.last_together=False;self.previous_point=None;self.previous_modes=None;self.previous_vehicle={};self.map_span=None;self.near_groups=();self.group_sources=();self.witness_tiles=set()
+        self.records={};self._invalidate_graph_memos();self.last_together=False;self.previous_point=None;self.previous_modes=None;self.previous_vehicle={};self.map_span=None;self.near_groups=();self.group_sources=();self.witness_tiles=set();self._optional_probe=None
     def _invalidate_graph_memos(self):
         self.key=None;self.network=None;self.guard=None;self.open_index=None;self.static_memo=None;self.proof_memo=None;self._prepared_dirty=False
     def clear(self):
@@ -129,6 +129,7 @@ class SearchEngine:
         if set(self.records)-initial_keys:self.map_span=max(self.map_span,span)
         missing=seeds-self.records.keys()
         if missing:return dict(status='waiting_for_osm_budget' if reason in ('request_budget','download_budget') else 'waiting_for_osm_tiles',route_available=False,search_pending=True,missing_tiles=len(missing),loaded_tiles=len(self.records),map_reason=reason)
+        signature=(tuple(positions),tuple(flags),radius,car_recovery,target_recovery,tolerance)
         remaining=max(0,max_extensions);repair_budget=2
         previous=tuple(self.previous_vehicle.get(source_ids[i]) for i in mobile) if len(source_ids)==len(positions) else ()
         enabled=tuple(flags[i] and positions[i].mode in ('car','taxi') for i in mobile)
@@ -185,6 +186,8 @@ class SearchEngine:
             candidates=[];competing={c for s in sources for c in s.competitor_components}
             component_points=[self.network.car.point(n) for n in self.open_index.car if self.network.car.gps_components[n] in competing]+list(meta.get('target_frontier',()))
             if result is None:
+                selected={self.network.car.gps_components[self.network.car.edge_u[a.edge]] for s in sources for a in s.roots if a.graph=='car'}
+                component_points.extend(self.network.car.point(n) for n in self.open_index.car if self.network.car.gps_components[n] in selected)
                 open_walk=set(self.open_index.walk)
                 foot=[a for src in sources for a in src.roots if a.graph=='walk']
                 if target:foot.extend(target.walk)
@@ -280,10 +283,19 @@ class SearchEngine:
             mark('map_expansion')
             area=coverage.area;batch=[];limit=24 if self.provider.pbf_ready() else 8
             horizon=traffic.upper if traffic is not None else result if session is None else None
+            # No progress is a scheduling signal, never a proof. Restrict
+            # speculative work to one cell, retaining all mandatory repairs.
+            if result and not mandatory:
+                lower=meta.get('conditional_lower_seconds') or 0.;keys=frozenset(self.records)
+                old=self._optional_probe;stalled=0
+                if old and old[0]==signature and old[1]<=keys:
+                    stalled=old[4] if old[1]==keys else old[4]+1 if result.seconds>=old[2]-max(1.,tolerance) and lower<=old[3]+max(1.,tolerance) else 0
+                self._optional_probe=(signature,keys,result.seconds,lower,stalled)
+                if stalled>=2:limit=1
             for priority,rank,k in candidates:
                 if remaining<=0 or len(batch)>=limit:break
-                if priority==2 and horizon and meta.get('snap_covered') and meta.get('frontier_scores',{}).get(k,-inf)>=horizon.seconds-tolerance-1e-8:continue
-                if mandatory and priority!=candidates[0][0]:break
+                if priority==2 and horizon and not any(s.mode=='taxi' for s in sources) and meta.get('snap_covered') and meta.get('frontier_scores',{}).get(k,-inf)>=horizon.seconds-tolerance-1e-8:continue
+                if priority!=candidates[0][0]:break
                 if area+tile_area(k)>max_area+1e-8:continue
                 remaining-=1;batch.append(k);area+=tile_area(k)
             if not batch:

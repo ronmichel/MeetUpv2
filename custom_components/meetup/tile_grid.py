@@ -64,7 +64,7 @@ def tile_bbox(key,zoom=13):
 
 def neighbors(key):
     y,x=key
-    return tuple((a,b%N) for a,b in ((y-1,x),(y+1,x),(y,x-1),(y,x+1)) if 0<=a<N)
+    return tuple((y+a,(x+b)%N) for a in (-1,0,1) for b in (-1,0,1) if (a or b) and 0<=y+a<N)
 
 def tile_area(key):
     s,w,n,e=tile_bbox(key)
@@ -82,6 +82,10 @@ class Coverage:
             s,w,n,e=tile_bbox((y,x))
             for k,a,b in (((y-1,x),(n,w),(n,e)),((y+1,x),(s,w),(s,e)),((y,(x-1)%N),(s,w),(n,w)),((y,(x+1)%N),(s,e),(n,e))):
                 if 0<=k[0]<N and k not in self.keys:yield k,a,b
+            for dy,lat in ((-1,n),(1,s)):
+                for dx,lon in ((-1,w),(1,e)):
+                    k=y+dy,(x+dx)%N
+                    if 0<=k[0]<N and k not in self.keys:yield k,(lat,lon),(lat,lon)
     def clearance(self,p):
         if not self.contains(p):return 0.
         best=inf
