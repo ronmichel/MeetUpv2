@@ -44,7 +44,7 @@ class SearchEngine:
         if self.key==key:return
         if cancel:cancel()
         mark('prepared_load')
-        network=self.prepared.load(self.records)
+        network=self.prepared.load(self.records) if self.network is None else None
         dirty=network is None;previous=None
         if dirty:
             mark('graph_compile')
@@ -58,7 +58,8 @@ class SearchEngine:
             if network is None:network=compile_network(x for _,r in sorted(self.records.items()) for x in r.elements)
             if cancel:cancel()
         mark('graph_activation')
-        self._invalidate_graph_memos();self.key=key;self.network=network;self.guard=ConnectorGuard(network);self.open_index=OpenIndex.build(network,Coverage(frozenset(self.records)),previous);self._prepared_dirty=dirty;self._compiled_records={k:r.fingerprint for k,r in self.records.items()}
+        guard=ConnectorGuard(network,self.guard if previous is not None else None)
+        self._invalidate_graph_memos();self.key=key;self.network=network;self.guard=guard;self.open_index=OpenIndex.build(network,Coverage(frozenset(self.records)),previous);self._prepared_dirty=dirty;self._compiled_records={k:r.fingerprint for k,r in self.records.items()}
     def _static(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.):
         key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous,self.near_groups,tolerance)
         if self.static_memo and self.static_memo[0]==key:return self.static_memo[1]

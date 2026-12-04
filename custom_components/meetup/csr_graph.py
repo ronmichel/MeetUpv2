@@ -19,8 +19,23 @@ def selected_way(tags):
             or tags.get('motorroad')=='yes' and ('highway' in tags or 'barrier' in tags))
 
 
-def csr(n,rows,reverse=False):
-    """Counting-sort adjacency; stable within each row."""
+def csr(n,rows,reverse=False,base=None):
+    """Counting-sort adjacency, appending only new entries on a clean delta."""
+    if base is not None:
+        old,values=base;added={};offsets=array('I',[0]);out=array('I');start=0;m=len(old)-1
+        for u,v in rows:
+            if reverse:u,v=v,u
+            added.setdefault(u,[]).append(v)
+        for u in sorted(added)+[n]:
+            end=min(u,m)
+            if start<end:
+                delta=len(out)-old[start];out.extend(values[old[start]:old[end]])
+                offsets.extend(x+delta for x in old[start+1:end+1])
+            offsets.extend([len(out)]*max(0,u-max(start,m)))
+            if u==n:break
+            if u<m:out.extend(values[old[u]:old[u+1]])
+            out.extend(added[u]);offsets.append(len(out));start=u+1
+        return offsets,out
     counts=array('I',[0])*(n+1)
     for u,v in rows:counts[(v if reverse else u)+1]+=1
     for i in range(n):counts[i+1]+=counts[i]
@@ -44,6 +59,7 @@ def has_conditional(tags,keys):return any(k.endswith(':conditional') and k.split
 
 def blocked_node(tags,mode):
     barrier=tags.get('barrier');keys=ACCESS_KEYS[mode]
+    if not tags:return False
     if barrier in BARRIERS or tags.get('locked')=='yes' and barrier or has_conditional(tags,keys) or not accessible(tags,mode):return True
     passable={'entrance','cattle_grid','kerb','toll_booth','border_control'}|({'bollard','cycle_barrier','stile','kissing_gate'} if mode=='walk' else set())
     explicit=next((tags[k] for k in keys if k in tags),None) in ALLOW
@@ -313,10 +329,14 @@ def compile_network(elements,previous=None):
                 u.append(add(a));v.append(add(b));length.append(l);flags.append(f);way.append(wid)
         return ids,lat,lon,u,v,length,flags,way
     wi,wl,wo,wu,wv,wd,wf,ww=graph_data('walk')
-    adj=[(n,e) for e,(u,v,f) in enumerate(zip(wu,wv,wf)) for n,bit in ((u,FWD),(v,BWD)) if f&bit]
-    rev=[(n,e) for e,(u,v,f) in enumerate(zip(wu,wv,wf)) for n,bit in ((v,FWD),(u,BWD)) if f&bit]
-    inc=[(n,e) for e,(u,v) in enumerate(zip(wu,wv)) for n in (u,v)]
-    walk=WalkCSR(wi,wl,wo,wu,wv,wd,wf,ww,*csr(len(wi),adj),*csr(len(wi),rev),*csr(len(wi),inc))
+    old_walk=previous.walk if previous is not None else None;start=len(old_walk.edge_len) if old_walk is not None else 0
+    adj=[(n,e) for e in range(start,len(wu)) for n,bit in ((wu[e],FWD),(wv[e],BWD)) if wf[e]&bit]
+    rev=[(n,e) for e in range(start,len(wu)) for n,bit in ((wv[e],FWD),(wu[e],BWD)) if wf[e]&bit]
+    inc=[(n,e) for e in range(start,len(wu)) for n in (wu[e],wv[e])]
+    def extend(n,rows,g,prefix,reverse=False):
+        base=(getattr(g,prefix[0]),getattr(g,prefix[1])) if g is not None else None
+        return csr(n,rows,reverse,base)
+    walk=WalkCSR(wi,wl,wo,wu,wv,wd,wf,ww,*extend(len(wi),adj,old_walk,('adj_offsets','adj_edges')),*extend(len(wi),rev,old_walk,('rev_offsets','rev_edges')),*extend(len(wi),inc,old_walk,('incidence_offsets','incidence_edges')))
     ci,cl,co,cu,cv,cd,cf,cw=graph_data('car');lengths.clear()
     ae=array('I');au=array('I');av=array('I');al=array('d');at=array('d');ar=array('B');af=array('B')
     start=0
@@ -329,11 +349,15 @@ def compile_network(elements,previous=None):
         if wid!=last_way:
             last_way=wid;t=ways[wid].get('tags',{});road=t['highway'];road_index=ROADS.index(road)
             stop=road not in ('motorway','motorway_link','trunk','trunk_link') and t.get('motorroad')!='yes' and t.get('junction') not in ('roundabout','circular') and t.get('service') not in ('driveway','emergency_access') and not any((k.startswith(('parking','stopping')) and (v in ('no','none','no_stopping','no_stopping_zone') or k.endswith(':conditional'))) for k,v in t.items())
-            gps=t.get('service') not in ('driveway','parking_aisle','drive-through','emergency_access') and not any(t.get(k+s) in DENIED for k in ACCESS_KEYS['car'] for s in ('',':forward',':backward'))
+            gps=t.get('service') not in ('driveway','parking_aisle','drive-through','emergency_access') and not any(t.get(k+s)=='private' for k in ACCESS_KEYS['car'] for s in ('',':forward',':backward'))
             profiles=tuple((forward,speed(t,forward),(FWD if forward else 0)|(STOP if stop else 0)|(GPS if gps else 0)|(UNRESTRICTED if road=='motorway' and not has_conditional(t,('maxspeed',)) and t.get('maxspeed:'+('forward' if forward else 'backward'),t.get('maxspeed','')).lower().strip()=='none' else 0)) for forward in (True,False) if f&(FWD if forward else BWD))
         for forward,vmax,flag in profiles:
             ae.append(e);au.append(u if forward else v);av.append(v if forward else u);al.append(d);at.append(d/vmax);ar.append(road_index);af.append(flag)
-    oo,oa=csr(len(ci),[(u,a) for a,u in enumerate(au)]);io,ia=csr(len(ci),[(v,a) for a,v in enumerate(av)]);eo,ea=csr(len(cu),[(e,a) for a,e in enumerate(ae)])
+    old_car=previous.car if previous is not None else None;old_arcs=len(old_car.arc_edge) if old_car is not None else 0
+    added=range(old_arcs,len(ae))
+    oo,oa=extend(len(ci),[(au[a],a) for a in added],old_car,('node_out_offsets','node_out_arcs'))
+    io,ia=extend(len(ci),[(av[a],a) for a in added],old_car,('node_in_offsets','node_in_arcs'))
+    eo,ea=extend(len(cu),[(ae[a],a) for a in added],old_car,('edge_arc_offsets','edge_arcs'))
     rules={};blocked=set()
     for rel in relations.values():
         t=rel.get('tags',{});kind=t.get('restriction:motorcar',t.get('restriction:motor_vehicle',t.get('restriction:vehicle',t.get('restriction',''))))
@@ -357,14 +381,17 @@ def compile_network(elements,previous=None):
             for f in fr:
                 blocked.update((f,n) for n in junctions.intersection(ways.get(f,{}).get('nodes',())))
         issues.append('unsupported_restriction')
-    turns=[]
-    for a,n in enumerate(av):
+    turns=[];turn_base=old_car if old_car is not None and len(relations)==len(previous._raw_tables['relation']) and 'unsupported_restriction' not in issues else None
+    changed={a for n in set(au[old_arcs:]) for a in row(io,ia,n) if a<old_arcs} if turn_base is not None else ()
+    incoming=(*sorted(changed),*added) if turn_base is not None else range(len(av))
+    for a in incoming:
+        n=av[a]
         fw=cw[ae[a]];key=(fw,ci[n])
         if key in blocked:continue
-        restrictions=rules.get(key)
+        restrictions=rules.get(key);outgoing=(b for b in row(oo,oa,n) if turn_base is None or a>=old_arcs or b>=old_arcs)
         if not restrictions:
-            turns.extend((a,b) for b in row(oo,oa,n));continue
-        for b in row(oo,oa,n):
+            turns.extend((a,b) for b in outgoing);continue
+        for b in outgoing:
             tw=cw[ae[b]];u_turn=ae[a]==ae[b] and au[a]==av[b];ok=True
             for kind,to in restrictions:
                 match=tw==to and (fw!=tw or not kind.endswith('_u_turn') or u_turn) and (fw!=tw or not kind.endswith('_straight_on') or not u_turn)
@@ -374,14 +401,21 @@ def compile_network(elements,previous=None):
     def root(n):
         while parent[n]!=n:parent[n]=parent[parent[n]];n=parent[n]
         return n
-    public={ae[a] for a,f in enumerate(af) if f&GPS}
+    representatives={}
+    if old_car is not None:
+        for i,k in enumerate(old_car.gps_components):
+            if k>=0:parent[i]=representatives.setdefault(k,i)
+    public={ae[a] for a in added if af[a]&GPS}
     for e in public:
         a,b=root(cu[e]),root(cv[e]);parent[max(a,b)]=min(a,b)
     totals={}
+    if old_car is not None:
+        for k,r in representatives.items():
+            r=root(r);totals[r]=totals.get(r,0.)+old_car.component_lengths[k]
     for e in sorted(public):
         r=root(cu[e]);totals[r]=totals.get(r,0.)+cd[e]
     ordered=sorted(totals,key=lambda r:(-totals[r],r));rank={r:i for i,r in enumerate(ordered)}
-    car=CarCSR(ci,cl,co,cu,cv,cd,cw,ae,au,av,al,at,ar,af,*csr(len(ae),turns),*csr(len(ae),turns,reverse=True),oo,oa,io,ia,eo,ea,array('i',(rank.get(root(i),-1) for i in range(len(ci)))),array('d',(totals[r] for r in ordered)),0 if ordered else -1)
+    car=CarCSR(ci,cl,co,cu,cv,cd,cw,ae,au,av,al,at,ar,af,*extend(len(ae),turns,turn_base,('turn_offsets','turn_targets')),*extend(len(ae),turns,turn_base,('turn_rev_offsets','turn_rev_targets'),True),oo,oa,io,ia,eo,ea,array('i',(rank.get(root(i),-1) for i in range(len(ci)))),array('d',(totals[r] for r in ordered)),0 if ordered else -1)
     wmap={n:i for i,n in enumerate(wi) if n>=0};cmap={n:i for i,n in enumerate(ci) if n>=0}
     w2c=array('i',(cmap.get(n,-1) for n in wi));c2w=array('i',(wmap.get(n,-1) for n in ci))
     shared={(ww[e],min(u,v),max(u,v)):e for e,(u,v) in enumerate(zip(wu,wv))}

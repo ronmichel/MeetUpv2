@@ -26,11 +26,12 @@ class _ObstacleGraph:
 
 
 class ConnectorGuard:
-    def __init__(self,network):
-        self.segments=network.obstacles;self.index=None
+    def __init__(self,network,previous=None):
+        self.segments=network.obstacles;self.index=None;self._previous=previous.index if previous is not None else None
     def permits(self,a,b):
         length=distance(a,b)
         if length<=1e-7:return True
-        if self.index is None:self.index=SpatialIndex(_ObstacleGraph(self.segments))
+        if self.index is None:
+            self.index=SpatialIndex(_ObstacleGraph(self.segments),self._previous);self._previous=None
         mid=interpolate(a,b,.5)
         return not any(intersects(a,b,*self.segments[e]) for e in self.index.candidates(mid,length/2+1e-4))
