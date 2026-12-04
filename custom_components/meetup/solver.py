@@ -176,9 +176,9 @@ def _grid(overlay,labels,sources,U,*,cell=250.,budget=60000,cancel=None):
 def first_exit_lower(network,index,sources,target,U,*,max_visits=50000,cancel=None,per_source=False):
     """Lower arrival labels on a relaxed loaded graph, up to first open node.
 
-    Turns and transfer constraints are relaxed, so labels cannot overstate
-    the real prefix cost. A truncated Dijkstra frontier is a safe lower
-    cutoff, not an unexplored partial minimum. Full-way/stable-snap scope.
+    Turns and stop constraints are relaxed; strict Car cannot reboard.
+    With a fixed goal, admissible A* priorities bound complete exit paths,
+    including at the visit cutoff. Full-way/stable-snap scope.
     """
     if not index.walk and not index.car:return (inf,)*len(sources) if per_source else inf
     overlay=TransferOverlay(network,tuple(a for s in sources for a in s.roots)+(target.attachments if target else ()))
@@ -194,29 +194,30 @@ def first_exit_lower(network,index,sources,target,U,*,max_visits=50000,cancel=No
         labels=array('d',[inf])*(nw+overlay.node_count('car'));heap=[]
         def offer(kind,n,t):
             k=n if kind=='walk' else nw+n
-            if t<labels[k] and t<U+EPS:labels[k]=t;heappush(heap,(t,k))
+            if t<labels[k] and t<U+EPS:
+                v=src.walking_mps if kind=='walk' and src.mode!='taxi' else caps[i]
+                f=t+distance(overlay.point(kind,n),target.point)/v*(1-1e-9) if target is not None else t
+                if f<U+EPS:labels[k]=t;heappush(heap,(f,t,k))
         for a in src.roots:offer(a.graph,overlay.node(a),a.seconds)
         best=U;visits=0
         while heap:
-            t,k=heappop(heap)
+            f,t,k=heappop(heap)
             if t!=labels[k]:continue
-            if t>=best:break
-            if visits>=max_visits:
-                best=min(best,t);break
+            if f>=best:break
+            if visits>=max_visits:best=f;break
             visits+=1
             if cancel and visits%128==0:cancel()
             kind,n=('walk',k) if k<nw else ('car',k-nw)
             if n in opens[kind]:
-                p=overlay.point(kind,n);v=caps[i]
-                if target is not None:f=t+distance(p,target.point)/v*(1-1e-9)
-                else:
+                if target is None:
+                    p=overlay.point(kind,n);v=caps[i]
                     f=max(t,max(((v*t+max(0.,distance(p,s.point)-s.free_radius)*(1-1e-9))/(v+caps[j]) for j,s in enumerate(sources) if i!=j),default=0.))
                 best=min(best,f)
                 # First new incidence can only follow this loaded prefix.
                 continue
             if kind=='walk':
                 for w,_,d,_,_ in overlay.walk_edges(n):offer('walk',w,t+d/src.walking_mps)
-                if allow_car:
+                if src.mode=='taxi':
                     w=overlay.other(kind,n)
                     if w>=0:offer('car',w,t)
             else:

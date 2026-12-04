@@ -89,6 +89,29 @@ def test_first_exit_bound_uses_network_travel_time():
     assert first_exit_lower(n,idx,[source],None,500.)>150.
     assert first_exit_lower(n,idx,[source],None,500.,max_visits=0)==0.
 
+def test_first_exit_fixed_astar_keeps_car_egress_one_way_and_taxi_relaxed():
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.solver import first_exit_lower
+    from custom_components.meetup.zone_approach import Target
+    from custom_components.meetup.tile_grid import CAR_CAP
+    a,b,c,d=(xy(x) for x in (0,100,200,300))
+    n=compile_network(osm([a,b,c,d],[((1,2),{'maxspeed':'36'}),((2,3),{'highway':'footway'}),((3,4),{'maxspeed':'36'})]))
+    target=Target(xy(1000),0.,(),(),())
+    car=src(n,a,'car');taxi=src(n,a,'taxi')
+    walk_exit=OpenIndex((n.walk.osm_id.index(2),),())
+    exact=first_exit_lower(n,walk_exit,[car],target,1000.)
+    assert exact==pytest.approx(distance(a,b)/10+distance(b,target.point)/car.walking_mps)
+    assert first_exit_lower(n,walk_exit,[car],target,1000.,max_visits=0)==pytest.approx(distance(a,target.point)/CAR_CAP)
+    assert first_exit_lower(n,walk_exit,[car],target,1000.,max_visits=2)==pytest.approx(exact)
+    car_exit=OpenIndex((),(n.car.osm_id.index(4),))
+    assert first_exit_lower(n,car_exit,[car],target,1000.)==1000.
+    # Taxi may board after walking, so its walking-state heuristic must
+    # retain the car speed cap and never overstate this relaxed exit.
+    relaxed=distance(a,b)/10+distance(b,c)/taxi.walking_mps+distance(c,d)/10+distance(d,target.point)/CAR_CAP
+    assert first_exit_lower(n,car_exit,[taxi],target,1000.)==pytest.approx(relaxed)
+    assert first_exit_lower(n,car_exit,[taxi],target,1000.,max_visits=1)<=relaxed
+
+
 def test_strict_car_target_field_does_not_visit_remote_walk_network():
     from custom_components.meetup.solver import make_overlay
     from custom_components.meetup.zone_approach import TargetSnap
