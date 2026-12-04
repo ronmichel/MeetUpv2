@@ -7,7 +7,7 @@ from urllib.parse import urlencode,urlsplit
 from urllib.error import HTTPError
 from email.utils import parsedate_to_datetime
 from datetime import timezone
-import gzip,io,json,time
+import gzip,io,json,time,zlib
 from .tiles import atomic_write,canonical
 
 
@@ -82,15 +82,17 @@ class OverpassPool:
                 failures=min(10,state.get(endpoint,[0,0])[1]+1)
                 state[endpoint]=[time.time()+max(delay,min(3600,30*2**(failures-1))),failures]
             atomic_write(self.state_path,canonical(state))
-    def tile(self,bbox,*,cancel=None,parallel=False):
+    def tile(self,bbox,*,cancel=None,parallel=False,deadline=None):
         box=','.join(f'{x:.10f}' for x in bbox)
         # Full way + all node references, and all turn relations touching
         # selected ways. Include restriction member ways and barriers.
         query=f'[out:json][timeout:{self.timeout}];(way[highway]({box});way[barrier]({box});)->.w;rel(bw.w)[type~"^restriction(:motorcar|:motor_vehicle)?$"]->.r;(.w;.r;way(r.r););out body qt;>;node._->.n;(node.n[barrier];node.n[access];node.n[foot];node.n[motorcar];node.n[motor_vehicle];node.n[vehicle];node.n[kerb];node[barrier]({box});)->.tagged;.tagged out body qt;(.n;- .tagged;);out skel qt;'
-        errors=[];busy=False
+        errors=[];busy=False;attempted=set()
         for endpoint in self.endpoints:
             if cancel:cancel()
+            if deadline is not None and time.monotonic()>=deadline:raise FetchDeferred('map_time_limit')
             host=self.hosts[endpoint]
+            if host in attempted:continue
             with self.budget.lock:
                 state=self._state();now=time.time()
                 if state.get(sha256(endpoint.encode()).hexdigest(),[0,0])[0]>now:continue
@@ -103,7 +105,7 @@ class OverpassPool:
                 except FetchDeferred as exc:
                     if str(exc)=='download_budget' and self.inflight:raise FetchDeferred('overpass_busy') from None
                     raise
-                self.inflight.add(host)
+                self.inflight.add(host);attempted.add(host)
             count=0
             try:
                 req=Request(endpoint,data=urlencode({'data':query}).encode(),headers={'User-Agent':'MeetUpv2/0.1','Accept':'application/json','Accept-Encoding':'gzip'})
@@ -117,13 +119,13 @@ class OverpassPool:
                 elif encoding not in ('','identity'):raise ValueError('unsupported_response_encoding')
                 if len(raw)>self.max_response:raise FetchDeferred('response_limit')
                 body=json.loads(raw)
-                if body.get('remark') or not isinstance(body.get('elements'),list):raise ValueError('incomplete_overpass_response')
+                if not isinstance(body,dict) or body.get('remark') or not isinstance(body.get('elements'),list):raise ValueError('incomplete_overpass_response')
                 if cancel:cancel()
                 self._mark(endpoint);return body['elements']
             except HTTPError as exc:
                 self._mark(endpoint,retry_after((exc.headers or {}).get('Retry-After')));errors.append('http');exc.close()
             except FetchDeferred:raise
-            except (OSError,ValueError,EOFError) as exc:
+            except (OSError,ValueError,EOFError,zlib.error) as exc:
                 self._mark(endpoint,30);errors.append(type(exc).__name__)
             finally:
                 with self.budget.lock:

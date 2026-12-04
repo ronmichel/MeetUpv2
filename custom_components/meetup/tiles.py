@@ -88,7 +88,7 @@ def records_key(records):
 class TileProvider:
     def __init__(self,disk,overpass=None,pbf=None,ttl=7*86400):
         self.disk=disk;self.overpass=overpass;self.pbf=pbf;self.ttl=ttl;self.repair_after={}
-    def get(self,key,*,cache_only=False,cancel=None,parallel=False):
+    def get(self,key,*,cache_only=False,cancel=None,parallel=False,deadline=None):
         if cancel:cancel()
         old=self.disk.read(key)
         # A local PBF is a data source, not a routing policy. Its coverage
@@ -113,18 +113,23 @@ class TileProvider:
         if cache_only or not self.overpass:return old
         try:
             kwargs={'parallel':True} if parallel else {}
+            if deadline is not None and hasattr(self.overpass,'parallelism'):kwargs['deadline']=deadline
             rec=TileRecord(key,tuple(self.overpass.tile(tile_bbox(key),cancel=cancel,**kwargs)),time.time(),'overpass')
             self.disk.write(rec);return rec
         except (OSError,ValueError):
             if old:return old
             raise
 
-    def get_many(self,keys,*,cache_only=False,cancel=None):
+    def get_many(self,keys,*,cache_only=False,cancel=None,deadline=None):
         keys=tuple(dict.fromkeys(keys))
-        workers=min(len(keys),getattr(self.overpass,'parallelism',1)) if not cache_only else 1
+        # Keep local PBF reads serial; only independent remote tiles need threads.
+        workers=min(len(keys),getattr(self.overpass,'parallelism',1)) if not cache_only and not self.pbf else 1
         def load(key):
+            if cancel:cancel()
+            if deadline is not None and time.monotonic()>=deadline:return key,None,'map_time_limit'
             try:
                 kwargs={'parallel':True} if workers>1 else {}
+                if deadline is not None:kwargs['deadline']=deadline
                 return key,self.get(key,cache_only=cache_only,cancel=cancel,**kwargs),None
             except (OSError,ValueError) as exc:return key,None,str(exc)
         if workers<=1:return tuple(map(load,keys))

@@ -96,6 +96,7 @@ class SearchEngine:
             return dict(status=state,route_available=True,estimate=False,travel_seconds=0.,individual_seconds=[0.]*len(positions),latitude=p[0],longitude=p[1],path_km=[0.]*len(positions),paths=[None]*len(positions),within_tolerance=True)
         if any(abs(p.point[0])>85.05112878 for p in positions):return dict(status='unsupported_geography',route_available=False)
         mark('map_acquisition')
+        expansion_deadline=monotonic()+25
         seeds={point_tile(p.point) for p in positions};max_area=max(max_area,sum(map(tile_area,seeds)))
         span=max(distance(a.point,b.point) for a in positions for b in positions)
         if self.map_span and span<self.map_span/3 and len(self.records)>8:
@@ -137,14 +138,15 @@ class SearchEngine:
             if old and (old.source=='pbf' or time()-old.fetched<=self.provider.ttl) and not changed_pbf:continue
             refresh.append(k)
             if changed_pbf:self.records.pop(k,None)
-        for k,r,error in self.provider.get_many(refresh,cache_only=cache_only,cancel=cancel):
+        refresh.sort(key=lambda k:(k not in seeds,k))
+        for k,r,error in self.provider.get_many(refresh,cache_only=cache_only,cancel=cancel,deadline=None if cache_only else expansion_deadline):
             if error:reason=error
             if r is not None:self.records[k]=r
             elif k not in self.records and k in seeds:missing.append(k)
         self.provider.disk.protect(seeds|set(self.records))
         if set(self.records)-initial_keys:self.map_span=max(self.map_span,span)
         if missing:return dict(status='waiting_for_osm_tiles',route_available=False,search_pending=True,missing_tiles=len(missing),reason=reason)
-        remaining=max(0,max_extensions);repair_budget=2;expansion_deadline=monotonic()+25
+        remaining=max(0,max_extensions);repair_budget=2
         previous=tuple(self.previous_vehicle.get(source_ids[i]) for i in mobile) if len(source_ids)==len(positions) else ()
         enabled=tuple(flags[i] and positions[i].mode in ('car','taxi') for i in mobile)
         session=TrafficSession(self.client.begin()) if any(enabled) and self.client is not None else None
@@ -165,7 +167,9 @@ class SearchEngine:
                     for x in record.elements:
                         identity=(x['type'],x['id']);prior=seen.setdefault(identity,(k,x))
                         if prior[1]!=x:conflicts.update((prior[0],k))
+                mark('map_repair')
                 for k in sorted(conflicts)[:repair_budget]:
+                    if monotonic()>=expansion_deadline:break
                     repair_budget-=1;r=self.provider.repair(k,cache_only=cache_only,cancel=cancel)
                     if r is not None:self.records[k]=r
                 self.activate(cancel)
@@ -282,7 +286,7 @@ class SearchEngine:
                 if area+tile_area(k)>max_area+1e-8:continue
                 remaining-=1;batch.append(k);area+=tile_area(k)
             self.provider.disk.protect(set(self.records)|set(batch))
-            for k,r,error in self.provider.get_many(batch,cache_only=cache_only,cancel=cancel):
+            for k,r,error in self.provider.get_many(batch,cache_only=cache_only,cancel=cancel,deadline=None if cache_only else expansion_deadline):
                 if error:reason=error
                 if r is None:continue
                 self.records[k]=r;loaded+=1;self.map_span=max(self.map_span,span)
