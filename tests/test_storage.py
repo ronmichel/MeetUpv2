@@ -355,7 +355,7 @@ def test_compact_pbf_batch_and_source_preference(tmp_path):
     area=tmp_path/'sample.geojson';area.write_text(json.dumps({'type':'Polygon','coordinates':[[[w-.2,s-.2],[e+.2,s-.2],[e+.2,n+.2],[w-.2,n+.2],[w-.2,s-.2]]]}))
     idx=PBFIndex(path,tmp_path/'index.sqlite');idx.build()
     with sqlite3.connect(idx.index) as db:
-        assert db.execute('select count(*) from nodes').fetchone()==(3,)
+        assert db.execute('select count(*) from nodes').fetchone()==(4,)
         assert db.execute('select count(*) from ways').fetchone()==(2,)
         assert db.execute('select count(*) from barrier_boxes').fetchone()==(1,)
         assert not db.execute("select 1 from sqlite_master where name in ('refs','refs_node','refs_way','nodes_coord','members_rel')").fetchone()

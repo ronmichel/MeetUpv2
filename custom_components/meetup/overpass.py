@@ -2,6 +2,7 @@
 from pathlib import Path
 from hashlib import sha256
 from threading import RLock
+from collections import deque
 from urllib.request import Request,urlopen
 from urllib.parse import urlencode,urlsplit
 from urllib.error import HTTPError
@@ -72,8 +73,11 @@ class OverpassPool:
     def __init__(self,endpoints,budget,timeout=18,max_response_mib=10):
         self.endpoints=tuple(endpoints);self.budget=budget;self.timeout=timeout;self.max_response=int(max_response_mib*1024*1024);self.state_path=budget.path.with_name('overpass-backoff.json')
         if not self.endpoints or any(urlsplit(x).scheme!='https' or not urlsplit(x).hostname or urlsplit(x).username or urlsplit(x).password for x in self.endpoints):raise ValueError('HTTPS Overpass endpoints required')
-        self.hosts={e:urlsplit(e).hostname for e in self.endpoints}
+        self.hosts={e:urlsplit(e).hostname for e in self.endpoints};self.attempts=deque(maxlen=20)
         with budget.lock:self.inflight=self._inflight.setdefault(str(budget.path.resolve()),set())
+    def recent_attempts(self):
+        with self.budget.lock:return list(self.attempts)
+
     def _available_hosts(self,state,now):
         return {self.hosts[e] for e in self.endpoints if self.hosts[e] not in self.inflight and state.get(sha256(e.encode()).hexdigest(),[0,0])[0]<=now}
     @property
@@ -116,20 +120,24 @@ class OverpassPool:
                 state=self._state();now=time.time()
                 if state.get(sha256(endpoint.encode()).hexdigest(),[0,0])[0]>now:continue
                 if host in self.inflight or len(self.inflight)>=2:busy=True;continue
-                try:reservation=self.budget.reserve(self.max_response+65537)
+                allowance=self.max_response+65537
+                if self.inflight or len(self._available_hosts(state,now))>1:allowance=min(allowance,max(1,self.budget.bytes_limit//2))
+                try:reservation=self.budget.reserve(allowance)
                 except FetchDeferred as exc:
                     if str(exc) in ('request_budget','download_budget') and self.inflight:raise FetchDeferred('overpass_busy') from None
                     raise
-                if self.inflight and reservation[1]<self.max_response+65537:
+                if self.inflight and reservation[1]<allowance:
                     self.budget.settle(reservation,0);raise FetchDeferred('overpass_busy')
                 self.inflight.add(host);attempted.add(host)
-            count=0;started=time.monotonic();outcome='cancelled'
+            count=0;started=time.monotonic();outcome='cancelled';content_type='unknown'
             try:
                 q=f'[out:json][timeout:{min(self.timeout,max(1,int(timeout)-2))}];'+query
                 req=Request(endpoint,data=urlencode({'data':q}).encode(),headers={'User-Agent':'MeetUpv2/0.1','Accept':'application/json','Accept-Encoding':'gzip'})
                 with urlopen(req,timeout=timeout) as r:
                     raw=bytearray()
                     headers=getattr(r,'headers',{})
+                    mime=headers.get('Content-Type','').split(';',1)[0].strip().lower()
+                    content_type=mime if mime in ('application/json','text/html','text/plain','application/xml','text/xml','application/octet-stream') else 'other' if mime else 'unknown'
                     encoding=headers.get('Content-Encoding','').lower()
                     length=headers.get('Content-Length')
                     length=int(length) if length and length.isdigit() else None
@@ -154,9 +162,14 @@ class OverpassPool:
                 elif encoding not in ('','identity'):raise ValueError('unsupported_response_encoding')
                 if len(raw)>self.max_response:raise FetchDeferred('response_limit')
                 body=json.loads(raw)
-                if not isinstance(body,dict) or body.get('remark') or not isinstance(body.get('elements'),list):
-                    outcome='remark' if isinstance(body,dict) and body.get('remark') else 'invalid_response'
+                if isinstance(body,dict) and body.get('remark'):
+                    remark=str(body['remark']).lower()
+                    if any(x in remark for x in ('timed out','timeout','out of memory','memory limit','run out of memory')):
+                        outcome='resource_remark'
+                        if multi:oversized=True;timed_out.append(endpoint);continue
+                    else:outcome='remark'
                     raise ValueError('incomplete_overpass_response')
+                if not isinstance(body,dict) or not isinstance(body.get('elements'),list):raise FetchDeferred('incomplete_overpass_response')
                 # A successful HTTP exchange is not enough: validate closure first.
                 result=slice_tiles(body['elements'],keys)
                 for peer in timed_out:self._mark(peer,30)
@@ -166,28 +179,26 @@ class OverpassPool:
                 retry=(exc.headers or {}).get('Retry-After')
                 if code==400:
                     exc.close();raise FetchDeferred('overpass_query_error') from exc
-                if code in (502,503,504) and not retry and multi:
+                if code==504 and not retry and multi:
                     oversized=True;timed_out.append(endpoint)
                 else:self._mark(endpoint,retry_after(retry))
                 failed=True;exc.close()
             except FetchDeferred as exc:
                 outcome=str(exc)
                 if outcome in ('response_limit','request_budget','download_budget','overpass_busy','map_time_limit','budget_ledger_error'):raise
-                if multi:oversized=True
-                else:self._mark(endpoint,30);failed=True
+                self._mark(endpoint,30);failed=True
             except (OSError,ValueError,EOFError,zlib.error,HTTPException,KeyError,TypeError) as exc:
                 if outcome=='cancelled':outcome=type(exc).__name__
                 if deadline is not None and time.monotonic()>=deadline:raise FetchDeferred('map_time_limit') from exc
-                if multi:
-                    oversized=True;timed_out.append(endpoint)
-                else:self._mark(endpoint,30)
-                failed=True
+                self._mark(endpoint,30);failed=True
             finally:
                 with self.budget.lock:
                     try:self.budget.settle(reservation,count)
                     finally:self.inflight.discard(host)
+                    elapsed=time.monotonic()-started
+                    self.attempts.append(dict(mirror=self.endpoints.index(endpoint)+1,outcome=outcome,content_type=content_type,wire_bytes=count,seconds=round(elapsed,3),tiles=len(keys)))
                 if outcome not in ('ok','cancelled','map_time_limit','download_budget','overpass_busy'):
-                    _LOGGER.warning('Overpass request: host=%s, outcome=%s, wire_bytes=%d, seconds=%.3f',host,outcome,count,time.monotonic()-started)
+                    _LOGGER.warning('Overpass request: mirror=%d, outcome=%s, content_type=%s, wire_bytes=%d, seconds=%.3f',self.endpoints.index(endpoint)+1,outcome,content_type,count,elapsed)
         raise FetchDeferred('response_limit' if oversized else 'overpass_busy' if busy else 'overpass_unavailable' if failed else 'overpass_cooldown')
 
 
@@ -201,11 +212,12 @@ def slice_tiles(elements,keys):
         k=element['id'];old=table.get(k)
         if old is not None and routing_element(old)!=routing_element(element):raise FetchDeferred('conflicting_batch_element')
         table[k]=element
+    if any(not isinstance(way.get('nodes'),list) for way in ways.values()) or any(not isinstance(r.get('members'),list) for r in relations.values()):raise FetchDeferred('incomplete_overpass_response')
     coords={i:(n['lon'],n['lat']) for i,n in nodes.items()}
-    try:geometry={i:tuple(coords[n] for n in way['nodes']) for i,way in ways.items()}
+    try:geometry={i:tuple(coords[n] for n in way.get('nodes',())) for i,way in ways.items()}
     except KeyError as exc:raise FetchDeferred('incomplete_overpass_response') from exc
     # Index relation member ways once; every tile uses the same closure rule.
-    members={i:{m['ref'] for m in r['members'] if m['type']=='way'} for i,r in relations.items()}
+    members={i:{m['ref'] for m in r.get('members',()) if m['type']=='way'} for i,r in relations.items()}
     if any(not ids<=ways.keys() for ids in members.values()):raise FetchDeferred('incomplete_overpass_response')
     candidates={}
     for i,points in geometry.items():
@@ -227,9 +239,9 @@ def slice_tiles(elements,keys):
             if any(map(inside,points)) or any(hits(a,b) for a,b in zip(points,points[1:])):selected.add(i)
         highways={i for i in selected if ways[i].get('tags',{}).get('highway') in HIGHWAYS}
         rels={i for i,ids in members.items() if ids&highways}
-        refs={m['ref'] for i in rels for m in relations[i]['members'] if m['type']=='node'}
+        refs={m['ref'] for i in rels for m in relations[i].get('members',()) if m['type']=='node'}
         selected.update(*(members[i] for i in rels))
-        refs.update(n for i in selected for n in ways[i]['nodes'])
+        refs.update(n for i in selected for n in ways[i].get('nodes',()))
         refs.update(i for i,p in barrier_nodes if inside(p))
         if not refs<=nodes.keys():raise FetchDeferred('incomplete_overpass_response')
         output[key]=tuple([nodes[i] for i in refs]+[ways[i] for i in selected]+[relations[i] for i in rels])
