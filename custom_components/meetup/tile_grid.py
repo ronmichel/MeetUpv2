@@ -101,3 +101,57 @@ class Coverage:
 def strictly_covered(p,keys,margin=2e-6):
     """All cells touching a coordinate's small angular neighborhood."""
     return all(point_tile((p[0]+a,p[1]+b)) in keys for a in (-margin,margin) for b in (-margin,margin))
+
+
+def segment_hits(a,b,bbox):
+    s,w,n,e=bbox
+    # Liang-Barsky rectangle clipping, including tangencies.
+    t0,t1=0.,1.;dx=b[0]-a[0];dy=b[1]-a[1]
+    for p,q in ((-dx,a[0]-w),(dx,e-a[0]),(-dy,a[1]-s),(dy,n-a[1])):
+        if p==0:
+            if q<0:return False
+        else:
+            t=q/p
+            if p<0:t0=max(t0,t)
+            else:t1=min(t1,t)
+            if t0>t1:return False
+    return True
+
+
+
+def cluster_bbox(keys):
+    boxes=[tile_bbox(k) for k in keys]
+    return min(b[0] for b in boxes),min(b[1] for b in boxes),max(b[2] for b in boxes),max(b[3] for b in boxes)
+
+
+def tile_clusters(keys,max_tiles=12):
+    """Greedy ranked rectangles; limit downloaded area and avoid dateline wrap."""
+    pending=list(dict.fromkeys(keys))
+    while pending:
+        group=[pending.pop(0)]
+        for k in pending[:]:
+            cells=group+[k]
+            ys,xs=zip(*cells)
+            area=(max(ys)-min(ys)+1)*(max(xs)-min(xs)+1)
+            if area<=max_tiles and area<=1.3*len(cells):
+                group.append(k);pending.remove(k)
+        yield tuple(group)
+
+
+def corridor(points,limit=24):
+    """Small connected warm-start hint, independent of the tile provider."""
+    if not points:return ()
+    tree=[points[0]];pending=list(points[1:]);keys=dict.fromkeys(map(point_tile,points))
+    while pending and len(keys)<limit:
+        a,b=min(((a,b) for a in tree for b in pending),key=lambda ab:distance(*ab))
+        pending.remove(b);tree.append(b)
+        prev=point_tile(a);length=distance(a,b)
+        # Bound sampling by the smaller local tile width, including high latitudes.
+        step=max(1.,min(sqrt(tile_area(point_tile(p)))*1000 for p in (a,b))/2)
+        count=max(1,ceil(length/step))
+        for i in range(1,count+1):
+            y,x=point_tile(interpolate(a,b,i/count));py,px=prev
+            if y!=py and x!=px:keys.setdefault((y,px),None)
+            keys.setdefault((y,x),None);prev=y,x
+            if len(keys)>=limit:return tuple(keys)[:limit]
+    return tuple(keys)
