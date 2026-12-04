@@ -189,8 +189,8 @@ class OverpassPool:
                 self._mark(endpoint,30);failed=True
             except (OSError,ValueError,EOFError,zlib.error,HTTPException,KeyError,TypeError) as exc:
                 if outcome=='cancelled':outcome=type(exc).__name__
-                if deadline is not None and time.monotonic()>=deadline:raise FetchDeferred('map_time_limit') from exc
                 self._mark(endpoint,30);failed=True
+                if deadline is not None and time.monotonic()>=deadline:raise FetchDeferred('map_time_limit') from exc
             finally:
                 with self.budget.lock:
                     try:self.budget.settle(reservation,count)
