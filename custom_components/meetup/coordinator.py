@@ -90,11 +90,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if self.settings.get('pbf_path'):
             def resolve(path):return Path(path) if Path(path).is_absolute() else Path(self.hass.config.path(path))
             try:
-                path=resolve(self.settings['pbf_path']);coverage=resolve(self.settings['pbf_coverage']) if self.settings.get('pbf_coverage') else None
+                path=resolve(self.settings['pbf_path'])
                 default='/media/meetup' if Path('/media').is_dir() else self.hass.config.path('meetup_cache')
                 directory=resolve(self.settings.get('pbf_index_dir') or default)
-                name=sha256((str(path.resolve())+'\0'+str(coverage.resolve() if coverage else '')).encode()).hexdigest()[:16]
-                pbf=PBFIndex(path,directory/f'pbf-{name}.sqlite',coverage);pbf.start()
+                name=sha256((str(path.resolve())+'\0').encode()).hexdigest()[:16]
+                pbf=PBFIndex(path,directory/f'pbf-{name}.sqlite');pbf.start()
             except (OSError,ValueError):_LOGGER.warning('Local PBF unavailable; using Overpass fallback')
         endpoints=overpass_endpoints(self.settings.get('overpass_url'),self.settings.get('overpass_fallbacks','auto'))
         pool=OverpassPool(endpoints,Budget(root/'overpass-budget.json',int(self.settings.get('overpass_requests',60)),int(self.settings.get('overpass_mib',50))*1024*1024),max_response_mib=self.settings.get('max_response_mib',10))

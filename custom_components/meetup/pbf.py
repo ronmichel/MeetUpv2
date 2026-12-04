@@ -252,12 +252,11 @@ class PBFIndex:
     _lock=Lock()
     _building=set()
     _retry={}
-    def __init__(self,pbf,index,coverage=None):
+    def __init__(self,pbf,index):
         self.pbf=Path(pbf);self.index=Path(index);self.pbf.stat()
-        if not coverage:
-            stem=self.pbf.name.removesuffix('.osm.pbf').removesuffix('.pbf')
-            names=(stem,stem.removesuffix('-latest'))
-            coverage=next((self.pbf.with_name(n+ext) for n in names for ext in ('.geojson','.poly','.json') if self.pbf.with_name(n+ext).is_file()),None)
+        stem=self.pbf.name.removesuffix('.osm.pbf').removesuffix('.pbf')
+        names=(stem,stem.removesuffix('-latest'))
+        coverage=next((self.pbf.with_name(n+ext) for n in names for ext in ('.geojson','.poly','.json') if self.pbf.with_name(n+ext).is_file()),None)
         if not coverage:raise ValueError('PBF coverage sidecar missing')
         self.coverage=Path(coverage);self._coverage_digest=None;self._coverage_stat=None;self._cancel=Event()
         self._refresh_coverage()

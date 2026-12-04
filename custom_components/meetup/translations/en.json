@@ -14,7 +14,6 @@
           "refresh_seconds": "Refresh interval (s)",
           "movement_m": "Movement threshold (m)",
           "pbf_path": "Local OSM PBF path",
-          "pbf_coverage": "Coverage polygon path",
           "tomtom_key": "TomTom API key",
           "overpass_requests": "Overpass requests per 24 hours",
           "overpass_mib": "Overpass download budget per 24 hours (MiB)",
@@ -38,7 +37,7 @@
       }
     },
     "error": {
-      "invalid_sources": "Select up to four distinct external sources. A coverage polygon requires a PBF file.",
+      "invalid_sources": "Select up to four distinct external sources.",
       "invalid_endpoint": "Overpass endpoints must be valid HTTPS URLs without embedded credentials.",
       "traffic_account_conflict": "Entries sharing a TomTom key must use identical monthly limits and billing days."
     }
@@ -57,7 +56,6 @@
           "refresh_seconds": "Refresh interval (s)",
           "movement_m": "Movement threshold (m)",
           "pbf_path": "Local OSM PBF path",
-          "pbf_coverage": "Coverage polygon path",
           "tomtom_key": "TomTom API key",
           "overpass_requests": "Overpass requests per 24 hours",
           "overpass_mib": "Overpass download budget per 24 hours (MiB)",
@@ -81,7 +79,7 @@
       }
     },
     "error": {
-      "invalid_sources": "Select up to four distinct external sources. A coverage polygon requires a PBF file.",
+      "invalid_sources": "Select up to four distinct external sources.",
       "invalid_endpoint": "Overpass endpoints must be valid HTTPS URLs without embedded credentials.",
       "traffic_account_conflict": "Entries sharing a TomTom key must use identical monthly limits and billing days."
     }

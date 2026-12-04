@@ -58,8 +58,8 @@ def test_real_pbf_binary_full_way_and_coverage(tmp_path):
     block=field(1,stringtable)+field(2,field(2,dense)+field(3,way))
     path=tmp_path/'sample.osm.pbf';path.write_bytes(blob(b'OSMHeader',field(4,b'OsmSchema-V0.6')+field(4,b'DenseNodes'))+blob(b'OSMData',block))
     polygon=[[[w-.1,s-.1],[e+.1,s-.1],[e+.1,n+.1],[w-.1,n+.1],[w-.1,s-.1]]]
-    coverage=tmp_path/'area.geojson';coverage.write_text(json.dumps({'type':'Polygon','coordinates':polygon}))
-    idx=PBFIndex(path,tmp_path/'index.sqlite',coverage);assert idx.covers((s,w,n,e))
+    coverage=tmp_path/'sample.geojson';coverage.write_text(json.dumps({'type':'Polygon','coordinates':polygon}))
+    idx=PBFIndex(path,tmp_path/'index.sqlite');assert idx.covers((s,w,n,e))
     elements=list(idx.tile((s,w,n,e)));assert {x['id'] for x in elements}=={1,2,100};assert idx.ready()
     assert any(x['id']==2 and x['lon']>e for x in elements)
     assert compile_network(elements).clean
@@ -137,8 +137,8 @@ def test_pbf_cancel_and_connection_lifecycle(tmp_path,monkeypatch):
     from custom_components.meetup import pbf
     import sqlite3
     path=tmp_path/'sample.pbf';path.write_bytes(blob(b'OSMHeader',field(4,b'OsmSchema-V0.6')))
-    area=tmp_path/'area.poly';area.write_text('area\n1\n0 0\n1 0\n1 1\n0 1\nEND\nEND\n')
-    idx=PBFIndex(path,tmp_path/'index.sqlite',area)
+    area=tmp_path/'sample.poly';area.write_text('area\n1\n0 0\n1 0\n1 1\n0 1\nEND\nEND\n')
+    idx=PBFIndex(path,tmp_path/'index.sqlite')
     connections=[];connect=sqlite3.connect
     def track(*args,**kw):
         db=connect(*args,**kw);connections.append(db);return db
@@ -310,8 +310,8 @@ def test_pbf_filters_only_irrelevant_restrictions_and_preserves_fail_closed(tmp_
     real=relation(302,[3,12],[4,13])
     def block(rels):return field(1,st)+field(2,field(2,dense)+field(3,way)+b''.join(field(4,r) for r in rels))
     path=tmp_path/'sample.pbf';path.write_bytes(blob(b'OSMData',block([bicycle,exempt])))
-    coverage=tmp_path/'area.poly';coverage.write_text('area\n1\n0 0\n1 0\n1 1\n0 1\nEND\nEND\n')
-    idx=PBFIndex(path,tmp_path/'index.sqlite',coverage)
+    coverage=tmp_path/'sample.poly';coverage.write_text('area\n1\n0 0\n1 0\n1 1\n0 1\nEND\nEND\n')
+    idx=PBFIndex(path,tmp_path/'index.sqlite')
     assert {x['id'] for x in idx.tile((.4,.4,.6,.6))}=={1,2,100}
     assert [r['id'] for r in primitive(block([bicycle,exempt,real]),{4})]==[302]
     assert car_restriction({'type':'restriction','restriction:motor_vehicle':'only_right_turn'})
@@ -352,8 +352,8 @@ def test_compact_pbf_batch_and_source_preference(tmp_path):
     way=field(1,100)+field(2,pack([1,5]))+field(3,pack([2,6]))+field(8,pack([zz(1),zz(1)]))
     irrelevant=field(1,101)+field(2,pack([1]))+field(3,pack([7]))+field(8,pack([zz(4),zz(1)]))
     path=tmp_path/'sample.pbf';path.write_bytes(blob(b'OSMData',field(1,st)+field(2,field(2,dense)+field(3,way)+field(3,irrelevant))))
-    area=tmp_path/'area.geojson';area.write_text(json.dumps({'type':'Polygon','coordinates':[[[w-.2,s-.2],[e+.2,s-.2],[e+.2,n+.2],[w-.2,n+.2],[w-.2,s-.2]]]}))
-    idx=PBFIndex(path,tmp_path/'index.sqlite',area);idx.build()
+    area=tmp_path/'sample.geojson';area.write_text(json.dumps({'type':'Polygon','coordinates':[[[w-.2,s-.2],[e+.2,s-.2],[e+.2,n+.2],[w-.2,n+.2],[w-.2,s-.2]]]}))
+    idx=PBFIndex(path,tmp_path/'index.sqlite');idx.build()
     with sqlite3.connect(idx.index) as db:
         assert db.execute('select count(*) from nodes').fetchone()==(3,)
         assert db.execute('select count(*) from ways').fetchone()==(1,)
@@ -382,9 +382,16 @@ def test_pbf_restriction_via_node_closure(tmp_path):
         return field(1,i)+field(2,pack([1]))+field(3,pack([2]))+field(8,pack([zz(refs[0]),zz(refs[1]-refs[0])]))
     def rel(via):
         return field(1,300)+field(2,pack([3,4]))+field(3,pack([4,5]))+field(8,pack([6,7,8]))+field(9,pack([zz(100),zz(via-100),zz(101-via)]))+field(10,pack([1,0,1]))
-    path=tmp_path/'sample.pbf';area=tmp_path/'area.poly';area.write_text('area\n1\n0 0\n1 0\n1 1\n0 1\nEND\nEND\n')
+    path=tmp_path/'sample.pbf';area=tmp_path/'sample.poly';area.write_text('area\n1\n0 0\n1 0\n1 1\n0 1\nEND\nEND\n')
     def write(via):path.write_bytes(blob(b'OSMData',field(1,st)+field(2,field(2,dense)+field(3,way(100,[1,2]))+field(3,way(101,[2,3]))+field(4,rel(via)))))
-    write(4);idx=PBFIndex(path,tmp_path/'index.sqlite',area)
+    write(4);idx=PBFIndex(path,tmp_path/'index.sqlite')
     assert {x['id'] for x in idx.tile((.4,.4,.6,.6))}=={1,2,3,4,100,101,300}
     write(5)
     with pytest.raises(ValueError,match='incomplete_restriction_members'):list(idx.tile((.4,.4,.6,.6)))
+
+
+def test_pbf_auto_sidecar_latest_name(tmp_path):
+    path=tmp_path/'bayern-latest.osm.pbf';path.write_bytes(b'')
+    with pytest.raises(ValueError,match='PBF coverage sidecar missing'):PBFIndex(path,tmp_path/'index.sqlite')
+    area=tmp_path/'bayern.poly';area.write_text('area\n1\n0 0\n1 0\n1 1\n0 1\nEND\nEND\n')
+    assert PBFIndex(path,tmp_path/'index.sqlite').covers((.2,.2,.3,.3))
