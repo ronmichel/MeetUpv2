@@ -1,5 +1,6 @@
 """Offline regression tests for actual multi-tile Overpass requests."""
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from threading import Barrier, Lock
 from urllib.error import HTTPError
@@ -100,15 +101,20 @@ def test_504_split_and_persist(tmp_path,monkeypatch):
 
 def test_two_rectangles_use_distinct_hosts(tmp_path,monkeypatch):
     barrier=Barrier(2);lock=Lock();calls=[]
+    budget=overpass.Budget(tmp_path/'budget.json',2,1024)
+    payload=gzip.compress(b'{"elements":[]}')
     def request(req,**kw):
         with lock:calls.append(req.full_url)
         barrier.wait(timeout=3)
-        return Response(b'{"elements":[]}')
+        rows=json.loads(budget.path.read_text())
+        assert len(rows)==2 and sum(r[1] for r in rows)<=budget.bytes_limit
+        return Response(payload,'gzip')
     monkeypatch.setattr(overpass,'urlopen',request)
-    provider=TileProvider(TileDisk(tmp_path),overpass.OverpassPool(URLS,overpass.Budget(tmp_path/'budget.json')))
+    provider=TileProvider(TileDisk(tmp_path),overpass.OverpassPool(URLS,budget))
     keys=KEYS+((Y,X+20),(Y,X+21))
     assert all(record is not None and error is None for _,record,error in provider.get_many(keys))
     assert sorted(calls)==sorted(URLS)
+    assert sum(r[1] for r in json.loads(budget.path.read_text()))==2*len(payload)
 
 
 def test_budget_growth_does_not_consume_request(tmp_path):
@@ -196,3 +202,92 @@ def test_http_read_can_grow_beyond_initial_reservation(tmp_path,monkeypatch):
     assert pool.tile((0,0,1,1))==[]
     rows=json.loads(budget.path.read_text())
     assert len(rows)==1 and rows[0][1]==len(payload)
+
+
+def test_shared_pool_host_limit(tmp_path,monkeypatch):
+    from threading import Event
+    budget=overpass.Budget(tmp_path/'budget.json')
+    a=overpass.OverpassPool(URLS[:1],budget)
+    b=overpass.OverpassPool(URLS[:1],overpass.Budget(budget.path))
+    started=Event();release=Event()
+    def open_(req,**kw):
+        started.set();assert release.wait(3)
+        return Response(b'{"elements":[]}')
+    monkeypatch.setattr(overpass,'urlopen',open_)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future=executor.submit(a.tile,(0,0,1,1))
+        assert started.wait(3)
+        try:
+            with pytest.raises(overpass.FetchDeferred,match='overpass_busy'):b.tile((1,1,2,2))
+        finally:release.set()
+        assert future.result()==[]
+    assert not a.inflight
+
+
+def test_single_healthy_host_loads_all_tiles(tmp_path,monkeypatch):
+    pool=overpass.OverpassPool(URLS,overpass.Budget(tmp_path/'budget.json',5,1024))
+    pool._mark(URLS[0],120)
+    seen=[]
+    def open_(req,**kw):
+        seen.append(req.full_url)
+        return Response(b'{"elements":[]}')
+    monkeypatch.setattr(overpass,'urlopen',open_)
+    provider=TileProvider(TileDisk(tmp_path),pool)
+    keys=tuple((Y,X+20*i) for i in range(3))
+    assert pool.parallelism==1
+    assert all(record is not None and error is None for _,record,error in provider.get_many(keys))
+    assert seen==[URLS[1]]*3
+
+
+def test_peer_failure_does_not_drop_queued_tiles(tmp_path,monkeypatch):
+    from threading import Event
+    entered=Barrier(2);failed=Event();lock=Lock();seen=[]
+    pool=overpass.OverpassPool(URLS,overpass.Budget(tmp_path/'budget.json',8,4096))
+    original=pool._mark
+    def mark(endpoint,delay=None):
+        original(endpoint,delay)
+        if endpoint==URLS[0] and delay is not None:failed.set()
+    monkeypatch.setattr(pool,'_mark',mark)
+    def open_(req,**kw):
+        with lock:
+            seen.append(req.full_url);first=len(seen)<=2
+        if first:entered.wait(timeout=3)
+        if req.full_url==URLS[0]:raise HTTPError(req.full_url,429,'busy',{'Retry-After':'120'},BytesIO())
+        if first:assert failed.wait(3)
+        return Response(b'{"elements":[]}')
+    monkeypatch.setattr(overpass,'urlopen',open_)
+    provider=TileProvider(TileDisk(tmp_path),pool)
+    keys=tuple((Y,X+20*i) for i in range(4))
+    assert all(record is not None and error is None for _,record,error in provider.get_many(keys))
+    assert seen.count(URLS[0])==1 and seen.count(URLS[1])==4
+
+
+def test_partial_timeout_charges_only_received_and_uncertain_block(tmp_path,monkeypatch):
+    budget=overpass.Budget(tmp_path/'budget.json',5,1024*1024)
+    pool=overpass.OverpassPool(URLS,budget)
+    class Interrupted(Response):
+        calls=0
+        def read(self,size=-1):
+            self.calls+=1
+            if self.calls==1:return b'x'*1024
+            raise TimeoutError('partial read')
+    payload=b'{"elements":[]}'
+    monkeypatch.setattr(overpass,'urlopen',lambda req,**kw:Interrupted(b'') if req.full_url==URLS[0] else Response(payload))
+    assert pool.tile((0,0,1,1))==[]
+    rows=json.loads(budget.path.read_text())
+    assert len(rows)==2 and rows[0][1]==1024+65536 and rows[1][1]==len(payload)
+    assert not pool.inflight
+
+
+def test_cooldown_does_not_block_healthy_host(tmp_path,monkeypatch):
+    budget=overpass.Budget(tmp_path/'budget.json',5,1024)
+    pool=overpass.OverpassPool(URLS,budget);seen=[]
+    def open_(req,**kw):
+        seen.append(req.full_url)
+        if req.full_url==URLS[0]:raise HTTPError(req.full_url,429,'busy',{'Retry-After':'120'},BytesIO())
+        return Response(b'{"elements":[]}')
+    monkeypatch.setattr(overpass,'urlopen',open_)
+    assert pool.tile((0,0,1,1))==[]
+    assert pool.tile((1,1,2,2))==[]
+    assert seen==[URLS[0],URLS[1],URLS[1]]
+    assert not pool.inflight
