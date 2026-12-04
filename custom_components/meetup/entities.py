@@ -104,7 +104,7 @@ class SlotSelect(Base,SelectEntity):
         c=self.coordinator
         if self.kind=='sources':
             registry=er.async_get(c.hass)
-            return [UNASSIGNED]+sorted({s.entity_id for s in c.hass.states.async_all() if s.domain in ('person','device_tracker','zone') and not ((entry:=registry.async_get(s.entity_id)) and entry.platform==DOMAIN) and (s.entity_id==c.slots[self.i] or s.entity_id not in c.slots)}|({c.slots[self.i]}-{UNASSIGNED}))
+            return [UNASSIGNED]+sorted({s.entity_id for s in c.hass.states.async_all() if s.domain in ('person','device_tracker','zone') and not ((entry:=registry.async_get(s.entity_id)) and entry.platform==DOMAIN) and (s.entity_id==c.slots[self.i] or s.entity_id not in c.slots[:c.count])}|({c.slots[self.i]}-{UNASSIGNED}))
         return ['stationary'] if c.slots[self.i].startswith('zone.') else ['stationary','walking','car','taxi']
     @property
     def available(self):return self.active and (self.kind=='sources' or self.coordinator.slots[self.i]!=UNASSIGNED)
