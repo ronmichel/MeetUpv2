@@ -129,7 +129,7 @@ def cluster_bbox(keys):
     return s,w,n,e
 
 
-def tile_clusters(keys,max_tiles=12):
+def tile_clusters(keys,max_tiles=4):
     """Ranked non-overlapping rectangles, at least half requested cells."""
     pending=dict.fromkeys(keys);used=set()
     while pending:

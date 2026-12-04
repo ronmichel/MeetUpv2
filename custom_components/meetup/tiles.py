@@ -122,11 +122,11 @@ class TileProvider:
         if record is None and error:raise ValueError(error)
         return record
 
-    def _remote(self,keys,*,cancel=None,deadline=None,version='',retry=False):
+    def _remote(self,keys,*,cancel=None,deadline=None,version=''):
         if deadline is not None and time.monotonic()>=deadline:raise ValueError('map_time_limit')
         keys=tuple(keys)
         extras=tuple(k for k in rectangle(keys) if k not in keys and not self.disk.path(k).exists())
-        data=self.overpass.fetch_batch(keys+extras,cancel=cancel,deadline=deadline,retry=retry)
+        data=self.overpass.fetch_batch(keys+extras,cancel=cancel,deadline=deadline)
         fetched=time.time();records=[]
         for key in keys:
             record=TileRecord(key,tuple(data[key]),fetched,'overpass',version)
@@ -151,15 +151,15 @@ class TileProvider:
         if not missing:return tuple(rows[k] for k in keys)
         groups=list(tile_clusters(missing))
         workers=min(len(groups),self.overpass.parallelism)
-        def load(group,split=True):
+        def load(group):
             if cancel:cancel()
-            try:return [(r.key,r,None) for r in self._remote(group,cancel=cancel,deadline=deadline,retry=not split)]
+            try:return [(r.key,r,None) for r in self._remote(group,cancel=cancel,deadline=deadline)]
             except (OSError,ValueError) as exc:
                 reason=str(exc)
-                if reason=='response_limit' and split and len(group)>1:
+                if reason=='response_limit' and len(group)>1:
                     axis=max(range(2),key=lambda j:max(k[j] for k in group)-min(k[j] for k in group))
                     ordered=sorted(group,key=lambda k:k[axis]);mid=len(ordered)//2
-                    return load(ordered[:mid],False)+load(ordered[mid:],False)
+                    return load(ordered[:mid])+load(ordered[mid:])
                 return [(k,missing[k],None if missing[k] is not None else reason) for k in group]
         if workers>1:
             with ThreadPoolExecutor(max_workers=workers) as pool:

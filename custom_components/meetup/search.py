@@ -4,7 +4,7 @@ from math import inf
 from time import monotonic
 from .tile_grid import Coverage,SAFETY,point_tile,tile_bbox,tile_area,distance,corridor
 from .tiles import records_key
-from .csr_graph import compile_network
+from .csr_graph import compile_network,routing_element
 from .connector import ConnectorGuard
 from .snapping import make_source,walking_component,recovery_walk_roots,SnapError
 from .zone_approach import prepare_target
@@ -83,7 +83,7 @@ class SearchEngine:
         self.provider.disk.protect(set(self.records)|set(keys))
         loaded=0;reason=None
         for key,record,error in self.provider.get_many(keys,cache_only=cache_only,cancel=cancel,deadline=deadline):
-            if error:reason=error
+            if error and (not reason or error not in ('overpass_cooldown','overpass_busy','map_time_limit')):reason=error
             if record is not None:self.records[key]=record;loaded+=1
         self.provider.disk.protect(self.records)
         return loaded,reason
@@ -99,7 +99,7 @@ class SearchEngine:
             return dict(status=state,route_available=True,estimate=False,travel_seconds=0.,individual_seconds=[0.]*len(positions),latitude=p[0],longitude=p[1],path_km=[0.]*len(positions),paths=[None]*len(positions),within_tolerance=True)
         if any(abs(p.point[0])>85.05112878 for p in positions):return dict(status='unsupported_geography',route_available=False)
         mark('map_acquisition')
-        expansion_deadline=inf if cache_only else monotonic()+25
+        expansion_deadline=inf if cache_only else monotonic()+45
         seeds={point_tile(p.point) for p in positions};max_area=max(max_area,sum(map(tile_area,seeds)))
         span=max(distance(a.point,b.point) for a in positions for b in positions)
         if self.map_span and span<self.map_span/3 and len(self.records)>8:
@@ -132,7 +132,7 @@ class SearchEngine:
         _,reason=self._acquire(refresh,cache_only=cache_only,cancel=cancel,deadline=expansion_deadline)
         if set(self.records)-initial_keys:self.map_span=max(self.map_span,span)
         missing=seeds-self.records.keys()
-        if missing:return dict(status='waiting_for_osm_tiles',route_available=False,search_pending=True,missing_tiles=len(missing),reason=reason)
+        if missing:return dict(status='waiting_for_osm_budget' if reason in ('request_budget','download_budget') else 'waiting_for_osm_tiles',route_available=False,search_pending=True,missing_tiles=len(missing),loaded_tiles=len(self.records),map_reason=reason)
         remaining=max(0,max_extensions);repair_budget=2
         previous=tuple(self.previous_vehicle.get(source_ids[i]) for i in mobile) if len(source_ids)==len(positions) else ()
         enabled=tuple(flags[i] and positions[i].mode in ('car','taxi') for i in mobile)
@@ -152,7 +152,7 @@ class SearchEngine:
                 seen={};conflicts=set()
                 for k,record in self.records.items():
                     for x in record.elements:
-                        identity=(x['type'],x['id']);prior=seen.setdefault(identity,(k,x))
+                        x=routing_element(x);identity=(x['type'],x['id']);prior=seen.setdefault(identity,(k,x))
                         if prior[1]!=x:conflicts.update((prior[0],k))
                 mark('map_repair')
                 for k in sorted(conflicts)[:repair_budget]:
@@ -274,11 +274,13 @@ class SearchEngine:
                 remaining-=1;batch.append(k);area+=tile_area(k)
             loaded,error=self._acquire(batch,cache_only=cache_only,cancel=cancel,deadline=expansion_deadline)
             if not loaded:
-                reason=error or reason or 'osm_unavailable';blocked=True;continue
+                if not reason or error not in (None,'overpass_cooldown','overpass_busy','map_time_limit'):reason=error or reason or 'osm_unavailable'
+                blocked=True;continue
             self.map_span=max(self.map_span,span);reason=None
         coverage=Coverage(frozenset(self.records))
         common=dict(map_cache_expired=any(r.source!='pbf' and not self.provider.current(r) for r in self.records.values()),search_pending=pending,search_area_km2=coverage.area,loaded_tiles=len(self.records),clean=self.network.clean,map_issues=self.network.issues,map_deferred=optional_stop,map_reason=reason,traffic_map_deferred=reason=='traffic_map_deferred')
         if result is None:
+            if reason in ('request_budget','download_budget'):return dict(status='waiting_for_osm_budget',route_available=False,**common)
             if traffic is not None:return dict(status='traffic_route_unavailable',traffic_reason=traffic.reason,route_available=False,**common)
             return dict(status='search_area_exhausted' if optional_stop else 'no_common_path' if not pending else 'waiting_for_osm_tiles',route_available=False,**common)
         mark('finalize')
