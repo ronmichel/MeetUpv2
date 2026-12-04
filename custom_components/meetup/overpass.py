@@ -7,10 +7,12 @@ from urllib.parse import urlencode,urlsplit
 from urllib.error import HTTPError
 from email.utils import parsedate_to_datetime
 from datetime import timezone
-import gzip,io,json,time,zlib
+import gzip,io,json,time,zlib,logging
 from .tiles import atomic_write,canonical
 from .tile_grid import cluster_bbox,tile_bbox,segment_hits
 from .csr_graph import ROADS,FOOT,BARRIERS
+
+_LOGGER=logging.getLogger(__name__)
 
 HIGHWAYS=frozenset(ROADS)|FOOT
 HIGHWAY_RE='|'.join(sorted(HIGHWAYS))
@@ -149,7 +151,7 @@ class OverpassPool:
                     if str(exc)=='download_budget' and self.inflight:raise FetchDeferred('overpass_busy') from None
                     raise
                 self.inflight.add(host);attempted.add(host)
-            count=0
+            count=0;started=time.monotonic();outcome='cancelled'
             try:
                 req=Request(endpoint,data=urlencode({'data':query}).encode(),headers={'User-Agent':'MeetUpv2/0.1','Accept':'application/json','Accept-Encoding':'gzip'})
                 with urlopen(req,timeout=min(self.timeout+3,max(.1,deadline-time.monotonic())) if deadline is not None else self.timeout+3) as r:
@@ -189,9 +191,9 @@ class OverpassPool:
                 if not isinstance(body,dict) or body.get('remark') or not isinstance(body.get('elements'),list):raise ValueError('incomplete_overpass_response')
                 # A healthy mirror succeeded at the same size: avoid the slow one next time.
                 for peer in timed_out:self._mark(peer,30)
-                self._mark(endpoint);return body['elements']
+                self._mark(endpoint);outcome='ok';return body['elements']
             except HTTPError as exc:
-                code=exc.code
+                code=exc.code;outcome=f'http_{code}'
                 if code==400:
                     exc.close();raise FetchDeferred('overpass_query_error') from exc
                 if code==504:
@@ -200,14 +202,16 @@ class OverpassPool:
                     else:timed_out.append(endpoint)
                 else:self._mark(endpoint,retry_after((exc.headers or {}).get('Retry-After')))
                 failed=True;exc.close()
-            except FetchDeferred:raise
+            except FetchDeferred as exc:outcome=str(exc);raise
             except (OSError,ValueError,EOFError,zlib.error) as exc:
+                outcome=type(exc).__name__
                 if deadline is not None and time.monotonic()>=deadline:raise FetchDeferred('map_time_limit') from exc
                 self._mark(endpoint,30);failed=True
             finally:
                 with self.budget.lock:
                     try:self.budget.settle(reservation,count)
                     finally:self.inflight.discard(host)
+                _LOGGER.debug('Overpass request: mirror=%d, outcome=%s, wire_bytes=%d, seconds=%.3f',self.endpoints.index(endpoint)+1,outcome,count,time.monotonic()-started)
         raise FetchDeferred('overpass_busy' if busy else 'response_limit' if oversized else 'overpass_unavailable' if failed else 'overpass_cooldown')
 
     def fetch_batch(self,keys,*,cancel=None,deadline=None,retry=False):
