@@ -11,7 +11,7 @@ from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.core import callback
 from .tile_grid import distance
 from .proximity import Position,classify,nearby_groups
-from .presentation import schedule,slot_settings,pending_data,UNASSIGNED,SLOTS
+from .presentation import schedule,slot_settings,pending_data,UNASSIGNED,SLOTS,TRAFFIC_ERRORS
 from .tiles import TileDisk,TileProvider
 from .prepared import PreparedDisk
 from .pbf import PBFIndex
@@ -30,7 +30,7 @@ class SearchSuperseded(RuntimeError):pass
 class MeetingCoordinator(DataUpdateCoordinator):
     def __init__(self,hass,entry):
         self.entry=entry;self.settings=slot_settings({**entry.data,**entry.options});self.slots=tuple(self.settings['sources']);self.count=self.settings['source_count']
-        self.modes=tuple(self.settings.get('modes',['walking']*self.count));self.speeds=tuple(self.settings.get('speeds',[5.]*self.count));self.traffic=tuple(self.settings.get('traffic',[False]*self.count))
+        self.modes=tuple(self.settings['modes']);self.speeds=tuple(self.settings['speeds']);self.traffic=tuple(self.settings['traffic'])
         self._closed=False;self._event=Event();self._engine=None;self._generation=0;self._last_input=None;self._last_calculated=0.;self._engine_lock=RLock();self._unsub_sources=None
         super().__init__(hass,_LOGGER,name='MeetUpv2',update_interval=timedelta(seconds=max(5,int(self.settings.get('refresh_seconds',15)))),config_entry=entry)
     def cancel(self):self._generation+=1;self._event.set()
@@ -45,7 +45,6 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._closed=True;self.cancel()
         engine,self._engine=self._engine,None
         if engine:self._close_engine(engine)
-
         if self._unsub_sources:self._unsub_sources();self._unsub_sources=None
     @staticmethod
     def _close_engine(engine):
@@ -137,7 +136,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 or nearby_groups(a[0],a[1],(self.data or {}).get('near_groups',()))!=nearby_groups(b[0],b[1],(self.data or {}).get('near_groups',()))
                 or any(x.mode!=y.mode or x.zone!=y.zone or x.walking_mps!=y.walking_mps or x.accuracy!=y.accuracy or distance(x.point,y.point)>float(self.settings.get('movement_m',5)) for x,y in zip(a[0],b[0])))
     async def _async_update_data(self):
-        if self._closed:return dict(status='gps_changed_recalculating',route_available=False)
+        if self._closed:return pending_data()
         snap=self.snapshot()
         if snap is None:
             self._last_input=None;return self.waiting()
@@ -146,11 +145,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if event.is_set():raise SearchSuperseded
         if self._engine is None:
             try:engine=await self.hass.async_add_executor_job(self._build)
-            except SearchSuperseded:return dict(status='gps_changed_recalculating',route_available=False)
+            except SearchSuperseded:return pending_data()
             except (OSError,ValueError) as exc:raise UpdateFailed(type(exc).__name__) from None
             if self._closed:
                 self._close_engine(engine)
-                return dict(status='gps_changed_recalculating',route_available=False)
+                return pending_data()
             self._engine=engine
         engine=self._engine
         def calculate(snapshot,cache_only,traffic_cache_only=False):
@@ -163,7 +162,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             completed=stationary and self.data and self.data.get('route_available') and not self.data.get('search_pending')
             active_traffic=any(f and p.mode in ('car','taxi') for p,f in zip(*snap))
             if completed and active_traffic:
-                completed=not self.data.get('traffic_data_incomplete') and self.data.get('traffic_reason') not in ('refresh_limit','time_limit','backoff','http_429','fetch_error','osm_first','cache_only','no_tile_progress','traffic_validation_limit','request_budget','budget_ledger_error','download_budget','auth_disabled','no_api_key','http_401','http_403')
+                completed=not self.data.get('traffic_data_incomplete') and self.data.get('traffic_reason') not in TRAFFIC_ERRORS.keys()|{'no_tile_progress','traffic_validation_limit'}
             if stationary:snap=self._last_input
             if completed and (pause or not active_traffic):
                 current=not self.data.get('map_cache_expired')

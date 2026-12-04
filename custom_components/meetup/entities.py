@@ -12,10 +12,9 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.core import callback
-from .presentation import SLOTS,UNASSIGNED,TRAFFIC_ERRORS
+from .presentation import SLOTS,UNASSIGNED,STATUS_OPTIONS
 from . import DOMAIN
 
-STATUS_OPTIONS=sorted(set(TRAFFIC_ERRORS.values())|{'optimal_model','within_tolerance','estimate','co_located','stationary_conflict','unsupported_geography','waiting_for_sources','waiting_for_gps','gps_changed_recalculating','waiting_for_osm_tiles','traffic_route_unavailable','search_area_exhausted','no_common_path','traffic_data_incomplete'})
 DEPARTURE_OPTIONS=['stationary','already_together','leave_now','wait']
 ATTRIBUTION='© OpenStreetMap contributors; traffic data © TomTom when enabled'
 MODE_ICONS={'walking':'mdi:walk','car':'mdi:car','taxi':'mdi:taxi','stationary':'mdi:map-marker'}
@@ -206,7 +205,9 @@ class Location(Base,TrackerEntity):
         if self.i is None:return int(self.snapshot.get('meeting_accuracy_m') or 0)
         p=self.coordinator.source_position(self.i);return int(p.accuracy or 0) if p else 0
     @property
-    def available(self):return (self.active if self.i is not None else super().available) and self.position is not None and self.latitude is not None and self.longitude is not None
+    def available(self):
+        p=self.position
+        return (self.active if self.i is not None else super().available) and p is not None and None not in p
 
 
 def sensors(c):

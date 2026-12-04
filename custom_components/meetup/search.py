@@ -1,6 +1,6 @@
 """One map search, deterministic recovery and optional expansion scheduling."""
 from dataclasses import replace
-from math import inf,isfinite
+from math import inf
 from time import time
 from .tile_grid import Coverage,SAFETY,point_tile,tile_bbox,tile_area,distance,interpolate
 from .tiles import records_key
@@ -126,7 +126,6 @@ class SearchEngine:
             except (OSError,ValueError):r=None
             if r is not None:
                 self.records[k]=r;self.provider.disk.protect(seeds|set(self.records))
-        self.provider.disk.protect(seeds|set(self.records))
         missing=[];reason=None
         for k in sorted(seeds|set(self.records)):
             if cancel:cancel()
@@ -338,7 +337,6 @@ class SearchEngine:
         for i,parking,route in zip(mobile,result.parkings,result.routes):
             if parking is not None:distances[i]=sum(step[3] for step in route.steps if step[0]=='walk')
         data['target_parking_walk_meters']=distances
-        data.pop('target_frontier',None);data.pop('target_frontier_tiles',None)
         if fallback or data['target_air_fallback']:
             data.update(estimate=True,within_tolerance=False,conditional_map_within_tolerance=False)
             if data['status'] in ('optimal_model','within_tolerance'):data['status']='estimate'
