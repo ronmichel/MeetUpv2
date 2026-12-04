@@ -1,6 +1,6 @@
 """Deterministic paid connectors and strict-car GPS correction; no branch ledger."""
 from dataclasses import dataclass
-from .csr_graph import STOP,GPS,row
+from .csr_graph import STOP,GPS,FWD,BWD,row
 from .tile_grid import distance,strictly_covered
 
 
@@ -78,32 +78,37 @@ def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,canc
     raise SnapError('no_safe_walk_snap')
 
 
-def walking_component(network,attachment,coverage,*,limit=None,cancel=None):
-    """A closed-component proof uses undirected physical incidence, not one-way reachability."""
-    g=network.walk;seen=set();stack=list(g.endpoints(attachment.edge))
+def walking_component(network,attachment,coverage,*,limit=None,cancel=None,directed=False,reverse=False):
+    """Sealed physical component, or sealed directed snap reachability."""
+    g=network.walk;seen=set();a,b=g.endpoints(attachment.edge);f=attachment.fraction;flags=g.edge_flags[attachment.edge]
+    stack=[n for n,allowed in ((a,f<=0 or flags&(FWD if reverse else BWD)),(b,f>=1 or flags&(BWD if reverse else FWD))) if allowed] if directed else [a,b]
     while stack:
         if cancel:cancel()
         u=stack.pop()
         if u in seen:continue
         seen.add(u)
         if (limit is not None and len(seen)>limit) or not strictly_covered(g.point(u),coverage.keys):return False,seen
-        for e in row(g.incidence_offsets,g.incidence_edges,u):
-            a,b=g.endpoints(e);stack.append(b if a==u else a)
+        if directed:stack.extend(v for v,_,_ in g.outgoing(u,reverse))
+        else:
+            for e in row(g.incidence_offsets,g.incidence_edges,u):
+                a,b=g.endpoints(e);stack.append(b if a==u else a)
     return True,seen
 
 
-def recovery_walk_roots(network,guard,attachment,p,radius,coverage,cancel=None):
+def recovery_walk_roots(network,guard,attachment,p,radius,coverage,cancel=None,*,reverse=False):
     """One nearest candidate per sealed component; stop at an open one.
 
     A normal open component needs map repair, not another speculative snap.
     """
-    closed,seen=walking_component(network,attachment,coverage,cancel=cancel)
+    closed,seen=walking_component(network,attachment,coverage,cancel=cancel,directed=True,reverse=reverse)
     if not closed:return ()
     out=[]
     for a in safe_walk(network,guard,p,radius,cancel):
         if cancel:cancel()
-        if any(n in seen for n in network.walk.endpoints(a.edge)):continue
-        closed,nodes=walking_component(network,a,coverage,cancel=cancel)
+        if a==attachment:continue
+        if all(n in seen for n in network.walk.endpoints(a.edge)):continue
+        closed,nodes=walking_component(network,a,coverage,cancel=cancel,directed=True,reverse=reverse)
+        if closed and nodes<=seen:continue
         seen.update(nodes);out.append(a)
         if not closed:break
     return tuple(out)

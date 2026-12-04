@@ -82,7 +82,7 @@ class SearchEngine:
                 sources=tuple(changed)
                 result=solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
             if result is None and target and target.walk and coverage.clearance(target.point)>target.radius+SAFETY:
-                alternatives=recovery_walk_roots(self.network,self.guard,target.walk[0],target.point,target.radius,coverage,cancel)
+                alternatives=recovery_walk_roots(self.network,self.guard,target.walk[0],target.point,target.radius,coverage,cancel,reverse=True)
                 if alternatives:
                     target=replace(target,walk=target.walk+alternatives,recovered=True)
                     result=solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance)

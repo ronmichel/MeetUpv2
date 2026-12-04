@@ -66,6 +66,7 @@ class Parking:
     nodes:tuple
     checked_walk:tuple
     frontier:tuple=()
+    walk_meters:float=inf
 
 
 class TargetSnap:
@@ -177,7 +178,7 @@ class TargetSnap:
             choices=[(self.car_meters(n),n) for n in roots]
             d=min((x[0] for x in choices),default=inf)
             return Parking(tuple(n for cost,n in choices if isfinite(cost) and cost<=d+TIE_METERS),
-                           tuple(o.point('walk',n) for cost,n in self.order if cost<=d+TIE_METERS))
+                           tuple(o.point('walk',n) for cost,n in self.order if cost<=d+TIE_METERS),walk_meters=d)
         best=inf;nodes=set();checked=[];frontier=set();visited=set();trapped=set();j=k=0
         def consider(d,n):
             nonlocal best
@@ -218,7 +219,7 @@ class TargetSnap:
                 for n in o.arc(a)[1:3]:
                     q=o.point('car',n)
                     if coverage is None or not strictly_covered(q,coverage.keys):frontier.add(q)
-        return Parking(tuple(sorted(nodes)),tuple(checked),tuple(sorted(frontier)))
+        return Parking(tuple(sorted(nodes)),tuple(checked),tuple(sorted(frontier)),best)
 
     @staticmethod
     def sealed(target,parking,coverage):
@@ -226,8 +227,9 @@ class TargetSnap:
         d=max((a.meters for a in target.walk+target.parking_cuts),default=0.)
         # Only the selected anchor radius and actual checked reverse prefix
         # matter, not the total driving time or the entire walking graph.
-        return (coverage.clearance(target.point)>max(target.radius,d)+SAFETY
-                and all(strictly_covered(p,coverage.keys) for p in parking.checked_walk)
+        clearance=coverage.clearance(target.point)
+        return (clearance>max(target.radius,d)+SAFETY
+                and (parking.walk_meters+TIE_METERS+SAFETY<clearance or all(strictly_covered(p,coverage.keys) for p in parking.checked_walk))
                 and all(strictly_covered(p,coverage.keys) for p in parking.frontier))
 
 
