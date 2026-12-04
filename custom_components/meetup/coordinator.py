@@ -19,7 +19,7 @@ from .overpass import Budget,OverpassPool,overpass_endpoints
 from .traffic.client import TrafficClient
 from .search import SearchEngine
 from .slowlog import run_logged
-from .diagnostics import pbf_status,safe_result
+from .diagnostics import pbf_status
 
 _LOGGER=logging.getLogger(__name__)
 
@@ -31,7 +31,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
     def __init__(self,hass,entry):
         self.entry=entry;self.settings=slot_settings({**entry.data,**entry.options});self.slots=tuple(self.settings['sources']);self.count=self.settings['source_count']
         self.modes=tuple(self.settings['modes']);self.speeds=tuple(self.settings['speeds']);self.traffic=tuple(self.settings['traffic'])
-        self._closed=False;self._event=Event();self._engine=None;self._generation=0;self._last_input=None;self._last_calculated=0.;self._failure_log={};self._engine_lock=RLock();self._unsub_sources=None
+        self._closed=False;self._event=Event();self._engine=None;self._generation=0;self._last_input=None;self._last_calculated=0.;self._engine_lock=RLock();self._unsub_sources=None
         super().__init__(hass,_LOGGER,name='MeetUpv2',update_interval=timedelta(seconds=max(5,int(self.settings.get('refresh_seconds',15)))),config_entry=entry)
     def cancel(self):self._generation+=1;self._event.set()
     @callback
@@ -94,7 +94,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 pbf=PBFIndex(path,directory/f'pbf-{name}.sqlite',coverage);pbf.start()
             except (OSError,ValueError):_LOGGER.warning('Local PBF unavailable; using Overpass fallback')
         endpoints=overpass_endpoints(self.settings.get('overpass_url'),self.settings.get('overpass_fallbacks','auto'))
-        pool=OverpassPool(endpoints,Budget(root/'overpass-budget.json',int(self.settings.get('overpass_requests',60)),int(self.settings.get('overpass_bytes',50*1024*1024))),max_response_mib=self.settings.get('max_response_mib',10))
+        pool=OverpassPool(endpoints,Budget(root/'overpass-budget.json',int(self.settings.get('overpass_requests',24)),int(self.settings.get('overpass_bytes',50*1024*1024))),max_response_mib=self.settings.get('max_response_mib',10))
         try:
             client=TrafficClient.shared(self.settings['tomtom_key'],root,entry_id=self.entry.entry_id,cancel=check_open,vector_limit=int(self.settings.get('traffic_vector_limit',190000)),raster_limit=int(self.settings.get('traffic_raster_limit',190000)),reset_day=int(self.settings.get('traffic_reset_day',1)),strategy=self.settings.get('traffic_strategy','vector'),zoom=int(self.settings.get('traffic_zoom',13)),ttl=int(self.settings.get('traffic_ttl',300)),geometry_cache_mib=int(self.settings.get('traffic_geometry_cache_mib',16))) if self.settings.get('tomtom_key') else None
         except BaseException:
@@ -155,7 +155,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         def calculate(snapshot,cache_only,traffic_cache_only=False):
             with self._engine_lock:
                 threshold=float(self.settings.get('slow_log_seconds',30))
-                return run_logged(lambda:Path(self.hass.config.path('meetup/slow-logs')),engine.calculate,*snapshot,threshold=threshold,failure_state=self.__dict__.setdefault('_failure_log',{}),pbf_state=lambda:pbf_status(engine,bool(self.settings.get('pbf_path'))),radius=float(self.settings.get('max_snap',100)),car_recovery=float(self.settings.get('car_gps_recovery_m',500)),target_recovery=float(self.settings.get('target_recovery_m',500)),max_area=float(self.settings.get('max_area',600)),tolerance=float(self.settings.get('optimization_tolerance',10)),cache_only=cache_only,cancel=check,source_ids=source_ids,traffic_cache_only=traffic_cache_only)
+                return run_logged(lambda:Path(self.hass.config.path('meetup/slow-logs')),engine.calculate,*snapshot,threshold=threshold,pbf_state=lambda:pbf_status(engine,bool(self.settings.get('pbf_path'))),radius=float(self.settings.get('max_snap',100)),car_recovery=float(self.settings.get('car_gps_recovery_m',500)),target_recovery=float(self.settings.get('target_recovery_m',500)),max_area=float(self.settings.get('max_area',600)),tolerance=float(self.settings.get('optimization_tolerance',10)),cache_only=cache_only,cancel=check,source_ids=source_ids,traffic_cache_only=traffic_cache_only)
         try:
             stationary=self._last_input is not None and not self.changed(self._last_input,snap)
             pause=not self.settings.get('traffic_refresh_stationary',False)
@@ -163,11 +163,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             active_traffic=any(f and p.mode in ('car','taxi') for p,f in zip(*snap))
             if completed and active_traffic:
                 completed=not self.data.get('traffic_data_incomplete') and self.data.get('traffic_reason') not in TRAFFIC_ERRORS.keys()|{'no_tile_progress','traffic_validation_limit'}
-            if stationary:
-                snap=self._last_input
-                # Cache/PBF and budget may change externally, but do not spin every refresh.
-                if self.data and not self.data.get('route_available') and self.data.get('map_reason') in ('request_budget','download_budget','overpass_cooldown') and monotonic()-self._last_calculated<60:
-                    return schedule(self.data,[p.stationary for p in snap[0]],self.data)
+            if stationary:snap=self._last_input
             if completed and (pause or not active_traffic):
                 current=not self.data.get('map_cache_expired')
                 if current and monotonic()-self._last_calculated>=60:
@@ -184,10 +180,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if generation!=self._generation:raise SearchSuperseded
             if self.changed(snap,latest):
                 if latest is None:return self.waiting()
-                prior_map_reason=result.get('map_reason')
                 snap=latest;result=await self.hass.async_add_executor_job(calculate,snap,True);check()
-                if not result.get('route_available') and prior_map_reason=='overpass_cooldown' and result.get('map_reason') in (None,'osm_unavailable'):
-                    result['map_reason']=prior_map_reason
                 if generation!=self._generation:raise SearchSuperseded
                 if self.changed(snap,self.snapshot()):
                     if self.snapshot() is None:return self.waiting()
@@ -198,10 +191,6 @@ class MeetingCoordinator(DataUpdateCoordinator):
             result['source_points']=[p.point for p in snap[0]];result['travel_modes']=[p.mode for p in snap[0]]
             result['traffic_enabled']=list(snap[1]);result['gps_accuracy_m']=[p.accuracy for p in snap[0]]
             result['position_quality']=['unknown' if p.accuracy is None else 'good' if p.accurate else 'low' for p in snap[0]]
-            safe,prior=safe_result(result),safe_result(self.data)
-            fields=('route_available','status','map_reason','reason','traffic_reason')
-            if (not safe.get('route_available') or safe.get('map_reason') not in (None,'conditional_map_bound','traffic_map_bound') or safe.get('traffic_reason') not in (None,'local_within_tolerance')) and any(safe.get(k)!=prior.get(k) for k in fields):
-                _LOGGER.warning('MeetUp result: route_available=%s, status=%s, map_reason=%s, traffic_reason=%s',safe.get('route_available'),safe.get('status'),safe.get('map_reason') or safe.get('reason'),safe.get('traffic_reason'))
             return schedule(result,[p.stationary for p in snap[0]],self.data)
         except SearchSuperseded:return self.data if generation!=self._generation and self.data else pending_data()
         except (OSError,ValueError) as exc:raise UpdateFailed(type(exc).__name__) from None

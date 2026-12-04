@@ -36,7 +36,7 @@ def schema(defaults=None,*,setup=True):
         opt('max_response_mib',10):box(1,256),
         opt('overpass_url','https://overpass-api.de/api/interpreter'):str,opt('overpass_fallbacks','auto'):str,
         opt('tomtom_key',''):selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
-        opt('overpass_requests',60):box(1,10000),
+        opt('overpass_requests',24):box(1,10000),
         opt('overpass_bytes',52428800):box(1,10000000000),
         opt('traffic_zoom',13):box(12,14),
         opt('traffic_strategy','vector'):vol.In(('vector','hybrid','raster_first','raster')),
