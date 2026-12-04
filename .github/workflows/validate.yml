@@ -90,3 +90,51 @@ jobs:
           files=(dist/*.txt)
           (( ${#files[@]} > 0 ))
           gh release create "$RELEASE_TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "MeetUpv2 $RELEASE_TAG" --latest --notes-file "$notes"
+
+  pbf_comparison:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/benchmark/pbf-v0.7.3'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Compare actual Luxembourg OSM snapshot (same input and cells)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fL --retry 1 --max-time 120 https://download.geofabrik.de/europe/luxembourg-latest.osm.pbf -o luxembourg.osm.pbf
+          curl -fL --retry 1 --max-time 30 https://download.geofabrik.de/europe/luxembourg.poly -o luxembourg.poly
+          sha256sum luxembourg.osm.pbf
+          git -C "$GITHUB_WORKSPACE" worktree add --detach "$RUNNER_TEMP/old" v0.7.2
+          cat > compare.py <<'PY'
+          import json, os, sys, time, sqlite3
+          from pathlib import Path
+          from custom_components.meetup.pbf import PBFIndex
+          from custom_components.meetup.tile_grid import point_tile, tile_bbox
+          label=sys.argv[1]
+          idx=PBFIndex(Path("luxembourg.osm.pbf"),Path(label+".sqlite"),Path("luxembourg.poly"))
+          y,x=point_tile((49.75,6.10))
+          keys=sorted(((y+i,x+j) for i in range(-10,11) for j in range(-10,11)),key=lambda k:(abs(k[0]-y)+abs(k[1]-x),k))
+          boxes=[tile_bbox(k) for k in keys if idx.covers(tile_bbox(k))][:24]
+          assert len(boxes)==24
+          start=time.perf_counter();idx.build();build=time.perf_counter()-start
+          print("PBF_BENCH",json.dumps(dict(version=label,input_bytes=idx.pbf.stat().st_size,index_bytes=idx.index.stat().st_size,build_seconds=build)),flush=True)
+          for n in (8,24):
+              start=time.perf_counter()
+              if hasattr(idx,"tile_many"):
+                  rows=list(idx.tile_many(boxes[:n]))
+                  errors=[str(row) for _,row in rows if isinstance(row,Exception) or row is None]
+                  counts=[len(row) for _,row in rows if row is not None and not isinstance(row,Exception)]
+              else:
+                  counts=[];errors=[]
+                  for box in boxes[:n]:
+                      try:counts.append(len(tuple(idx.tile(box,build=False))))
+                      except ValueError as exc:errors.append(str(exc))
+              print("PBF_BENCH",json.dumps(dict(version=label,tiles=n,elapsed_seconds=time.perf_counter()-start,successful=len(counts),elements=sum(counts),errors=errors)),flush=True)
+          PY
+          PYTHONPATH="$RUNNER_TEMP/old" python compare.py 0.7.2
+          PYTHONPATH="$GITHUB_WORKSPACE" python compare.py 0.7.3
