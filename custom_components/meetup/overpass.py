@@ -114,8 +114,16 @@ class OverpassPool:
             try:
                 req=Request(endpoint,data=urlencode({'data':query}).encode(),headers={'User-Agent':'MeetUpv2/0.1','Accept':'application/json','Accept-Encoding':'gzip'})
                 with urlopen(req,timeout=self.timeout+5) as r:
-                    count=reservation[1] # unknown partial read is charged conservatively
-                    raw=r.read(reservation[1]+1);count=len(raw)
+                    raw=bytearray()
+                    while len(raw)<=reservation[1]:
+                        if cancel:cancel()
+                        size=min(65536,reservation[1]+1-len(raw))
+                        # Only the current unread block is uncertain on a
+                        # socket error, not the entire remaining reservation.
+                        count=len(raw)+size
+                        block=r.read(size)
+                        raw.extend(block);count=len(raw)
+                        if not block:break
                     encoding=getattr(r,'headers',{}).get('Content-Encoding','').lower()
                 if count>reservation[1]:raise FetchDeferred('download_budget')
                 if encoding=='gzip':

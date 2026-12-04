@@ -141,3 +141,20 @@ def test_peer_failure_does_not_drop_queued_tiles(tmp_path,monkeypatch):
     keys=((10000,16000),(10000,16001),(10000,16002),(10000,16003))
     assert all(record is not None and error is None for _,record,error in provider.get_many(keys))
     assert seen.count(URLS[0])==1 and seen.count(URLS[1])==4
+
+
+def test_partial_timeout_charges_only_received_and_uncertain_block(tmp_path,monkeypatch):
+    budget=overpass.Budget(tmp_path/'budget.json',5,1024*1024)
+    pool=overpass.OverpassPool(URLS,budget)
+    class Interrupted(Response):
+        calls=0
+        def read(self,size=-1):
+            self.calls+=1
+            if self.calls==1:return b'x'*1024
+            raise TimeoutError('partial read')
+    payload=b'{"elements":[]}'
+    monkeypatch.setattr(overpass,'urlopen',lambda req,**kw:Interrupted(b'') if req.full_url==URLS[0] else Response(payload))
+    assert pool.tile((0,0,1,1))==[]
+    rows=json.loads(budget.path.read_text())
+    assert len(rows)==2 and rows[0][1]==1024+65536 and rows[1][1]==len(payload)
+    assert not pool.inflight
