@@ -45,26 +45,23 @@ class Budget:
         except (OSError,ValueError) as e:raise FetchDeferred('budget_ledger_error') from e
         if not isinstance(rows,list) or any(not isinstance(r,list) or len(r)!=2 or not isinstance(r[0],(int,float)) or not isinstance(r[1],int) or r[1]<0 for r in rows):raise FetchDeferred('budget_ledger_error')
         return [r for r in rows if r[0]>time.time()-self.period]
-    def reserve(self,max_bytes,share=1):
+    def reserve(self,max_bytes,share=1,token=None):
         with self.lock:
             rows=self._rows();remaining=self.bytes_limit-sum(r[1] for r in rows)
-            if len(rows)>=self.requests:raise FetchDeferred('request_budget')
-            if remaining<=0:raise FetchDeferred('download_budget')
+            if token is None:
+                if len(rows)>=self.requests:raise FetchDeferred('request_budget')
+                stamp=max(time.time(),max((r[0] for r in rows),default=0.)+1e-6)
+                row=[stamp,0];rows.append(row)
+            else:
+                row=next((r for r in rows if r[0]==token[0]),None)
+                if row is None:raise FetchDeferred('budget_ledger_error')
             amount=min(max_bytes,max(1,remaining//share))
-            stamp=max(time.time(),max((r[0] for r in rows),default=0.)+1e-6)
-            rows.append([stamp,amount]);atomic_write(self.path,canonical(rows))
-            return stamp,amount
+            if remaining<=0 or amount<=0:raise FetchDeferred('download_budget')
+            row[1]+=amount;atomic_write(self.path,canonical(rows))
+            return tuple(row)
+
     def grow(self,token,max_bytes):
-        """Extend an existing request reservation without consuming another request."""
-        with self.lock:
-            rows=self._rows()
-            extra=min(max_bytes,self.bytes_limit-sum(r[1] for r in rows))
-            if extra<=0:raise FetchDeferred('download_budget')
-            for row in rows:
-                if row[0]==token[0]:
-                    row[1]+=extra;atomic_write(self.path,canonical(rows))
-                    return token[0],row[1]
-            raise FetchDeferred('budget_ledger_error')
+        return self.reserve(max_bytes,token=token)
 
     def settle(self,token,count):
         with self.lock:
