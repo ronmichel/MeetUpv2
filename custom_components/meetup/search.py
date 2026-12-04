@@ -358,7 +358,8 @@ class SearchEngine:
         data['grouped_route_gap_seconds']=max(0.,result.seconds-result.group_lower) if result.group_lower is not None else 0.
         data['held_previous_point']=held
         data['traffic_gps_recovery_assumed']=bool(recovered_traffic)
-        fallback=any(s.mode=='taxi' and any(a.fallback for a in s.roots) for s in sources)
+        fallback_sources=[i for i,s,r in zip(mobile,sources,result.routes) if s.mode=='taxi' and any(a.fallback for a in s.roots) and (all(a.fallback for a in s.roots) or r.steps and r.steps[0][0]=='gps')]
+        fallback=bool(fallback_sources)
         data['position_assumption_uncertain']=bool(recovered_traffic or fallback)
         data['target_air_fallback']=bool(target and target.air_fallback)
         distances=[None]*len(positions)
@@ -369,7 +370,7 @@ class SearchEngine:
             data.update(estimate=True,within_tolerance=False,conditional_map_within_tolerance=False)
             if data['status'] in ('optimal_model','within_tolerance'):data['status']='estimate'
         data['traffic_gps_recovery_sources']=list(recovered_traffic)
-        data.update(common,car_start_fallback=[i for i,s in zip(mobile,sources) if any(a.fallback for a in s.roots)],snap_recovered=[i for i,s in zip(mobile,sources) if s.recovered],target_recovered=bool(target and target.recovered))
+        data.update(common,car_start_fallback=fallback_sources,snap_recovered=[i for i,s in zip(mobile,sources) if s.recovered],target_recovered=bool(target and target.recovered))
         mark('sensitivity')
         if recovered_traffic or fallback:data.update(unavailable('position_assumption_uncertain'))
         elif pending or not meta.get('snap_covered') or not self.network.clean:data.update(unavailable('map_incomplete'))

@@ -208,9 +208,9 @@ def test_normal_taxi_has_no_vehicle_assumption(tmp_path):
     disk=TileDisk(tmp_path);disk.write(TileRecord(key,tuple(raw),time.time(),'test'))
     engine=SearchEngine(TileProvider(disk),PreparedDisk(tmp_path))
     result=engine.calculate((Position(p,'taxi',1.4,1.),Position(b,'stationary',1.4,0.,True)),[False,False],radius=20.,cache_only=True)
-    assert result['route_available'] and not result['position_assumption_uncertain']
-    assert result['travel_seconds']==pytest.approx(10+10/1.4,abs=.001)
-    assert result['car_start_fallback']==[]
+    assert result['route_available'] and result['position_assumption_uncertain']
+    assert result['travel_seconds']==pytest.approx(10,abs=.001)
+    assert result['car_start_fallback']==[0]
 
 def test_emergency_taxi_fallback_is_explicitly_uncertain(tmp_path):
     from custom_components.meetup.tile_grid import destination

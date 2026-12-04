@@ -67,14 +67,16 @@ def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,canc
     if not roots and mode=='taxi':
         # A legal stop within max_snap is still a physical, paid approach.
         roots=safe_stops(network,guard,p,radius,cancel)[:1]
-    if roots:
-        return Source(p,mode,walking_mps,tuple(replace(a,seconds=a.meters/walking_mps) for a in roots))
+    roots=tuple(replace(a,seconds=a.meters/walking_mps) for a in roots)
     if mode=='taxi':
-        # Do not reinterpret a guarded-out nearby path/stop as GPS drift.
-        if any(network.walk_index.radius(p,radius,cancel)) or any(any(network.car.arc_flags[a]&STOP for a in network.car.arcs(e)) for e,_,_,_ in network.car_index.radius(p,radius,cancel)):
-            raise SnapError('no_safe_walk_snap')
-        vehicle=strict_car(network,p,radius,radius+car_recovery,fallback=True,cancel=cancel,previous=previous)
-        return replace(vehicle,mode='taxi',walking_mps=walking_mps,recovered=True)
+        # The paid walking and occupied-vehicle hypotheses are distinct.
+        # Include the pure-Car root natively, not a Cartesian mode ledger.
+        try:
+            vehicle=strict_car(network,p,radius,radius+car_recovery,fallback=True,cancel=cancel,previous=previous)
+            return replace(vehicle,mode='taxi',walking_mps=walking_mps,roots=roots+vehicle.roots,recovered=not roots or vehicle.recovered)
+        except SnapError:
+            pass
+    if roots:return Source(p,mode,walking_mps,roots)
     raise SnapError('no_safe_walk_snap')
 
 

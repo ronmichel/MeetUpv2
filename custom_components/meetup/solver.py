@@ -589,7 +589,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                 strict=src.mode=='car' or a.fallback
                 # A physically reached stoppable position is a real
                 # terminal. It is not a zero-distance ride state.
-                if any(network.car.arc_flags[x]&4 for x in network.car.arcs(a.edge)) or fixed and src.mode=='car' and n in parkings[i].nodes:
+                if any(network.car.arc_flags[x]&4 for x in network.car.arcs(a.edge)) or fixed and (src.mode=='car' and n in parkings[i].nodes or src.mode=='taxi' and strict and not any(isfinite(adapters[i].cost(x)) for x in adapters[i].depart(n,True))):
                     stop(i,n,a.seconds,ref)
                 for arc in adapters[i].depart(n,strict):drive(i,arc,a.seconds,ref)
 

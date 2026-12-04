@@ -36,12 +36,12 @@ def test_taxi_paid_direct_road_without_shared_walkway():
     n=compile_network(osm([a,b,c,d],[((1,2),{'foot':'no','maxspeed':'36'}),((3,4),{'highway':'footway'})]))
     s=src(n,p,radius=8)
     assert {a.graph for a in s.roots}=={'walk','car'}
-    assert s.free_radius==0 and not any(a.fallback for a in s.roots)
-    direct=next(a for a in s.roots if a.graph=='car')
+    assert any(a.fallback for a in s.roots)
+    direct=next(a for a in s.roots if a.graph=='car' and not a.fallback)
     assert direct.seconds==pytest.approx(direct.meters/1.4)
     target=prepare_target(n,ConnectorGuard(n),b,1.)
-    r=solve(n,[s],target);assert r.seconds==pytest.approx(4/1.4+12,abs=.001)
-    assert r.routes[0].steps[0][0]=='walk'
+    r=solve(n,[s],target);assert r.seconds==pytest.approx(12,abs=.001)
+    assert r.routes[0].steps[0][0]=='gps'
     assert r.routes[0].steps[-1][0]=='car'
 
 
@@ -49,18 +49,18 @@ def test_guard_rejects_direct_boarding_across_wall():
     a,b,c,d,p,q=xy(0),xy(100),xy(0,10),xy(100,10),xy(-10,5),xy(110,5)
     n=compile_network(osm([a,b,c,d,p,q],[((1,2),{'foot':'no'}),((3,4),{'highway':'footway'}),((5,6),{'highway':'','barrier':'wall'})]))
     s=src(n,xy(20,8),radius=15)
-    assert all(a.graph=='walk' for a in s.roots)
-    assert not any(a.fallback for a in s.roots)
+    assert all(a.graph=='walk' or a.fallback for a in s.roots)
+    assert any(a.fallback for a in s.roots)
 
 
-def test_fallback_only_if_both_paid_domains_missing():
+def test_vehicle_hypothesis_also_retains_paid_domains():
     a,b=xy(0),xy(100);n=compile_network(osm([a,b],[((1,2),{'highway':'motorway'})]))
     from custom_components.meetup.snapping import SnapError
     s=src(n,a);assert len(s.roots)==1 and s.roots[0].fallback and s.roots[0].seconds==0
     assert src(n,xy(0,30),radius=10).roots[0].fallback
     n=compile_network(osm([xy(0,40),xy(100,40)],[((1,2),{'foot':'no'})]))
     s=src(n,a,radius=100);assert not s.roots[0].fallback and s.roots[0].seconds==pytest.approx(40/1.4)
-    assert s.free_radius==0
+    assert any(a.fallback and a.seconds==0 for a in s.roots)
 
 
 def test_strict_car_main_comparison_and_uncharged():
@@ -137,15 +137,15 @@ def test_taxi_connector_is_paid_and_normal_direct_stop_is_bounded():
     n=compile_network(osm([a,b,xy(0,40),xy(200,40)],[((1,2),{'foot':'no'}),((3,4),{'highway':'footway'})]))
     p=xy(20,30)
     taxi=src(n,p,'taxi',100)
-    assert len(taxi.roots)==1 and taxi.roots[0].graph=='walk'
+    assert taxi.roots[0].graph=='walk' and any(a.fallback for a in taxi.roots)
     n=compile_network(osm([a,b],[((1,2),{'maxspeed':'36'})]))
     p=xy(20,10);t=prepare_target(n,ConnectorGuard(n),b,1.)
     taxi=src(n,p,'taxi',100);car=src(n,p,'car',100)
-    assert all(r.seconds==pytest.approx(r.meters/1.4) for r in taxi.roots)
-    assert taxi.free_radius==0 and len(taxi.roots)<=2
+    assert all(r.seconds==pytest.approx(r.meters/1.4) for r in taxi.roots if not r.fallback)
+    assert any(r.fallback and r.seconds==0 for r in taxi.roots)
     tr=solve(n,[taxi],t);cr=solve(n,[car],t)
-    assert tr.seconds==pytest.approx(cr.seconds+10/1.4,abs=.001)
-    assert tr.routes[0].steps[0][0]=='walk'
+    assert tr.seconds<=cr.seconds+1e-8
+    assert tr.routes[0].steps[0][0]=='gps'
 
 
 def test_no_u_turn_between_distinct_ways():
