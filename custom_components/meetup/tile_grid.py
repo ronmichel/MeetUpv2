@@ -1,5 +1,6 @@
 """Spherical geometry and z13 tiles, independent of the map provider."""
 from dataclasses import dataclass
+from functools import cached_property,lru_cache
 from math import asin, atan, atan2, cos, degrees, floor, hypot, pi, radians, sin, sinh, sqrt, tan, log, ceil, inf
 
 R=6371008.8
@@ -66,6 +67,7 @@ def neighbors(key):
     y,x=key
     return tuple((y+a,(x+b)%N) for a in (-1,0,1) for b in (-1,0,1) if (a or b) and 0<=y+a<N)
 
+@lru_cache(maxsize=4096)
 def tile_area(key):
     s,w,n,e=tile_bbox(key)
     return R**2*radians(e-w)*(sin(radians(n))-sin(radians(s)))/1e6
@@ -74,31 +76,35 @@ def tile_area(key):
 class Coverage:
     keys:frozenset
     def contains(self,p):return point_tile(p) in self.keys
-    @property
+    @cached_property
     def area(self):return sum(map(tile_area,self.keys))
     def frontier(self):return {j for k in self.keys for j in neighbors(k)}-self.keys
-    def sides(self):
+    @cached_property
+    def _edges(self):
+        sides=[]
         for y,x in sorted(self.keys):
             s,w,n,e=tile_bbox((y,x))
-            for k,a,b in (((y-1,x),(n,w),(n,e)),((y+1,x),(s,w),(s,e)),((y,(x-1)%N),(s,w),(n,w)),((y,(x+1)%N),(s,e),(n,e))):
-                if 0<=k[0]<N and k not in self.keys:yield k,a,b
+            sides.extend((k,a,b) for k,a,b in (((y-1,x),(n,w),(n,e)),((y+1,x),(s,w),(s,e)),((y,(x-1)%N),(s,w),(n,w)),((y,(x+1)%N),(s,e),(n,e))) if k not in self.keys)
+        return tuple(sides)
+    def sides(self):
+        yield from ((k,a,b) for k,a,b in self._edges if 0<=k[0]<N)
+        for y,x in sorted(self.keys):
+            s,w,n,e=tile_bbox((y,x))
             for dy,lat in ((-1,n),(1,s)):
                 for dx,lon in ((-1,w),(1,e)):
                     k=y+dy,(x+dx)%N
                     if 0<=k[0]<N and k not in self.keys:yield k,(lat,lon),(lat,lon)
+    @lru_cache(maxsize=128)
     def clearance(self,p):
         if not self.contains(p):return 0.
         best=inf
-        for y,x in self.keys:
-            s,w,n,e=tile_bbox((y,x))
-            for k,a,b in (((y-1,x),(n,w),(n,e)),((y+1,x),(s,w),(s,e)),((y,(x-1)%N),(s,w),(n,w)),((y,(x+1)%N),(s,e),(n,e))):
-                if k in self.keys:continue
-                length=R*radians(abs(b[1]-a[1]))*cos(radians(a[0])) if a[0]==b[0] else distance(a,b)
-                count=max(1,ceil(length/80));mid=((a[0]+b[0])/2,(a[1]+b[1])/2)
-                if distance(p,mid)-length/2>=best:continue
-                for i in range(count+1):
-                    f=i/count;q=(a[0]+(b[0]-a[0])*f,a[1]+(b[1]-a[1])*f)
-                    best=min(best,distance(p,q)-length/(2*count))
+        for _,a,b in self._edges:
+            length=R*radians(abs(b[1]-a[1]))*cos(radians(a[0])) if a[0]==b[0] else distance(a,b)
+            count=max(1,ceil(length/80));mid=((a[0]+b[0])/2,(a[1]+b[1])/2)
+            if distance(p,mid)-length/2>=best:continue
+            for i in range(count+1):
+                f=i/count;q=(a[0]+(b[0]-a[0])*f,a[1]+(b[1]-a[1])*f)
+                best=min(best,distance(p,q)-length/(2*count))
         return max(0.,best-1e-5)
 
 

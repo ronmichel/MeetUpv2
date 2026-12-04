@@ -2,6 +2,7 @@
 from dataclasses import replace
 from math import inf
 from time import monotonic
+from functools import lru_cache
 from .tile_grid import Coverage,SAFETY,point_tile,tile_bbox,tile_area,distance,corridor
 from .tiles import records_key
 from .csr_graph import compile_network,routing_element
@@ -17,12 +18,17 @@ from .presentation import publish
 from .slowlog import mark
 
 
-def tile_distance(p,key):
+@lru_cache(maxsize=4096)
+def _tile_ball(key):
     s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
     # Radius >= path via a meridian and parallel to every tile point.
     from math import radians
     from .tile_grid import R
     radius=R*radians((n-s+e-w)/2)
+    return center,radius
+
+def tile_distance(p,key):
+    center,radius=_tile_ball(key)
     return max(0.,distance(p,center)-radius)
 
 
@@ -37,7 +43,7 @@ class SearchEngine:
     def _invalidate_graph_memos(self):
         self.key=None;self.network=None;self.guard=None;self.open_index=None;self.static_memo=None;self.proof_memo=None;self._prepared_dirty=False;self._compiled_records={}
     def clear(self):
-        self.records.clear();self.provider.disk.protect(());self._invalidate_graph_memos();self.previous_point=None;self.previous_modes=None;self.previous_vehicle.clear();self.map_span=None;self.near_groups=();self.witness_tiles.clear();self.provider.disk.clear();self.provider.repair_after.clear();self.prepared.clear()
+        self.records.clear();self.provider.disk.protect(());self._invalidate_graph_memos();self.previous_point=None;self.previous_modes=None;self.previous_vehicle.clear();self.map_span=None;self.near_groups=();self._optional_probe=None;self.witness_tiles.clear();self.provider.disk.clear();self.provider.repair_after.clear();self.prepared.clear()
     def activate(self,cancel=None):
         self.provider.disk.protect(self.records)
         key=records_key(self.records)
@@ -188,8 +194,6 @@ class SearchEngine:
                     reason=_prefer(reason,error)
             mark('map_proof')
             domains=[radius+car_recovery if p.mode=='car' and not p.stationary else radius for p in positions]
-            for i,s in zip(mobile,sources):
-                if s.mode=='car':domains[i]=radius+car_recovery
             if anchor is not None:domains[anchor]=target.radius if target else max(radius,target_recovery if positions[anchor].zone else radius)
             if result:
                 proof_key=(self.static_memo[0],tuple(domains[i] for i in mobile),tolerance)
@@ -210,13 +214,14 @@ class SearchEngine:
             snap_needed=[coverage.clearance(p.point)<=r+SAFETY for p,r in zip(positions,domains)]
             repair_distances={}
             component_points=tuple(set(component_points))
+            area=coverage.area;scores=meta.get('frontier_scores',{});target_tiles=set(meta.get('target_frontier_tiles',()))
             for k in coverage.frontier():
-                if coverage.area+tile_area(k)>max_area+1e-8:continue
+                if area+tile_area(k)>max_area+1e-8:continue
                 snap=any(need and tile_distance(p.point,k)<=r+SAFETY for p,r,need in zip(positions,domains,snap_needed))
                 repair_distance=min((tile_distance(p,k) for p in component_points),default=inf)
                 repair_distances[k]=repair_distance
-                repair=k in meta.get('target_frontier_tiles',()) or repair_distance<=SAFETY
-                rank=meta.get('frontier_scores',{}).get(k,min(tile_distance(p.point,k) for p in positions))
+                repair=k in target_tiles or repair_distance<=SAFETY
+                rank=scores[k] if k in scores else min(tile_distance(p.point,k) for p in positions)
                 candidates.append((0 if repair else 1 if snap else 2,rank,k))
             if component_points and candidates:
                 nearest=min(repair_distances.values())
@@ -307,12 +312,13 @@ class SearchEngine:
                 if stalled>=2:
                     if probe_spent:reason='proof_stalled';break
                     limit=1;probe_spent=True
-            for priority,rank,k in candidates:
-                if remaining<=0 or len(batch)>=limit:break
-                if priority==2 and horizon and not any(s.mode=='taxi' for s in sources) and meta.get('snap_covered') and meta.get('frontier_scores',{}).get(k,-inf)>=horizon.seconds-tolerance-1e-8:continue
-                if priority!=candidates[0][0]:break
-                if area+tile_area(k)>max_area+1e-8:continue
-                remaining-=1;batch.append(k);area+=tile_area(k)
+            exclude=horizon is not None and meta.get('snap_covered') and all(s.mode!='taxi' for s in sources)
+            for priority,_,k in candidates:
+                if remaining<=0 or len(batch)>=limit or priority!=candidates[0][0]:break
+                if priority==2 and exclude and meta.get('frontier_scores',{}).get(k,-inf)>=horizon.seconds-tolerance-1e-8:continue
+                size=tile_area(k)
+                if area+size>max_area+1e-8:continue
+                remaining-=1;batch.append(k);area+=size
             if not batch:
                 pending=False;optional_stop=True;reason=reason or 'area_limit_or_no_frontier';break
             loaded,error=self._acquire(batch,cache_only=cache_only,cancel=cancel,deadline=expansion_deadline)

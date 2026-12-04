@@ -7,7 +7,8 @@ certificate from a selected snap/finite transfer model alone.
 from dataclasses import dataclass
 from bisect import bisect_right
 from math import inf,ceil,isfinite,radians,cos,floor,sqrt,sin
-from itertools import combinations
+from itertools import combinations,chain
+from functools import cache
 from .tile_grid import CAR_CAP,R,N,SAFETY,distance,interpolate,strictly_covered,point_tile,tile_bbox,vector
 from .csr_graph import row
 
@@ -18,12 +19,14 @@ def speed_caps(sources):return tuple(s.walking_mps if s.mode=='walking' else CAR
 def physical_lower(sources,target=None,free_radii=None):
     caps=speed_caps(sources);free=tuple(s.free_radius for s in sources) if free_radii is None else free_radii
     if target is not None:return max(max(0.,distance(s.point,target.point)-r)/v for s,r,v in zip(sources,free,caps))*(1-1e-9)
-    lower=max((max(0.,distance(a.point,b.point)-free[i]-free[j])/(caps[i]+caps[j]) for i,a in enumerate(sources) for j,b in enumerate(sources) if i<j),default=0.)*(1-1e-9)
-    chords={(i,j):max(0.,2*R*sin(distance(a.point,b.point)/(2*R))-.01)**2 for i,a in enumerate(sources) for j,b in enumerate(sources) if i<j}
+    distances={(i,j):distance(a.point,b.point) for i,a in enumerate(sources) for j,b in enumerate(sources) if i<j}
+    lower=max((max(0.,d-free[i]-free[j])/(caps[i]+caps[j]) for (i,j),d in distances.items()),default=0.)*(1-1e-9)
+    if len(sources)<3:return lower
+    chords={k:max(0.,2*R*sin(d/(2*R))-.01)**2 for k,d in distances.items()}
     for count in range(3,len(sources)+1):
         for ids in combinations(range(len(sources)),count):
             for power in (0,1,2):
-                raw=[(min(caps[i] for i in ids)/caps[j])**power for j in ids];w=[x/sum(raw) for x in raw]
+                raw=[(min(caps[i] for i in ids)/caps[j])**power for j in ids];total=sum(raw);w=[x/total for x in raw]
                 radii=[free[i]+.01 for i in ids]
                 c=sum(w[a]*w[b]*chords[i,j] for a,i in enumerate(ids) for b,j in enumerate(ids) if a<b)-sum(q*r*r for q,r in zip(w,radii))
                 if c<=0:continue
@@ -57,6 +60,10 @@ def geographic_frontier(sources,target,coverage,free_radii=None,*,per_source=Fal
     return values
 
 
+@cache
+def _latitude_edges():return tuple(-tile_bbox((y,0))[2] for y in range(N))
+
+
 @dataclass(frozen=True)
 class OpenIndex:
     walk:tuple
@@ -64,14 +71,13 @@ class OpenIndex:
     @classmethod
     def build(cls,network,coverage,previous=None):
         # Away from tile seams one lookup covers all four margin corners.
-        edges=tuple(-tile_bbox((y,0))[2] for y in range(N));keys=coverage.keys
+        edges=_latitude_edges();keys=coverage.keys
         margin=2e-6+1e-10;xm=margin*N/360
         def covered(lat,lon):
             y=max(0,bisect_right(edges,-lat)-1);xx=((lon+180)%360)/360*N;x=min(N-1,floor(xx))
             if abs(edges[y]+lat)<=margin or y+1<N and abs(edges[y+1]+lat)<=margin or not xm<xx-x<1-xm:
                 return strictly_covered((lat,lon),keys)
             return (y,x) in keys
-        from itertools import chain
         def scan(kind):
             g=getattr(network,kind)
             indices=range(len(g.lat)) if previous is None else chain(getattr(previous[1],kind),range(len(getattr(previous[0],kind).lat),len(g.lat)))
@@ -89,7 +95,9 @@ def attachment_pair_lower(first,last,cap,horizon,cancel=None):
             old=cells.get(k,(inf,v,v));cells[k]=(min(t,old[0]),tuple(map(min,zip(v,old[1]))),tuple(map(max,zip(v,old[2]))))
         return sorted(cells.values())
     right=group(last);best=horizon
+    if not right:return best
     for i,(t,lo,hi) in enumerate(group(first)):
+        if t+right[0][0]>=best:break
         if cancel and i%64==0:cancel()
         for u,a,b in right:
             if t+u>=best:break
@@ -115,21 +123,6 @@ def open_interior_lower(network,index,sources,target,free,per_source,cancel=None
                     p=interpolate(g.point(u),g.point(v),(i+.5)/parts)
                     best=_merge_lower(best,via_lower(sources,caps,free,target,p,g.edge_len[e]/(2*parts)+SAFETY,per_source=per_source),per_source)
     return best
-
-
-def outside_graph_lower(network,index,sources,target,*,result=None,max_visits=None,cancel=None,per_source=False,free_radii=None,exit_scores=None,include_interior=True):
-    """Conditional first-new-incidence bound; cutoff is a lower bound."""
-    free=tuple(s.free_radius for s in sources) if free_radii is None else free_radii
-    if result is not None:
-        from .solver import first_exit_lower
-        best=first_exit_lower(network,index,sources,target,result.seconds,max_visits=max_visits,cancel=cancel,per_source=per_source,exit_scores=exit_scores,two_sided=target is not None)
-    else:
-        caps=speed_caps(sources);best=(inf,)*len(sources) if per_source else inf
-        for g,opens in ((network.walk,index.walk),(network.car,index.car)):
-            for n in opens:
-                if cancel:cancel()
-                best=_merge_lower(best,via_lower(sources,caps,free,target,g.point(n),SAFETY,per_source=per_source),per_source)
-    return (_merge_lower(best,open_interior_lower(network,index,sources,target,free,per_source,cancel),per_source) if include_interior else best),True
 
 
 def snap_covered(network,index,sources,target,coverage,radii):
@@ -163,8 +156,6 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
     exit_scores={k:[inf]*len(sources) for k in geo} if fixed else None
     geo_min=tuple(min((v[i] for v in geo.values()),default=inf) for i in range(len(sources))) if fixed else min(geo.values(),default=inf)
     sufficient=(max(min(t,v) for t,v in zip(result.individual_seconds,geo_min)) if fixed else geo_min)>=U-tolerance-1e-8
-    interior=open_interior_lower(network,index,sources,target,free,fixed,cancel) if sealed else zero
-    graph,complete=(zero,True) if sealed and sufficient else outside_graph_lower(network,index,sources,target,result=result,cancel=cancel,per_source=fixed,free_radii=free,exit_scores=exit_scores,include_interior=False) if sealed else (zero,False)
     target_frontier=();target_tiles=()
     target_sealed=True
     if fixed:
@@ -176,6 +167,10 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
         target_tiles=tuple(sorted({point_tile((p[0]+a,p[1]+b)) for p in target_frontier for a in (-2e-6,2e-6) for b in (-2e-6,2e-6)}&coverage.frontier()))
         target_sealed=target_sealed and not target_frontier
         sealed=sealed and target_sealed
+    interior=open_interior_lower(network,index,sources,target,free,fixed,cancel) if sealed else zero
+    from .solver import first_exit_lower
+    graph=first_exit_lower(network,index,sources,target,U,cancel=cancel,per_source=fixed,exit_scores=exit_scores,two_sided=fixed) if sealed and not sufficient else zero
+    complete=sealed
     # Conditional stable attachments and complete-way incidence only.
     if fixed:
         outside_by_source=tuple(min(max(g,n),a) for g,n,a in zip(geo_min,graph,interior)) if sealed else zero
@@ -187,7 +182,7 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
         graph_value=min(graph)
     else:
         outside_by_source=None
-        outside=min(max(min(geo.values(),default=inf),graph),interior) if sealed else 0.
+        outside=min(max(geo_min,graph),interior) if sealed else 0.
         conditional=min(U,max(air,outside)) if sealed else min(U,air)
         scores=geo;hints={};graph_value=graph
     if result.group_lower is not None:
