@@ -1,7 +1,7 @@
 """One map search, deterministic recovery and optional expansion scheduling."""
 from dataclasses import replace
 from math import inf
-from time import time,monotonic
+from time import monotonic
 from .tile_grid import Coverage,SAFETY,point_tile,tile_bbox,tile_area,distance,corridor
 from .tiles import records_key
 from .csr_graph import compile_network
@@ -79,6 +79,15 @@ class SearchEngine:
         row=(sources,target,result);self.static_memo=(key,row);return row
     def map_current(self):
         return all(self.provider.current(r) for r in self.records.values())
+    def _acquire(self,keys,*,cache_only,cancel,deadline):
+        self.provider.disk.protect(set(self.records)|set(keys))
+        loaded=0;reason=None
+        for key,record,error in self.provider.get_many(keys,cache_only=cache_only,cancel=cancel,deadline=deadline):
+            if error:reason=error
+            if record is not None:self.records[key]=record;loaded+=1
+        self.provider.disk.protect(self.records)
+        return loaded,reason
+
     def calculate(self,positions,flags,*,radius=100.,car_recovery=500.,target_recovery=500.,max_area=600.,tolerance=10.,cache_only=False,cancel=None,max_extensions=36,source_ids=(),traffic_cache_only=False):
         if cancel:cancel()
         self.near_groups=nearby_groups(positions,flags,self.near_groups if self.group_sources==tuple(source_ids) else ())
@@ -112,8 +121,7 @@ class SearchEngine:
                 if k in seeds or k in self.records:continue
                 if area+tile_area(k)>max_area:break
                 warm.add(k);area+=tile_area(k)
-        self.provider.disk.protect(seeds|warm|set(self.records))
-        missing=[];reason=None;refresh=[]
+        refresh=[]
         for k in sorted(seeds|warm|set(self.records)):
             if cancel:cancel()
             old=self.records.get(k)
@@ -121,12 +129,9 @@ class SearchEngine:
             refresh.append(k)
             if old and old.source=='pbf':self.records.pop(k,None)
         refresh.sort(key=lambda k:(k not in seeds,k))
-        for k,r,error in self.provider.get_many(refresh,cache_only=cache_only,cancel=cancel,deadline=expansion_deadline):
-            if error:reason=error
-            if r is not None:self.records[k]=r
-            elif k not in self.records and k in seeds:missing.append(k)
-        self.provider.disk.protect(seeds|set(self.records))
+        _,reason=self._acquire(refresh,cache_only=cache_only,cancel=cancel,deadline=expansion_deadline)
         if set(self.records)-initial_keys:self.map_span=max(self.map_span,span)
+        missing=seeds-self.records.keys()
         if missing:return dict(status='waiting_for_osm_tiles',route_available=False,search_pending=True,missing_tiles=len(missing),reason=reason)
         remaining=max(0,max_extensions);repair_budget=2
         previous=tuple(self.previous_vehicle.get(source_ids[i]) for i in mobile) if len(source_ids)==len(positions) else ()
@@ -261,23 +266,18 @@ class SearchEngine:
                 candidates.sort(key=lambda x:(x[0],meta.get('frontier_scores',{}).get(x[2],x[1]),x[2]))
             # Load a ranked frontier batch before rebuilding the CSR once.
             mark('map_expansion')
-            loaded=0;area=coverage.area;batch=[]
+            area=coverage.area;batch=[]
             for priority,_,k in candidates:
                 if remaining<=0 or len(batch)>=12:break
                 if mandatory and priority!=candidates[0][0]:break
                 if area+tile_area(k)>max_area+1e-8:continue
                 remaining-=1;batch.append(k);area+=tile_area(k)
-            self.provider.disk.protect(set(self.records)|set(batch))
-            for k,r,error in self.provider.get_many(batch,cache_only=cache_only,cancel=cancel,deadline=None if cache_only else expansion_deadline):
-                if error:reason=error
-                if r is None:continue
-                self.records[k]=r;loaded+=1;self.map_span=max(self.map_span,span)
-            self.provider.disk.protect(self.records)
+            loaded,error=self._acquire(batch,cache_only=cache_only,cancel=cancel,deadline=expansion_deadline)
             if not loaded:
-                reason=reason or 'osm_unavailable';blocked=True;continue
-            reason=None
+                reason=error or reason or 'osm_unavailable';blocked=True;continue
+            self.map_span=max(self.map_span,span);reason=None
         coverage=Coverage(frozenset(self.records))
-        common=dict(map_cache_expired=any(r.source!='pbf' and time()-r.fetched>self.provider.ttl for r in self.records.values()),search_pending=pending,search_area_km2=coverage.area,loaded_tiles=len(self.records),clean=self.network.clean,map_issues=self.network.issues,map_deferred=optional_stop,map_reason=reason,traffic_map_deferred=reason=='traffic_map_deferred')
+        common=dict(map_cache_expired=any(r.source!='pbf' and not self.provider.current(r) for r in self.records.values()),search_pending=pending,search_area_km2=coverage.area,loaded_tiles=len(self.records),clean=self.network.clean,map_issues=self.network.issues,map_deferred=optional_stop,map_reason=reason,traffic_map_deferred=reason=='traffic_map_deferred')
         if result is None:
             if traffic is not None:return dict(status='traffic_route_unavailable',traffic_reason=traffic.reason,route_available=False,**common)
             return dict(status='search_area_exhausted' if optional_stop else 'no_common_path' if not pending else 'waiting_for_osm_tiles',route_available=False,**common)
