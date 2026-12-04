@@ -121,17 +121,22 @@ class OverpassPool:
                 failures=min(10,state.get(endpoint,[0,0])[1]+1)
                 state[endpoint]=[time.time()+max(delay,min(3600,30*2**(failures-1))),failures]
             atomic_write(self.state_path,canonical(state))
-    def tile(self,bbox,*,cancel=None,deadline=None,backoff_504=True):
+    def tile(self,bbox,*,cancel=None,deadline=None,backoff_504=True,single=True):
         box=','.join(f'{x:.10f}' for x in bbox)
         # Full way + all node references, and all turn relations touching
         # selected ways. Include restriction member ways and barriers.
-        query=(f'[out:json][timeout:{self.timeout}];'
-               f'way[highway~"^({HIGHWAY_RE})$"]({box})->.hw;'
-               f'(way[barrier~"^({BARRIER_RE})$"]({box});way[highway][motorroad=yes]({box});way[barrier][motorroad=yes]({box});)->.bar;'
-               'rel(bw.hw)[type~"^restriction(:motorcar|:motor_vehicle)?$"]->.r;'
-               '(.hw;.bar;.r;way(r.r););out body qt;>;node._->.n;'
-               f'(node.n[~"^(barrier|access|foot|motorcar|motor_vehicle|vehicle|kerb)$"~".*"];node[barrier]({box});)->.tagged;'
-               '.tagged out body qt;(.n;- .tagged;);out skel qt;')
+        # Single tiles use the v0.6.5 query shape and transport headers.
+        # Batch filtering is an optimization, not a prerequisite for acquisition.
+        select=(f'(way[highway]({box});way[barrier]({box});)->.w;' if single else
+                f'way[highway~"^({HIGHWAY_RE})$"]({box})->.hw;'
+                f'(way[barrier~"^({BARRIER_RE})$"]({box});way[highway][motorroad=yes]({box});way[barrier][motorroad=yes]({box});)->.bar;')
+        ways='w' if single else 'hw';selection='.w;' if single else '.hw;.bar;'
+        order='' if single else ' qt'
+        tagged=''.join(f'node.n[{key}];' for key in ('barrier','access','foot','motorcar','motor_vehicle','vehicle','kerb'))
+        query=(f'[out:json][timeout:{self.timeout}];{select}'
+               f'rel(bw.{ways})[type~"^restriction(:motorcar|:motor_vehicle)?$"]->.r;'
+               f'({selection}.r;way(r.r););out body{order};>;node._->.n;'
+               f'({tagged}node[barrier]({box});)->.tagged;.tagged out body{order};(.n;- .tagged;);out skel{order};')
         failed=busy=oversized=False;attempted=set();timed_out=[]
         for endpoint in self.endpoints:
             if cancel:cancel()
@@ -153,7 +158,9 @@ class OverpassPool:
                 self.inflight.add(host);attempted.add(host)
             count=0;started=time.monotonic();outcome='cancelled'
             try:
-                req=Request(endpoint,data=urlencode({'data':query}).encode(),headers={'User-Agent':'MeetUpv2/0.1','Accept':'application/json','Accept-Encoding':'gzip'})
+                headers={'User-Agent':'MeetUpv2/0.1','Accept':'application/json'}
+                if not single:headers['Accept-Encoding']='gzip'
+                req=Request(endpoint,data=urlencode({'data':query}).encode(),headers=headers)
                 with urlopen(req,timeout=min(self.timeout+4,max(.1,deadline-time.monotonic())) if deadline is not None else self.timeout+4) as r:
                     raw=bytearray()
                     headers=getattr(r,'headers',{})
@@ -203,6 +210,8 @@ class OverpassPool:
                 self._mark(endpoint);outcome='ok';return body['elements']
             except HTTPError as exc:
                 code=exc.code;outcome=f'http_{code}'
+                if not single and code in (400,502,503) and not (exc.headers or {}).get('Retry-After'):
+                    exc.close();raise FetchDeferred('batch_transport_error') from None
                 if code==400:
                     exc.close();raise FetchDeferred('overpass_query_error') from exc
                 if code==504:
@@ -216,6 +225,8 @@ class OverpassPool:
                 raise
             except (OSError,ValueError,EOFError,zlib.error) as exc:
                 if outcome=='cancelled':outcome=type(exc).__name__
+                if not single and outcome in ('non_json_html','non_json_xml','empty_response','invalid_json','remark_other'):
+                    raise FetchDeferred('batch_transport_error') from exc
                 if not backoff_504 and (isinstance(exc,TimeoutError) or isinstance(exc,URLError) and isinstance(exc.reason,TimeoutError)):
                     raise FetchDeferred('response_limit') from exc
                 if deadline is not None and time.monotonic()>=deadline:raise FetchDeferred('map_time_limit') from exc
@@ -229,7 +240,7 @@ class OverpassPool:
         raise FetchDeferred('overpass_busy' if busy else 'response_limit' if oversized else 'overpass_unavailable' if failed else 'overpass_cooldown')
 
     def fetch_batch(self,keys,*,cancel=None,deadline=None,retry=False):
-        data=self.tile(cluster_bbox(keys),cancel=cancel,deadline=deadline,backoff_504=retry or len(keys)==1)
+        data=self.tile(cluster_bbox(keys),cancel=cancel,deadline=deadline,backoff_504=retry or len(keys)==1,single=len(keys)==1)
         try:return slice_tiles(data,keys)
         except (KeyError,TypeError) as exc:raise FetchDeferred('incomplete_overpass_response') from exc
 
