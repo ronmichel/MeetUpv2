@@ -103,7 +103,7 @@ class TileProvider:
         if old and old.source=='pbf':
             if self.pbf_current(old):return old,None
             old=None
-        if old and old.source_version=='conflict-repair' and time.time()-old.fetched<=self.ttl:return old,None
+        if old and old.source_version=='conflict-repair' and self.current(old):return old,None
         if self.pbf:
             try:
                 if not self.pbf.covers(tile_bbox(key)):raise ValueError('outside PBF coverage')
@@ -114,8 +114,7 @@ class TileProvider:
                     self.disk.write(rec);return rec,None
                 if not cache_only:self.pbf.start()
             except (OSError,ValueError):pass
-        if old and (cache_only or time.time()-old.fetched<=self.ttl):return old,None
-        if cache_only or not self.overpass:return old,None
+        if cache_only or not self.overpass or old and self.current(old):return old,None
         return None,old
 
     def get(self,key,*,cache_only=False,cancel=None):
