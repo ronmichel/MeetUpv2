@@ -5,7 +5,7 @@ from threading import RLock
 from weakref import WeakKeyDictionary
 from hashlib import sha256
 import gzip,json,os,tempfile,time
-from .tile_grid import CACHE_SCHEMA,tile_bbox
+from .tile_grid import CACHE_SCHEMA,tile_bbox,tile_clusters
 
 
 def atomic_write(path,data):
@@ -30,7 +30,7 @@ class TileRecord:
     source_version:str=''
     fingerprint:bytes=field(init=False,repr=False,compare=False)
     def __post_init__(self):
-        object.__setattr__(self,'fingerprint',sha256(canonical([self.key,self.elements])).digest())
+        object.__setattr__(self,'fingerprint',sha256(canonical([self.key,sorted(self.elements,key=lambda e:(e.get('type',''),e.get('id',0)))])).digest())
 
 
 class TileDisk:
@@ -88,40 +88,81 @@ def records_key(records):
 class TileProvider:
     def __init__(self,disk,overpass=None,pbf=None,ttl=7*86400):
         self.disk=disk;self.overpass=overpass;self.pbf=pbf;self.ttl=ttl;self.repair_after={}
-    def get(self,key,*,cache_only=False,cancel=None):
+    def pbf_current(self,record):
+        try:return bool(self.pbf and record.source_version==self.pbf.version and self.pbf.covers(tile_bbox(record.key)))
+        except (OSError,ValueError):return False
+
+    def current(self,record):
+        return self.pbf_current(record) if record.source=='pbf' else time.time()-record.fetched<=self.ttl
+
+    def _local(self,key,*,cache_only=False,cancel=None):
         if cancel:cancel()
         old=self.disk.read(key)
         # A local PBF is a data source, not a routing policy. Its coverage
         # and version determine only whether it can supply this raw tile.
         if old and old.source=='pbf':
-            try:
-                if not self.pbf or old.source_version!=self.pbf.version or not self.pbf.covers(tile_bbox(key)):old=None
-            except (OSError,ValueError):old=None
-        if old and old.source_version=='conflict-repair' and time.time()-old.fetched<=self.ttl:return old
+            if self.pbf_current(old):return old,None
+            old=None
+        if old and old.source_version=='conflict-repair' and self.current(old):return old,None
         if self.pbf:
             try:
                 if not self.pbf.covers(tile_bbox(key)):raise ValueError('outside PBF coverage')
-                if old and old.source=='pbf':return old
                 if self.pbf.ready():
                     version=self.pbf.version
                     rec=TileRecord(key,tuple(self.pbf.tile(tile_bbox(key),cancel=cancel,build=False)),time.time(),'pbf',version)
                     if self.pbf.version!=version:raise ValueError('PBF changed during tile read')
-                    self.disk.write(rec);return rec
+                    self.disk.write(rec);return rec,None
                 if not cache_only:self.pbf.start()
             except (OSError,ValueError):pass
-        if old and (cache_only or time.time()-old.fetched<=self.ttl):return old
-        if cache_only or not self.overpass:return old
-        try:
-            rec=TileRecord(key,tuple(self.overpass.tile(tile_bbox(key),cancel=cancel)),time.time(),'overpass')
-            self.disk.write(rec);return rec
-        except (OSError,ValueError):
-            if old:return old
-            raise
+        if cache_only or not self.overpass or old and self.current(old):return old,None
+        return None,old
+
+    def get(self,key,*,cache_only=False,cancel=None):
+        _,record,error=self.get_many((key,),cache_only=cache_only,cancel=cancel)[0]
+        if record is None and error:raise ValueError(error)
+        return record
+
+    def _remote(self,keys,*,cancel=None,deadline=None,version=''):
+        if deadline is not None and time.monotonic()>=deadline:raise ValueError('map_time_limit')
+        data=self.overpass.fetch_batch(keys,cancel=cancel,deadline=deadline)
+        fetched=time.time();records=[]
+        for key in keys:
+            record=TileRecord(key,tuple(data[key]),fetched,'overpass',version)
+            self.disk.write(record);records.append(record)
+        return records
+
+    def get_many(self,keys,*,cache_only=False,cancel=None,deadline=None):
+        from concurrent.futures import ThreadPoolExecutor
+        keys=tuple(dict.fromkeys(keys));rows={};missing={}
+        for key in keys:
+            try:record,old=self._local(key,cache_only=cache_only,cancel=cancel)
+            except (OSError,ValueError) as exc:
+                rows[key]=(key,None,str(exc));continue
+            if record is not None or cache_only or not self.overpass:rows[key]=(key,record,None)
+            else:missing[key]=old
+        if not missing:return tuple(rows[k] for k in keys)
+        groups=list(tile_clusters(missing))
+        workers=min(len(groups),self.overpass.parallelism)
+        def load(group,split=True):
+            if cancel:cancel()
+            try:return [(r.key,r,None) for r in self._remote(group,cancel=cancel,deadline=deadline)]
+            except (OSError,ValueError) as exc:
+                reason=str(exc)
+                if reason=='response_limit' and split and len(group)>1:
+                    axis=max(range(2),key=lambda j:max(k[j] for k in group)-min(k[j] for k in group))
+                    ordered=sorted(group,key=lambda k:k[axis]);mid=len(ordered)//2
+                    return load(ordered[:mid],False)+load(ordered[mid:],False)
+                return [(k,missing[k],None if missing[k] is not None else reason) for k in group]
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            batches=pool.map(load,groups) if workers>1 else map(load,groups)
+            rows.update((row[0],row) for batch in batches for row in batch)
+        for group in groups:
+            busy=tuple(k for k in group if rows[k][2]=='overpass_busy')
+            if busy:rows.update((row[0],row) for row in load(busy))
+        return tuple(rows[k] for k in keys)
 
     def repair(self,key,*,cache_only=False,cancel=None):
         if cache_only or not self.overpass or time.monotonic()<self.repair_after.get(key,0):return None
         self.repair_after[key]=time.monotonic()+300
-        try:
-            rec=TileRecord(key,tuple(self.overpass.tile(tile_bbox(key),cancel=cancel)),time.time(),'overpass','conflict-repair')
-            self.disk.write(rec);return rec
+        try:return self._remote((key,),cancel=cancel,version='conflict-repair')[0]
         except (OSError,ValueError):return None

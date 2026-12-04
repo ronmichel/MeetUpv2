@@ -101,3 +101,68 @@ class Coverage:
 def strictly_covered(p,keys,margin=2e-6):
     """All cells touching a coordinate's small angular neighborhood."""
     return all(point_tile((p[0]+a,p[1]+b)) in keys for a in (-margin,margin) for b in (-margin,margin))
+
+
+def segment_hits(a,b,bbox):
+    s,w,n,e=bbox
+    # Liang-Barsky rectangle clipping, including tangencies.
+    t0,t1=0.,1.;dx=b[0]-a[0];dy=b[1]-a[1]
+    for p,q in ((-dx,a[0]-w),(dx,e-a[0]),(-dy,a[1]-s),(dy,n-a[1])):
+        if p==0:
+            if q<0:return False
+        else:
+            t=q/p
+            if p<0:t0=max(t0,t)
+            else:t1=min(t1,t)
+            if t0>t1:return False
+    return True
+
+
+
+def cluster_bbox(keys):
+    boxes=[tile_bbox(k) for k in keys]
+    return min(b[0] for b in boxes),min(b[1] for b in boxes),max(b[2] for b in boxes),max(b[3] for b in boxes)
+
+
+def tile_clusters(keys,max_tiles=12):
+    """Ranked non-overlapping rectangles, with at most 30% extra cells."""
+    pending=dict.fromkeys(keys);used=set()
+    while pending:
+        y,x=next(iter(pending));best={(y,x)};best_count=1
+        for h in range(1,max_tiles+1):
+            for w in range(1,max_tiles//h+1):
+                for a in range(y-h+1,y+1):
+                    for b in range(x-w+1,x+1):
+                        if a<0 or b<0 or a+h>N or b+w>N:continue
+                        cells={(i,j) for i in range(a,a+h) for j in range(b,b+w)}
+                        count=len(cells.intersection(pending))
+                        if not cells&used and len(cells)<=1.3*count and (count,-len(cells))>(best_count,-len(best)):
+                            best,best_count=cells,count
+        group=tuple(k for k in pending if k in best)
+        yield group
+        used.update(best)
+        for k in group:pending.pop(k)
+
+
+def corridor(points,limit=24):
+    """Small connected warm-start hint, independent of the tile provider."""
+    if not points:return ()
+    tree=[points[0]];pending=list(points[1:]);keys=dict.fromkeys(map(point_tile,points))
+    while pending and len(keys)<limit:
+        a,b=min(((a,b) for a in tree for b in pending),key=lambda ab:distance(*ab))
+        pending.remove(b);tree.append(b)
+        prev=point_tile(a);length=distance(a,b)
+        # Bound sampling by the smaller local tile width, including high latitudes.
+        step=max(1.,min(sqrt(tile_area(point_tile(p)))*1000 for p in (a,b))/2)
+        count=max(1,ceil(length/step))
+        for i in range(1,count+1):
+            y,x=point_tile(interpolate(a,b,i/count));py,px=prev
+            # Near a pole or a seam a sample can cross more than one cell.
+            # Fill the grid path explicitly instead of assuming adjacent samples.
+            while (py,px)!=(y,x):
+                if py!=y:py+=1 if y>py else -1
+                else:px=(px+(1 if (x-px)%N<=N//2 else -1))%N
+                keys.setdefault((py,px),None)
+                if len(keys)>=limit:return tuple(keys)[:limit]
+            prev=y,x
+    return tuple(keys)

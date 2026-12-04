@@ -10,6 +10,7 @@ from threading import Lock,Thread,Event
 from contextlib import closing
 from time import monotonic
 from .tiles import canonical
+from .tile_grid import segment_hits
 from .csr_graph import car_restriction
 
 
@@ -152,21 +153,6 @@ def _inside(p,ring):
     for (a,b),(c,d) in zip(ring,ring[1:]+ring[:1]):
         if (b>y)!=(d>y) and x<(c-a)*(y-b)/(d-b)+a:inside=not inside
     return inside
-
-
-def segment_hits(a,b,bbox):
-    s,w,n,e=bbox
-    # Liang-Barsky rectangle clipping, including tangencies.
-    t0,t1=0.,1.;dx=b[0]-a[0];dy=b[1]-a[1]
-    for p,q in ((-dx,a[0]-w),(dx,e-a[0]),(-dy,a[1]-s),(dy,n-a[1])):
-        if p==0:
-            if q<0:return False
-        else:
-            t=q/p
-            if p<0:t0=max(t0,t)
-            else:t1=min(t1,t)
-            if t0>t1:return False
-    return True
 
 
 def covered(bbox,shapes):
