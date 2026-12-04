@@ -105,7 +105,7 @@ def test_504_split_and_persist(tmp_path,monkeypatch):
 
 def test_two_rectangles_use_distinct_hosts(tmp_path,monkeypatch):
     barrier=Barrier(2);lock=Lock();calls=[]
-    budget=overpass.Budget(tmp_path/'budget.json',2,1024)
+    budget=overpass.Budget(tmp_path/'budget.json',2,25*1024*1024)
     payload=gzip.compress(b'{"elements":[]}')
     def request(req,**kw):
         with lock:calls.append(req.full_url)
