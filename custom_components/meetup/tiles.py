@@ -158,9 +158,16 @@ class TileProvider:
         workers=min(len(groups),self.overpass.parallelism)
         def load(group,split=True):
             if cancel:cancel()
+            if self.batch_limit==1 and len(group)>1:
+                return [row for key in group for row in load((key,),False)]
             try:return [(r.key,r,None) for r in self._remote(group,cancel=cancel,deadline=deadline,retry=not split)]
             except (OSError,ValueError) as exc:
                 reason=str(exc)
+                if reason=='batch_transport_error' and len(group)>1:
+                    # Ambiguous batch failure: probe the legacy singleton path
+                    # instead of cooling every mirror before testing small queries.
+                    self.batch_limit=1
+                    return load(group,False)
                 if reason=='response_limit' and split and len(group)>1:
                     # Carry a smaller request size into the next refresh if the
                     # current deadline leaves too little time for both halves.
