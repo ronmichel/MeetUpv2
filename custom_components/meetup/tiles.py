@@ -124,6 +124,7 @@ class TileProvider:
 
     def _remote(self,keys,*,cancel=None,deadline=None,version='',retry=False):
         if deadline is not None and time.monotonic()>=deadline:raise ValueError('map_time_limit')
+        keys=tuple(keys)
         extras=tuple(k for k in rectangle(keys) if k not in keys and not self.disk.path(k).exists())
         data=self.overpass.fetch_batch(keys+extras,cancel=cancel,deadline=deadline,retry=retry)
         fetched=time.time();records=[]
