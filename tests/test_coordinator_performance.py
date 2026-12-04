@@ -198,7 +198,16 @@ def test_source_tracker_is_live_without_routing_and_rebinds(monkeypatch):
     tracker=entities.Location(c,0);tracker.hass=c.hass
     asyncio.run(tracker.async_added_to_hass())
     assert tracker.available and tracker.latitude==48. and tracker.entity_picture=='/a.png'
-    assert tracker.name.endswith('A') and tracker.icon=='mdi:walk'
+    assert tracker.name=='Coordinate source A' and tracker.icon=='mdi:walk'
+    metrics=[e for e in entities.sensors(c) if e.i==0]
+    controls=[entities.SlotSelect(c,0,'sources'),entities.SlotSelect(c,0,'modes'),entities.SpeedNumber(c,0),entities.TrafficSwitch(c,0),tracker]
+    all_slots=metrics+controls
+    ids=[e.suggested_object_id for e in all_slots]
+    uids=[e._attr_unique_id for e in all_slots]
+    assert all(x.startswith('meetup_') and x.endswith('_1') for x in ids)
+    delay=next(e for e in metrics if e.suggested_object_id=='meetup_departure_delay_1')
+    assert delay.name=='Departure delay A'
+    assert entities.SlotSelect(c,2,'sources').name=='Coordinate source 3'
     states['person.a']=state('A',48.001,'/new.png')
     listeners['person.a'](None)
     assert tracker.latitude==48.001 and tracker.entity_picture=='/new.png' and tracker.writes==1
@@ -207,6 +216,10 @@ def test_source_tracker_is_live_without_routing_and_rebinds(monkeypatch):
     tracker._handle_coordinator_update()
     assert set(listeners)=={'person.b'} and tracker.latitude==49. and tracker.name.endswith('B')
     assert tracker._attr_unique_id==uid
+    assert delay.name=='Departure delay B'
+    assert [e.suggested_object_id for e in all_slots]==ids
+    assert [e._attr_unique_id for e in all_slots]==uids
+    assert all(e.name.endswith(' B') for e in all_slots)
     for fn in tracker.removers:fn()
     assert not listeners
     states['person.c']=state('C',50.,'/c.png')
