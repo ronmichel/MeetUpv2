@@ -26,6 +26,10 @@ def tile_distance(p,key):
     return max(0.,distance(p,center)-radius)
 
 
+def _prefer(old,new):
+    return new if new and (not old or new not in ('overpass_cooldown','overpass_busy','map_time_limit','osm_unavailable')) else old
+
+
 class SearchEngine:
     def __init__(self,provider,prepared,traffic_client=None):
         self.provider=provider;self.prepared=prepared;self.client=traffic_client
@@ -83,12 +87,12 @@ class SearchEngine:
         self.provider.disk.protect(set(self.records)|set(keys))
         loaded=0;reason=None
         for key,record,error in self.provider.get_many(keys,cache_only=cache_only,cancel=cancel,deadline=deadline):
-            if error and (not reason or error not in ('overpass_cooldown','overpass_busy','map_time_limit')):reason=error
+            reason=_prefer(reason,error)
             if record is not None:self.records[key]=record;loaded+=1
         self.provider.disk.protect(self.records)
         return loaded,reason
 
-    def calculate(self,positions,flags,*,radius=100.,car_recovery=500.,target_recovery=500.,max_area=600.,tolerance=10.,cache_only=False,cancel=None,max_extensions=24,source_ids=(),traffic_cache_only=False):
+    def calculate(self,positions,flags,*,radius=100.,car_recovery=500.,target_recovery=500.,max_area=600.,tolerance=10.,cache_only=False,cancel=None,max_extensions=36,source_ids=(),traffic_cache_only=False):
         if cancel:cancel()
         self.near_groups=nearby_groups(positions,flags,self.near_groups if self.group_sources==tuple(source_ids) else ())
         self.group_sources=tuple(source_ids)
@@ -167,7 +171,7 @@ class SearchEngine:
                 if batch:
                     loaded,error=self._acquire(batch,cache_only=cache_only,cancel=cancel,deadline=expansion_deadline)
                     if loaded:continue
-                    if error:reason=error
+                    reason=_prefer(reason,error)
             mark('map_proof')
             domains=[radius+car_recovery if p.mode=='car' and not p.stationary else radius for p in positions]
             for i,s in zip(mobile,sources):
@@ -278,8 +282,7 @@ class SearchEngine:
                 remaining-=1;batch.append(k);area+=tile_area(k)
             loaded,error=self._acquire(batch,cache_only=cache_only,cancel=cancel,deadline=expansion_deadline)
             if not loaded:
-                if error and (error not in ('overpass_cooldown','overpass_busy','map_time_limit') or reason not in ('request_budget','download_budget','overpass_unavailable','overpass_query_error','response_limit','incomplete_overpass_response','conflicting_batch_element')):reason=error
-                reason=reason or 'osm_unavailable'
+                reason=_prefer(reason,error) or 'osm_unavailable'
                 blocked=True;continue
             self.map_span=max(self.map_span,span);reason=None
         coverage=Coverage(frozenset(self.records))

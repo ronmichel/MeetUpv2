@@ -45,19 +45,14 @@ class Budget:
         except (OSError,ValueError) as e:raise FetchDeferred('budget_ledger_error') from e
         if not isinstance(rows,list) or any(not isinstance(r,list) or len(r)!=2 or not isinstance(r[0],(int,float)) or not isinstance(r[1],int) or r[1]<0 for r in rows):raise FetchDeferred('budget_ledger_error')
         return [r for r in rows if r[0]>time.time()-self.period]
-    def reserve(self,max_bytes,share=1,token=None):
+    def reserve(self,max_bytes):
         with self.lock:
-            rows=self._rows();remaining=self.bytes_limit-sum(r[1] for r in rows)
-            if token is None:
-                if len(rows)>=self.requests:raise FetchDeferred('request_budget')
-                stamp=max(time.time(),max((r[0] for r in rows),default=0.)+1e-6)
-                row=[stamp,0];rows.append(row)
-            else:
-                row=next((r for r in rows if r[0]==token[0]),None)
-                if row is None:raise FetchDeferred('budget_ledger_error')
-            amount=min(max_bytes,max(1,remaining//share))
-            if remaining<=0 or amount<=0:raise FetchDeferred('download_budget')
-            row[1]+=amount;atomic_write(self.path,canonical(rows))
+            rows=self._rows()
+            if len(rows)>=self.requests:raise FetchDeferred('request_budget')
+            amount=min(max_bytes,self.bytes_limit-sum(r[1] for r in rows))
+            if amount<=0:raise FetchDeferred('download_budget')
+            stamp=max(time.time(),max((r[0] for r in rows),default=0.)+1e-6)
+            row=[stamp,amount];rows.append(row);atomic_write(self.path,canonical(rows))
             return tuple(row)
 
     def settle(self,token,count):
@@ -120,27 +115,20 @@ class OverpassPool:
         for endpoint in self.endpoints:
             if cancel:cancel()
             timeout=self.timeout+4
-            if deadline is not None:
-                left=deadline-time.monotonic()
-                if left<=0:raise FetchDeferred('map_time_limit')
-                # Reserve one full singleton attempt; split rather than start
-                # another rectangle with an artificially tiny timeout.
-                timeout=min(timeout,left-(self.timeout+4) if multi else left)
+            if deadline is not None:timeout=min(timeout,deadline-time.monotonic())
+            if timeout<3:raise FetchDeferred('map_time_limit')
             host=self.hosts[endpoint]
             if host in attempted:continue
             with self.budget.lock:
                 state=self._state();now=time.time()
                 if state.get(sha256(endpoint.encode()).hexdigest(),[0,0])[0]>now:continue
                 if host in self.inflight or len(self.inflight)>=2:busy=True;continue
-                if multi and timeout<8:raise FetchDeferred('response_limit')
-                # Divide the remaining byte budget only when another host
-                # can work concurrently. Reservations remain atomic.
-                free=self._available_hosts(state,now)
-                share=max(1,min(2-len(self.inflight),len(free)))
-                try:reservation=self.budget.reserve(min(self.max_response,4*1024*1024),share)
+                try:reservation=self.budget.reserve(self.max_response+65536)
                 except FetchDeferred as exc:
-                    if str(exc)=='download_budget' and self.inflight:raise FetchDeferred('overpass_busy') from None
+                    if str(exc) in ('request_budget','download_budget') and self.inflight:raise FetchDeferred('overpass_busy') from None
                     raise
+                if self.inflight and reservation[1]<self.max_response+65536:
+                    self.budget.settle(reservation,0);raise FetchDeferred('overpass_busy')
                 self.inflight.add(host);attempted.add(host)
             count=0;started=time.monotonic();outcome='cancelled'
             try:
@@ -152,27 +140,20 @@ class OverpassPool:
                     encoding=headers.get('Content-Encoding','').lower()
                     length=headers.get('Content-Length')
                     length=int(length) if length and length.isdigit() else None
-                    wire_limit=self.max_response+(65536 if encoding=='gzip' else 1)
-                    if length is not None and length>wire_limit-(encoding!='gzip'):raise FetchDeferred('response_limit')
-                    if length is not None:wire_limit=length
+                    wire_limit=self.max_response+(65536 if encoding=='gzip' else 0)
+                    if length is not None and length>wire_limit:raise FetchDeferred('response_limit')
+                    limit=min(reservation[1],length if length is not None else wire_limit+1)
                     while length is None or len(raw)<length:
                         if cancel:cancel()
                         if deadline is not None and time.monotonic()>=deadline:raise FetchDeferred('map_time_limit')
-                        if len(raw)==reservation[1]:
-                            if len(raw)>=wire_limit:raise FetchDeferred('response_limit')
-                            try:reservation=self.budget.reserve(min(4*1024*1024,wire_limit-len(raw)),token=reservation)
-                            except FetchDeferred as exc:
-                                if str(exc)=='download_budget':
-                                    with self.budget.lock:
-                                        if len(self.inflight)>1:raise FetchDeferred('overpass_busy') from None
-                                raise
-                        size=min(65536,reservation[1]-len(raw),wire_limit-len(raw))
-                        if size<=0:raise FetchDeferred('response_limit')
+                        size=min(65536,limit-len(raw))
+                        if size<=0:raise FetchDeferred('response_limit' if len(raw)>wire_limit else 'download_budget')
                         # Only the current unread block is uncertain on a
                         # socket error, not the entire remaining reservation.
                         count=len(raw)+size
                         block=r.read(size)
                         raw.extend(block);count=len(raw)
+                        if count>wire_limit:raise FetchDeferred('response_limit')
                         if not block:break
                     if length is not None and count!=length:raise ValueError('incomplete_overpass_response')
                 if encoding=='gzip':
@@ -198,8 +179,8 @@ class OverpassPool:
                 failed=True;exc.close()
             except FetchDeferred as exc:
                 outcome=str(exc)
-                if outcome in ('request_budget','download_budget','overpass_busy','map_time_limit','budget_ledger_error'):raise
-                if multi or outcome=='response_limit':oversized=True
+                if outcome in ('response_limit','request_budget','download_budget','overpass_busy','map_time_limit','budget_ledger_error'):raise
+                if multi:oversized=True
                 else:self._mark(endpoint,30);failed=True
             except (OSError,ValueError,EOFError,zlib.error,HTTPException,KeyError,TypeError) as exc:
                 if outcome=='cancelled':outcome=type(exc).__name__

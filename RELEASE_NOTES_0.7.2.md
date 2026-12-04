@@ -1,0 +1,3 @@
+# MeetUpv2 v0.7.2 — Longer corridor and simpler Overpass acquisition
+
+Restore the 24-tile optional corridor and 36 extension attempts. Allow batches throughout the remaining map deadline (minimum three seconds), split immediately on a local response-size limit, and reserve the maximum allowed wire size once per request. Concurrent requests defer when insufficient quota remains for a full reservation; the ledger still charges received or conservatively estimated bytes and releases unused capacity. Preserve the decoded-size guard, Retry-After, and geometry validation. Unify search error preference and restore Home Assistant's standard debug timing messages. No migration, new module or dependency. Offline validation does not establish real commute download performance.

@@ -21,9 +21,7 @@ from .search import SearchEngine
 from .slowlog import run_logged
 from .diagnostics import pbf_status,safe_result
 
-MAP_ERRORS=frozenset(('request_budget','download_budget','overpass_cooldown','overpass_unavailable','overpass_busy','response_limit','map_time_limit','overpass_query_error','incomplete_overpass_response','conflicting_batch_element'))
 _LOGGER=logging.getLogger(__name__)
-_LOGGER.addFilter(lambda record:not (record.levelno==logging.DEBUG and str(record.msg).startswith('Finished fetching %s data in')))
 
 
 class SearchSuperseded(RuntimeError):pass
@@ -188,9 +186,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if generation!=self._generation:raise SearchSuperseded
             if self.changed(snap,latest):
                 if latest is None:return self.waiting()
-                prior_reason=result.get('map_reason')
+                prior_reason=None if result.get('route_available') else result.get('map_reason')
                 snap=latest;result=await self.hass.async_add_executor_job(calculate,snap,True);check()
-                if not result.get('route_available') and prior_reason in MAP_ERRORS and result.get('map_reason') in (None,'osm_unavailable'):
+                if not result.get('route_available') and prior_reason is not None and result.get('map_reason') in (None,'osm_unavailable'):
                     result['map_reason']=prior_reason
                     if prior_reason in ('request_budget','download_budget'):result['status']='waiting_for_osm_budget'
                 if generation!=self._generation:raise SearchSuperseded
