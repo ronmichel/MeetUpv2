@@ -14,7 +14,6 @@
           "refresh_seconds": "Aktualisierungsintervall (s)",
           "movement_m": "Bewegungsschwelle (m)",
           "pbf_path": "Lokaler OSM-PBF-Pfad",
-          "pbf_coverage": "Pfad zum Abdeckungspolygon",
           "tomtom_key": "TomTom-API-Schlüssel",
           "overpass_requests": "Overpass-Anfragen pro 24 Stunden",
           "overpass_mib": "Overpass-Downloadbudget pro 24 Stunden (MiB)",
@@ -38,7 +37,7 @@
       }
     },
     "error": {
-      "invalid_sources": "Wähle bis zu vier unterschiedliche externe Quellen. Ein Abdeckungspolygon erfordert eine PBF-Datei.",
+      "invalid_sources": "Wähle bis zu vier unterschiedliche externe Quellen.",
       "invalid_endpoint": "Overpass-Endpunkte müssen gültige HTTPS-URLs ohne Zugangsdaten sein.",
       "traffic_account_conflict": "Ein gemeinsamer TomTom-Schlüssel erfordert identische Monatslimits und Abrechnungstage."
     }
@@ -57,7 +56,6 @@
           "refresh_seconds": "Aktualisierungsintervall (s)",
           "movement_m": "Bewegungsschwelle (m)",
           "pbf_path": "Lokaler OSM-PBF-Pfad",
-          "pbf_coverage": "Pfad zum Abdeckungspolygon",
           "tomtom_key": "TomTom-API-Schlüssel",
           "overpass_requests": "Overpass-Anfragen pro 24 Stunden",
           "overpass_mib": "Overpass-Downloadbudget pro 24 Stunden (MiB)",
@@ -81,7 +79,7 @@
       }
     },
     "error": {
-      "invalid_sources": "Wähle bis zu vier unterschiedliche externe Quellen. Ein Abdeckungspolygon erfordert eine PBF-Datei.",
+      "invalid_sources": "Wähle bis zu vier unterschiedliche externe Quellen.",
       "invalid_endpoint": "Overpass-Endpunkte müssen gültige HTTPS-URLs ohne Zugangsdaten sein.",
       "traffic_account_conflict": "Ein gemeinsamer TomTom-Schlüssel erfordert identische Monatslimits und Abrechnungstage."
     }

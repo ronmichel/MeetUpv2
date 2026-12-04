@@ -11,15 +11,8 @@ from datetime import timezone
 import gzip,io,json,time,zlib,logging
 from .tiles import atomic_write,canonical
 from .tile_grid import cluster_bbox,tile_bbox,segment_hits
-from .csr_graph import ROADS,FOOT,BARRIERS,routing_element
-
-HIGHWAYS=frozenset(ROADS)|FOOT
+from .csr_graph import HIGHWAYS,selected_way,routing_element
 _LOGGER=logging.getLogger(__name__)
-
-
-def selected_way(tags):
-    return (tags.get('highway') in HIGHWAYS or tags.get('barrier') in BARRIERS
-            or tags.get('motorroad')=='yes' and ('highway' in tags or 'barrier' in tags))
 
 
 class FetchDeferred(ValueError):

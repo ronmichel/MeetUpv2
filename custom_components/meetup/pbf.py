@@ -13,8 +13,7 @@ from contextlib import closing
 from time import monotonic
 from .tiles import canonical
 from .tile_grid import segment_hits
-from .csr_graph import car_restriction,_WAY_TAGS,_NODE_TAGS
-from .overpass import selected_way
+from .csr_graph import car_restriction,_WAY_TAGS,_NODE_TAGS,selected_way
 
 
 def varint(data,i):
@@ -192,11 +191,7 @@ def pack_refs(refs):
     return bytes(out)
 
 
-def unpack_refs(data):
-    i=last=0;refs=[]
-    while i<len(data):
-        v,i=varint(data,i);last+=zig(v);refs.append(last)
-    return refs
+def unpack_refs(data):return list(deltas(unpack(data)))
 
 
 def compact_coord(v):
@@ -223,7 +218,7 @@ def read_nodes(db,ids,cancel):
 def extract_tile(db,bbox,cancel=None):
     s,w,n,e=bbox;args=(n,s,e,w)
     query='select id from {} where minlat<=? and maxlat>=? and minlon<=? and maxlon>=?'
-    ways={};nodes={};relations={}
+    ways={};nodes={}
     cursor=db.execute(query.format('way_boxes'),args)
     while batch:=cursor.fetchmany(128):
         decoded={i:(unpack_refs(r),t) for i,r,t in rows_for(db,'ways',(r[0] for r in batch),cancel=cancel)}
@@ -257,12 +252,11 @@ class PBFIndex:
     _lock=Lock()
     _building=set()
     _retry={}
-    def __init__(self,pbf,index,coverage=None):
+    def __init__(self,pbf,index):
         self.pbf=Path(pbf);self.index=Path(index);self.pbf.stat()
-        if not coverage:
-            stem=self.pbf.name.removesuffix('.osm.pbf').removesuffix('.pbf')
-            names=(stem,stem.removesuffix('-latest'))
-            coverage=next((self.pbf.with_name(n+ext) for n in names for ext in ('.geojson','.poly','.json') if self.pbf.with_name(n+ext).is_file()),None)
+        stem=self.pbf.name.removesuffix('.osm.pbf').removesuffix('.pbf')
+        names=(stem,stem.removesuffix('-latest'))
+        coverage=next((self.pbf.with_name(n+ext) for n in names for ext in ('.geojson','.poly','.json') if self.pbf.with_name(n+ext).is_file()),None)
         if not coverage:raise ValueError('PBF coverage sidecar missing')
         self.coverage=Path(coverage);self._coverage_digest=None;self._coverage_stat=None;self._cancel=Event()
         self._refresh_coverage()

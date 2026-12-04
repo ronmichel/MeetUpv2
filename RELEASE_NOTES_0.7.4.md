@@ -1,0 +1,3 @@
+# MeetUpv2 v0.7.4 — Cleanup and automatic PBF coverage
+
+Remove the separate coverage-path option; matching .geojson/.poly (or .json) files next to the PBF are discovered automatically, including names without the -latest suffix. Coverage is still required for safe routing certificates. Simplify redundant local cache and decoder helpers and share OSM selection and lower-bound logic. No new runtime module, dependency, configuration migration or PBF schema change. Previously automatically discovered indices retain their existing filenames. If a custom polygon path was used, place the matching polygon next to the PBF; a new index may be needed. Overpass HTTP and blocker logging changes are not included.

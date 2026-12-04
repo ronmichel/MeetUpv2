@@ -8,7 +8,7 @@ from custom_components.meetup.diagnostics import safe_result,async_get_config_en
 def test_diagnostics_allowlist_never_exports_sensitive_fields():
     secret='https://private.example/?key=secret-test-token'
     raw=dict(status='estimate',traffic_reason=secret,map_reason='overpass_unavailable',travel_seconds=12.3,latitude=48.,longitude=11.,individual_seconds=[4.,12.3],paths=[secret],source_points=[(48.,11.)],source_entity_id='person.private',gps_stale_sources=['person.private'],map_issues=[secret],lower_bound_seconds=float('inf'),estimate=True,conditional_gap_seconds=2.,unexpected=secret)
-    settings=dict(source_count=2,slow_log_seconds=30,traffic_strategy='vector',tomtom_key=secret,pbf_path='/private/test.pbf',pbf_coverage='/private/area.poly',overpass_url=secret,sources=['person.private'],pbf_index_dir='/private')
+    settings=dict(source_count=2,slow_log_seconds=30,traffic_strategy='vector',tomtom_key=secret,pbf_path='/private/test.pbf',overpass_url=secret,sources=['person.private'],pbf_index_dir='/private')
     entry=SimpleNamespace(runtime_data=SimpleNamespace(settings=settings,data=raw))
     report=asyncio.run(async_get_config_entry_diagnostics(None,entry))
     assert report['pbf_status']=='pending'

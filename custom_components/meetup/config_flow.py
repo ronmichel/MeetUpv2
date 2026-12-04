@@ -30,7 +30,7 @@ def schema(defaults=None,*,setup=True):
         opt('max_gps_age_seconds',0):box(0,86400),
         opt('slow_log_seconds',30):box(0,3600),
         opt('movement_m',5):box(0,100,'any'),
-        opt('pbf_path',''):str,opt('pbf_coverage',''):str,opt('pbf_index_dir',''):str,
+        opt('pbf_path',''):str,opt('pbf_index_dir',''):str,
         opt('cache_days',7):box(1,90),
         opt('cache_max_mib',256):box(16,16384),
         opt('max_response_mib',10):box(1,256),
@@ -52,7 +52,7 @@ def schema(defaults=None,*,setup=True):
 def error(data,hass,exclude=None):
     sources=[s for s in data.get('sources',()) if s!=UNASSIGNED]
     registry=er.async_get(hass)
-    if len(sources)>SLOTS or len(set(sources))!=len(sources) or any((entry:=registry.async_get(s)) and entry.platform==DOMAIN for s in sources) or data.get('pbf_coverage') and not data.get('pbf_path'):return 'invalid_sources'
+    if len(sources)>SLOTS or len(set(sources))!=len(sources) or any((entry:=registry.async_get(s)) and entry.platform==DOMAIN for s in sources):return 'invalid_sources'
     urls=[data.get('overpass_url','')]
     if data.get('overpass_fallbacks','auto')!='auto':urls.extend(x.strip() for x in data.get('overpass_fallbacks','').split(',') if x.strip())
     try:
