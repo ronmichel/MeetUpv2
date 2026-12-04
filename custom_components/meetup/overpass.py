@@ -10,6 +10,16 @@ from datetime import timezone
 import gzip,io,json,time,zlib
 from .tiles import atomic_write,canonical
 from .tile_grid import cluster_bbox,tile_bbox,segment_hits
+from .csr_graph import ROADS,FOOT,BARRIERS
+
+HIGHWAYS=frozenset(ROADS)|FOOT
+HIGHWAY_RE='|'.join(sorted(HIGHWAYS))
+BARRIER_RE='|'.join(sorted(BARRIERS))
+
+
+def selected_way(tags):
+    return (tags.get('highway') in HIGHWAYS or tags.get('barrier') in BARRIERS
+            or tags.get('motorroad')=='yes' and ('highway' in tags or 'barrier' in tags))
 
 
 class FetchDeferred(ValueError):
@@ -103,7 +113,13 @@ class OverpassPool:
         box=','.join(f'{x:.10f}' for x in bbox)
         # Full way + all node references, and all turn relations touching
         # selected ways. Include restriction member ways and barriers.
-        query=f'[out:json][timeout:{self.timeout}];(way[highway]({box});way[barrier]({box});)->.w;rel(bw.w)[type~"^restriction(:motorcar|:motor_vehicle)?$"]->.r;(.w;.r;way(r.r););out body qt;>;node._->.n;(node.n[barrier];node.n[access];node.n[foot];node.n[motorcar];node.n[motor_vehicle];node.n[vehicle];node.n[kerb];node[barrier]({box});)->.tagged;.tagged out body qt;(.n;- .tagged;);out skel qt;'
+        query=(f'[out:json][timeout:{self.timeout}];'
+               f'(way[highway~"^({HIGHWAY_RE})$"]({box});)->.hw;'
+               f'(way[barrier~"^({BARRIER_RE})$"]({box});way[highway][motorroad=yes]({box});way[barrier][motorroad=yes]({box});)->.bar;'
+               'rel(bw.hw)[type~"^restriction(:motorcar|:motor_vehicle)?$"]->.r;'
+               '(.hw;.bar;.r;way(r.r););out body qt;>;node._->.n;'
+               f'(node.n[~"^(barrier|access|foot|motorcar|motor_vehicle|vehicle|kerb)$"~".*"];node[barrier]({box});)->.tagged;'
+               '.tagged out body qt;(.n;- .tagged;);out skel qt;')
         errors=[];busy=False;attempted=set();oversized=False
         for endpoint in self.endpoints:
             if cancel:cancel()
@@ -214,9 +230,9 @@ def slice_tiles(elements,keys):
             if a[0]>b[0]:a,b=b,a
             return segment_hits((a[0]+360,a[1]),b,box) or segment_hits(a,(b[0]-360,b[1]),box)
         selected={i for i,points in geometry.items()
-                  if ('highway' in ways[i].get('tags',{}) or 'barrier' in ways[i].get('tags',{}))
+                  if selected_way(ways[i].get('tags',{}))
                   and (any(map(inside,points)) or any(hits(a,b) for a,b in zip(points,points[1:])))}
-        rels=set().union(*(memberships[i] for i in selected))
+        rels=set().union(*(memberships[i] for i in selected if ways[i].get('tags',{}).get('highway') in HIGHWAYS))
         refs={m['ref'] for i in rels for m in relations[i]['members'] if m['type']=='node'}
         selected.update(m['ref'] for i in rels for m in relations[i]['members'] if m['type']=='way')
         refs.update(n for i in selected for n in ways[i]['nodes'])
