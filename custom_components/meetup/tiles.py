@@ -120,11 +120,12 @@ class TileProvider:
             with closing(self.pbf.tile_many(eligible,cancel=cancel)) as batch:
                 for box,row,version in batch:
                     if row is None or isinstance(row,ValueError):
-                        _LOGGER.warning('Local PBF tile unavailable; using Overpass fallback')
+                        _LOGGER.warning('Local PBF tile unavailable (%s); using Overpass fallback',str(row) if str(row) in ('incomplete_extract','incomplete_restriction_members') else 'outside_or_invalid')
                         continue
                     record=TileRecord(boxes[box],row,time.time(),'pbf',version)
                     self.disk.write(record);yield record
-        except (OSError,ValueError):_LOGGER.warning('Local PBF batch unavailable; using Overpass fallback')
+        except (OSError,ValueError) as exc:
+            _LOGGER.warning('Local PBF batch unavailable (%s); using Overpass fallback',str(exc) if str(exc) in ('incomplete_extract','PBF index pending','PBF changed during tile read','PBF index unavailable') else type(exc).__name__)
 
     def _remote(self,keys,*,cancel=None,deadline=None,version=''):
         keys=tuple(keys)

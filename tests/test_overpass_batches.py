@@ -447,7 +447,9 @@ def test_batch_uses_remaining_deadline_without_premature_split(tmp_path,monkeypa
 
 
 @pytest.mark.parametrize('bad',[b'{"elements":[{"type":"way","id":10,"nodes":[1,2],"tags":{"highway":"residential"}}]}',
-                               b'{"elements":[{"type":"node","id":1,"lat":48,"lon":11},{"type":"node","id":1,"lat":49,"lon":11}]}'])
+                               b'{"elements":[{"type":"node","id":1,"lat":48,"lon":11},{"type":"node","id":1,"lat":49,"lon":11}]}',
+                               b'{"elements":[{"type":"way","id":10,"tags":{"highway":"residential"}}]}',
+                               b'{"elements":[{"type":"relation","id":20,"tags":{"type":"restriction"}}]}'])
 def test_invalid_closure_marks_mirrors_without_splitting(tmp_path,monkeypatch,bad):
     from urllib.parse import parse_qs
     from custom_components.meetup.tile_grid import cluster_bbox

@@ -240,7 +240,7 @@ def test_overpass_download_limit_stops_without_backoff(tmp_path,monkeypatch):
     monkeypatch.setattr(overpass,'urlopen',open_)
     budget=Budget(tmp_path/'budget.json',5,100)
     pool=overpass.OverpassPool(['https://first.example/api'],budget)
-    with pytest.raises(FetchDeferred,match='^download_budget:pool.fetch_batch(((1,1),))
+    with pytest.raises(FetchDeferred,match='^download_budget$'):pool.fetch_batch(((1,1),))
     assert seen==['https://first.example/api']
     assert pool._state()=={}
     rows=json.loads(budget.path.read_text());assert len(rows)==1 and rows[0][1]==100
