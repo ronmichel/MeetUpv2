@@ -155,7 +155,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         def calculate(snapshot,cache_only,traffic_cache_only=False):
             with self._engine_lock:
                 threshold=float(self.settings.get('slow_log_seconds',30))
-                return run_logged(lambda:Path(self.hass.config.path('meetup/slow-logs')),engine.calculate,*snapshot,threshold=threshold,pbf_state=lambda:pbf_status(engine,bool(self.settings.get('pbf_path'))),radius=float(self.settings.get('max_snap',100)),car_recovery=float(self.settings.get('car_gps_recovery_m',500)),target_recovery=float(self.settings.get('target_recovery_m',500)),max_area=float(self.settings.get('max_area',400)),tolerance=float(self.settings.get('optimization_tolerance',10)),cache_only=cache_only,cancel=check,source_ids=source_ids,traffic_cache_only=traffic_cache_only)
+                return run_logged(lambda:Path(self.hass.config.path('meetup/slow-logs')),engine.calculate,*snapshot,threshold=threshold,pbf_state=lambda:pbf_status(engine,bool(self.settings.get('pbf_path'))),radius=float(self.settings.get('max_snap',100)),car_recovery=float(self.settings.get('car_gps_recovery_m',500)),target_recovery=float(self.settings.get('target_recovery_m',500)),max_area=float(self.settings.get('max_area',600)),tolerance=float(self.settings.get('optimization_tolerance',10)),cache_only=cache_only,cancel=check,source_ids=source_ids,traffic_cache_only=traffic_cache_only)
         try:
             stationary=self._last_input is not None and not self.changed(self._last_input,snap)
             pause=not self.settings.get('traffic_refresh_stationary',False)
