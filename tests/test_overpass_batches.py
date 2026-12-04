@@ -10,7 +10,7 @@ import pytest
 
 from custom_components.meetup import overpass
 from custom_components.meetup.tile_grid import (
-    cluster_bbox, corridor, neighbors, point_tile, tile_bbox, tile_clusters,
+    corridor, neighbors, point_tile, tile_bbox, tile_clusters,
 )
 from custom_components.meetup.tiles import TileDisk, TileProvider, TileRecord
 
@@ -114,12 +114,12 @@ def test_two_rectangles_use_distinct_hosts(tmp_path,monkeypatch):
 def test_budget_growth_does_not_consume_request(tmp_path):
     budget=overpass.Budget(tmp_path/'budget.json',2,100)
     first=budget.reserve(40);second=budget.reserve(40)
-    first=budget.grow(first,40)
+    first=budget.reserve(40,token=first)
     assert first[1]==60
     with pytest.raises(overpass.FetchDeferred,match='download_budget'):
-        budget.grow(second,1)
+        budget.reserve(1,token=second)
     budget.settle(first,20)
-    second=budget.grow(second,30)
+    second=budget.reserve(30,token=second)
     budget.settle(second,55)
     assert sum(r[1] for r in json.loads(budget.path.read_text()))==75
     with pytest.raises(overpass.FetchDeferred,match='request_budget'):
