@@ -53,12 +53,15 @@ class OpenIndex:
         return cls(*(tuple(n for n in range(len(g.osm_id)) if not strictly_covered(g.point(n),coverage.keys)) for g in (network.walk,network.car)))
 
 
-def outside_graph_lower(network,index,sources,target,*,result=None,max_visits=50000,cancel=None,per_source=False,free_radii=None):
+def outside_graph_lower(network,index,sources,target,*,result=None,max_visits=50000,cancel=None,per_source=False,free_radii=None,exit_scores=None):
     """Conditional first-new-incidence relaxation; visits only open rows.
 
     Include long segment interiors, not just endpoint labels. If the
     bounded scan is incomplete, a partial minimum is NOT a valid bound.
     """
+    if target is not None and result is not None:
+        from .solver import first_exit_lower
+        return first_exit_lower(network,index,sources,target,result.seconds,max_visits=max(400000,max_visits),cancel=cancel,per_source=per_source,exit_scores=exit_scores),True
     caps=speed_caps(sources);free=tuple(s.free_radius for s in sources) if free_radii is None else free_radii
     best=(inf,)*len(sources) if per_source else inf;visits=0;seen=set()
     for kind,g,opens in (('walk',network.walk,index.walk),('car',network.car,index.car)):
@@ -116,8 +119,11 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
     air=physical_lower(sources,target,free);sealed=snap_covered(network,index,sources,target,coverage,radii)
     geo=geographic_frontier(sources,target,coverage,free,per_source=fixed)
     zero=(0.,)*len(sources) if fixed else 0.
-    graph,complete=outside_graph_lower(network,index,sources,target,result=result,cancel=cancel,per_source=fixed,free_radii=free) if sealed else (zero,False)
     U=result.seconds
+    exit_scores={k:[inf]*len(sources) for k in geo} if fixed else None
+    geo_min=tuple(min((v[i] for v in geo.values()),default=inf) for i in range(len(sources))) if fixed else min(geo.values(),default=inf)
+    sufficient=(max(min(t,v) for t,v in zip(result.individual_seconds,geo_min)) if fixed else geo_min)>=U-tolerance-1e-8
+    graph,complete=(zero,True) if sealed and sufficient else outside_graph_lower(network,index,sources,target,result=result,cancel=cancel,per_source=fixed,free_radii=free,exit_scores=exit_scores) if sealed else (zero,False)
     target_frontier=();target_tiles=()
     target_sealed=True
     if fixed:
@@ -131,18 +137,18 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
         sealed=sealed and target_sealed
     # Conditional stable attachments and complete-way incidence only.
     if fixed:
-        geo_min=tuple(min((v[i] for v in geo.values()),default=inf) for i in range(len(sources)))
         outside_by_source=tuple(map(max,zip(geo_min,graph))) if sealed else zero
         outside=min(outside_by_source)
         conditional=min(U,max(air,max(min(t,o) for t,o in zip(result.individual_seconds,outside_by_source)))) if sealed else min(U,air)
         critical=[i for i,t in enumerate(result.individual_seconds) if t>=U-tolerance-1e-8]
         scores={k:min(v[i] for i in critical) for k,v in geo.items()}
+        hints={k:max(scores[k],min(v[i] for i in critical)) for k,v in exit_scores.items() if any(isfinite(v[i]) for i in critical)}
         graph_value=min(graph)
     else:
         outside_by_source=None
         outside=max(min(geo.values(),default=inf),graph) if sealed else 0.
         conditional=min(U,max(air,outside)) if sealed else min(U,air)
-        scores=geo;graph_value=graph
+        scores=geo;hints={};graph_value=graph
     if result.group_lower is not None:
         conditional=min(U,max(air,min(result.group_lower,outside))) if sealed else min(U,air)
     certified=sealed and complete and U-conditional<=tolerance+1e-8
@@ -153,4 +159,4 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
                 outside_source_lower_seconds=tuple(v if isfinite(v) else None for v in outside_by_source) if fixed else None,
                 snap_covered=sealed,target_snap_sealed=target_sealed,target_frontier=target_frontier,target_frontier_tiles=target_tiles,conditional_map_within_tolerance=certified,
                 within_tolerance=certified,global_certified=False,
-                proof_scope=('conditional_stable_snap_restriction_model' if network.issues else 'conditional_stable_snap_full_way') if certified else 'physical_lower_only',frontier_scores=scores)
+                proof_scope=('conditional_stable_snap_restriction_model' if network.issues else 'conditional_stable_snap_full_way') if certified else 'physical_lower_only',frontier_scores=scores,frontier_hints=hints)

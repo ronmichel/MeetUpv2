@@ -173,58 +173,67 @@ def _grid(overlay,labels,sources,U,*,cell=250.,budget=60000,cancel=None):
     return meters,len(cells)
 
 
-def first_exit_lower(network,index,sources,target,U,*,max_visits=50000,cancel=None,per_source=False):
-    """Lower arrival labels on a relaxed loaded graph, up to first open node.
-
-    Turns and stop constraints are relaxed; strict Car cannot reboard.
-    With a fixed goal, admissible A* priorities bound complete exit paths,
-    including at the visit cutoff. Full-way/stable-snap scope.
-    """
+def first_exit_lower(network,index,sources,target,U,*,max_visits=400000,cancel=None,per_source=False,exit_scores=None):
+    """Conditional first-incidence bound; optional cell scores are ranking only."""
+    from .csr_graph import UNRESTRICTED,row
+    from .tile_grid import point_tile
     if not index.walk and not index.car:return (inf,)*len(sources) if per_source else inf
     overlay=TransferOverlay(network,tuple(a for s in sources for a in s.roots)+(target.attachments if target else ()))
-    opens={'walk':set(index.walk),'car':set(index.car)}
-    caps=[s.walking_mps if s.mode=='walking' else CAR_CAP for s in sources]
-    results=[]
+    w,c=network.walk,network.car;nw=overlay.node_count('walk');size=nw+overlay.node_count('car')
+    opened=bytearray(size)
+    for n in index.walk:opened[n]=1
+    for n in index.car:opened[nw+n]=1
+    split_walk={n for e,fs in overlay.splits['walk'].items() if len(fs)>2 for n in w.endpoints(e)}
+    air=array('d',[-1.])*size if target is not None else None
+    caps=[s.walking_mps if s.mode=='walking' else CAR_CAP for s in sources];results=[]
     for i,src in enumerate(sources):
         allow_walk=src.mode!='car' or target is not None
         allow_car=src.mode!='walking'
-        if not (allow_walk and opens['walk'] or allow_car and opens['car']):
+        if not (allow_walk and index.walk or allow_car and index.car):
             results.append(inf);continue
-        nw=overlay.node_count('walk')
-        labels=array('d',[inf])*(nw+overlay.node_count('car'));heap=[]
+        labels=array('d',[inf])*size;heap=[];best=U;visits=0
         def offer(kind,n,t):
             k=n if kind=='walk' else nw+n
-            if t<labels[k] and t<U+EPS:
-                v=src.walking_mps if kind=='walk' and src.mode!='taxi' else caps[i]
-                f=t+distance(overlay.point(kind,n),target.point)/v*(1-1e-9) if target is not None else t
-                if f<U+EPS:labels[k]=t;heappush(heap,(f,t,k))
+            if t>=labels[k] or t>=U+EPS:return
+            f=t
+            if air is not None:
+                if air[k]<0:air[k]=distance(overlay.point(kind,n),target.point)*(1-1e-9)
+                f+=air[k]/(src.walking_mps if kind=='walk' and src.mode!='taxi' else caps[i])
+            if f<(U if exit_scores is not None else best)+EPS:labels[k]=t;heappush(heap,(f,t,k))
         for a in src.roots:offer(a.graph,overlay.node(a),a.seconds)
-        best=U;visits=0
         while heap:
             f,t,k=heappop(heap)
             if t!=labels[k]:continue
-            if f>=best:break
-            if visits>=max_visits:best=f;break
+            if f>=(U if exit_scores is not None else best):break
+            if visits>=max_visits:best=min(best,f);break
             visits+=1
             if cancel and visits%128==0:cancel()
             kind,n=('walk',k) if k<nw else ('car',k-nw)
-            if n in opens[kind]:
+            if opened[k]:
+                p=overlay.point(kind,n);v=caps[i]
                 if target is None:
-                    p=overlay.point(kind,n);v=caps[i]
                     f=max(t,max(((v*t+max(0.,distance(p,s.point)-s.free_radius)*(1-1e-9))/(v+caps[j]) for j,s in enumerate(sources) if i!=j),default=0.))
                 best=min(best,f)
-                # First new incidence can only follow this loaded prefix.
+                if exit_scores is not None:
+                    for cell in {point_tile((p[0]+a,p[1]+b)) for a in (-2e-6,2e-6) for b in (-2e-6,2e-6)}:
+                        if cell in exit_scores:exit_scores[cell][i]=min(exit_scores[cell][i],f)
                 continue
             if kind=='walk':
-                for w,_,d,_,_ in overlay.walk_edges(n):offer('walk',w,t+d/src.walking_mps)
+                if n<len(w.osm_id) and n not in split_walk:
+                    for e in row(w.adj_offsets,w.adj_edges,n):
+                        offer('walk',w.edge_v[e] if w.edge_u[e]==n else w.edge_u[e],t+w.edge_len[e]/src.walking_mps)
+                else:
+                    for j,_,d,_,_ in overlay.walk_edges(n):offer('walk',j,t+d/src.walking_mps)
                 if src.mode=='taxi':
-                    w=overlay.other(kind,n)
-                    if w>=0:offer('car',w,t)
+                    j=overlay.other(kind,n)
+                    if j>=0:offer('car',j,t)
             else:
-                for a in overlay.car_out(n):offer('car',overlay.arc(a)[2],t+overlay.optimistic_arc_cost(a))
+                for a in overlay.car_out(n):
+                    if a<len(c.arc_edge):offer('car',c.arc_v[a],t+c.arc_base_time[a]*(.75 if c.arc_flags[a]&UNRESTRICTED else 1.))
+                    else:offer('car',overlay.arc(a)[2],t+overlay.optimistic_arc_cost(a))
                 if allow_walk:
-                    w=overlay.other(kind,n)
-                    if w>=0:offer('walk',w,t)
+                    j=overlay.other(kind,n)
+                    if j>=0:offer('walk',j,t)
         results.append(best)
     return tuple(results) if per_source else min(results,default=inf)
 

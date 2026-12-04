@@ -206,7 +206,10 @@ class SearchEngine:
             if component_points and candidates:
                 nearest=min(repair_distances.values())
                 candidates=[(0 if repair_distances[k]<=nearest+SAFETY else priority,rank,k) for priority,rank,k in candidates]
-            candidates.sort();mandatory=bool(candidates and candidates[0][0]<2) or not meta.get('snap_covered',False)
+            def order(row):
+                priority,rank,k=row;hint=meta.get('frontier_hints',{}).get(k,inf)
+                return priority,not (result and hint<result.seconds),hint if result and hint<result.seconds else rank,k
+            candidates.sort(key=order);mandatory=bool(candidates and candidates[0][0]<2) or not meta.get('snap_covered',False)
             static_ready=bool(result and not mandatory and meta.get('conditional_map_within_tolerance'))
             terminal=not candidates or remaining<=0 or blocked or monotonic()>=expansion_deadline
             traffic=None;views=None;recovered_traffic=()
@@ -272,15 +275,19 @@ class SearchEngine:
                 if frontier:
                     candidates=[(0 if k in meta.get('target_frontier_tiles',()) or any(tile_distance(p,k)<=SAFETY for p in frontier) else priority,rank,k) for priority,rank,k in candidates]
                     mandatory=mandatory or any(priority==0 for priority,_,_ in candidates)
-                candidates.sort(key=lambda x:(x[0],meta.get('frontier_scores',{}).get(x[2],x[1]),x[2]))
+                candidates=[(p,meta.get('frontier_scores',{}).get(k,r),k) for p,r,k in candidates];candidates.sort(key=order)
             # Load a ranked frontier batch before rebuilding the CSR once.
             mark('map_expansion')
             area=coverage.area;batch=[];limit=24 if self.provider.pbf_ready() else 8
-            for priority,_,k in candidates:
+            horizon=(traffic.upper or traffic.nominal) if traffic is not None else result if session is None else None
+            for priority,rank,k in candidates:
                 if remaining<=0 or len(batch)>=limit:break
+                if priority==2 and horizon and meta.get('snap_covered') and rank>=horizon.seconds-tolerance-1e-8:continue
                 if mandatory and priority!=candidates[0][0]:break
                 if area+tile_area(k)>max_area+1e-8:continue
                 remaining-=1;batch.append(k);area+=tile_area(k)
+            if not batch:
+                pending=False;optional_stop=True;reason=reason or 'area_limit_or_no_frontier';break
             loaded,error=self._acquire(batch,cache_only=cache_only,cancel=cancel,deadline=expansion_deadline)
             if not loaded:
                 reason=_prefer(reason,error) or 'osm_unavailable'
