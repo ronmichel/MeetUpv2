@@ -79,7 +79,7 @@ class TileDisk:
 
 
 def records_key(records):
-    h=sha256(CACHE_SCHEMA.encode())
+    h=sha256((CACHE_SCHEMA+'-normalized-graph-v1').encode())
     for key,record in sorted(records.items()):
         h.update(record.fingerprint)
     return h.digest()
@@ -88,6 +88,11 @@ def records_key(records):
 class TileProvider:
     def __init__(self,disk,overpass=None,pbf=None,ttl=7*86400):
         self.disk=disk;self.overpass=overpass;self.pbf=pbf;self.ttl=ttl;self.repair_after={}
+    def blocked_budget(self):
+        budget=getattr(self.overpass,'budget',None)
+        try:return budget.blocked() if budget else {}
+        except (OSError,ValueError):return {}
+
     def pbf_current(self,record):
         try:return bool(self.pbf and record.source_version==self.pbf.version and self.pbf.covers(tile_bbox(record.key)))
         except (OSError,ValueError):return False
@@ -171,8 +176,15 @@ class TileProvider:
             if busy:rows.update((row[0],row) for row in load(busy))
         return tuple(rows[k] for k in keys)
 
+    def repair_many(self,keys,*,cache_only=False,cancel=None,deadline=None):
+        if cache_only or not self.overpass:return []
+        now=time.monotonic();records=[]
+        for group in tile_clusters(k for k in keys if now>=self.repair_after.get(k,0)):
+            if deadline is not None and time.monotonic()>=deadline:break
+            for key in group:self.repair_after[key]=now+300
+            try:records.extend(self._remote(group,cancel=cancel,deadline=deadline,version='conflict-repair'))
+            except (OSError,ValueError):pass
+        return records
+
     def repair(self,key,*,cache_only=False,cancel=None):
-        if cache_only or not self.overpass or time.monotonic()<self.repair_after.get(key,0):return None
-        self.repair_after[key]=time.monotonic()+300
-        try:return self._remote((key,),cancel=cancel,version='conflict-repair')[0]
-        except (OSError,ValueError):return None
+        return next(iter(self.repair_many((key,),cache_only=cache_only,cancel=cancel)),None)
