@@ -25,7 +25,7 @@ def schema(defaults=None,*,setup=True):
         opt('car_gps_recovery_m',500):box(0,2000,'any'),
         opt('target_recovery_m',500):box(0,2000,'any'),
         opt('optimization_tolerance',10):box(0,300,'any'),
-        opt('max_area',400):box(1,4096,'any'),
+        opt('max_area',600):box(1,4096,'any'),
         opt('refresh_seconds',15):box(5,3600),
         opt('max_gps_age_seconds',0):box(0,86400),
         opt('slow_log_seconds',30):box(0,3600),
