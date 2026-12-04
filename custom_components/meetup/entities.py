@@ -28,9 +28,8 @@ class Base(CoordinatorEntity):
         self._attr_device_info=DeviceInfo(identifiers={(DOMAIN,c.entry.entry_id)},name='MeetUp',model='MeetUp v2')
         self._attr_name='MeetUp '+name if index is None else name
         self._attr_entity_registry_visible_default=index is None or index<c.count
-        self._attr_suggested_object_id='meetup_'+key+(f'_{index+1}' if index is not None else '')
-    @property
-    def suggested_object_id(self):return self._attr_suggested_object_id
+        # HA treats an explicit entity_id as a suggestion for new registry entries.
+        self.entity_id=f'{self._entity_domain}.meetup_{key}'+(f'_{index+1}' if index is not None else '')
     @property
     def active(self):return self.i is None or self.i<self.coordinator.count
     @property
@@ -54,6 +53,7 @@ class Base(CoordinatorEntity):
 
 
 class Metric(Base,SensorEntity):
+    _entity_domain='sensor'
     _unrecorded_attributes=frozenset({MATCH_ALL})
     def __init__(self,c,key,name,field,index=None,unit=None,device_class=None):
         super().__init__(c,key,name,index);self.key=field;self._attr_native_unit_of_measurement=unit;self._attr_device_class=device_class
@@ -99,6 +99,7 @@ class Timestamp(Metric):
 
 
 class SlotSelect(Base,SelectEntity):
+    _entity_domain='select'
     def __init__(self,c,i,kind):
         self.kind=kind;super().__init__(c,'coordinate_source' if kind=='sources' else 'travel_mode','Coordinate source' if kind=='sources' else 'Travel mode',i)
     @property
@@ -123,6 +124,7 @@ class SlotSelect(Base,SelectEntity):
 
 
 class CountNumber(Base,NumberEntity):
+    _entity_domain='number'
     _attr_native_min_value=2;_attr_native_max_value=4;_attr_native_step=1;_attr_icon='mdi:account-group'
     def __init__(self,c):super().__init__(c,'coordinate_source_count','Participant count')
     @property
@@ -133,6 +135,7 @@ class CountNumber(Base,NumberEntity):
 
 
 class SpeedNumber(Base,NumberEntity):
+    _entity_domain='number'
     _attr_native_min_value=1.;_attr_native_max_value=12.;_attr_native_step=.1;_attr_native_unit_of_measurement=UnitOfSpeed.KILOMETERS_PER_HOUR
     def __init__(self,c,i):super().__init__(c,'walking_speed','Walking speed',i)
     @property
@@ -143,6 +146,7 @@ class SpeedNumber(Base,NumberEntity):
 
 
 class TrafficSwitch(Base,SwitchEntity):
+    _entity_domain='switch'
     def __init__(self,c,i):super().__init__(c,'traffic','Traffic',i)
     @property
     def is_on(self):return self.coordinator.traffic[self.i]
@@ -153,6 +157,7 @@ class TrafficSwitch(Base,SwitchEntity):
 
 
 class Location(Base,TrackerEntity):
+    _entity_domain='device_tracker'
     _attr_source_type=SourceType.GPS
     _unrecorded_attributes=frozenset({MATCH_ALL})
     def __init__(self,c,i=None):
