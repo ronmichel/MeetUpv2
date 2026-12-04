@@ -126,8 +126,8 @@ class TargetSnap:
             else:d=self.ensure(w)
         return d
 
-    def car_time(self,node,speed,strict=True):
-        if self.target.meeting_only and strict:return self.direct.get(node,inf)/speed
+    def car_time(self,node,speed):
+        if self.target.meeting_only:return self.direct.get(node,inf)/speed
         return self.car_meters(node)/speed
 
     def walk_path(self,node):

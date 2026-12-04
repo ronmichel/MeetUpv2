@@ -249,7 +249,7 @@ class CSRNetwork:
         if self.car_index is None:
             if len(self.car.edge_len)==len(self.walk.edge_len) and all(e==w for e,w in enumerate(self.car_to_walk_edge)):
                 # Identical physical edge order: share immutable box arrays.
-                self.car_index=SpatialIndex.__new__(SpatialIndex);self.car_index.graph=self.car;self.car_index.root=self.walk_index.root
+                self.car_index=SpatialIndex.__new__(SpatialIndex);self.car_index.graph=self.car;self.car_index.root=self.walk_index.root;self.car_index._joins=getattr(self.walk_index,'_joins',0)
                 for k in SpatialIndex.ARRAY_NAMES:setattr(self.car_index,k,getattr(self.walk_index,k))
             else:self.car_index=SpatialIndex(self.car)
         from collections import defaultdict
@@ -281,14 +281,15 @@ def routing_element(x):
 def compile_network(elements,previous=None):
     """Compile complete OSM ways; unsupported restrictions fail closed locally."""
     tables={k:dict(v) for k,v in previous._raw_tables.items()} if previous is not None else {k:{} for k in ('node','way','relation')}
-    nodes,ways,relations=(tables[k] for k in ('node','way','relation'));issues=set(previous.issues) if previous is not None else set();new_ways=set();new_nodes=[]
+    nodes,ways,relations=(tables[k] for k in ('node','way','relation'));issues=set(previous.issues) if previous is not None else set();new_ways=set();obstacles=list(previous.obstacles) if previous is not None else []
     for x in elements:
         kind=x.get('type');table=tables.get(kind)
         if table is None:continue
         k=x['id']
         if k not in table:
             if kind=='way':new_ways.add(k)
-            elif kind=='node':new_nodes.append(k)
+            elif kind=='node' and blocked_node(x.get('tags',{}),'walk'):
+                p=x['lat'],x['lon'];obstacles.append((p,p))
         old=table.setdefault(k,x)
         if old is not x and old!=x and routing_element(old)!=routing_element(x):
             if previous is not None:raise ValueError('graph_delta_conflict')
@@ -424,11 +425,6 @@ def compile_network(elements,previous=None):
     for e in range(start_c,len(cu)):
         a,b=c2w[cu[e]],c2w[cv[e]];j=shared.get((cw[e],min(a,b),max(a,b)),-1) if min(a,b)>=0 else -1
         c2e.append(j);same.append(int(j>=0 and wu[j]==a))
-    obstacles=list(previous.obstacles) if previous is not None else []
-    for n in new_nodes:
-        x=nodes[n]
-        if blocked_node(x.get('tags',{}),'walk'):
-            p=x['lat'],x['lon'];obstacles.append((p,p))
     for wid in new_ways:
         w=ways[wid]
         t=w.get('tags',{});ns=w.get('nodes',[])
@@ -436,7 +432,8 @@ def compile_network(elements,previous=None):
             for a,b in zip(ns,ns[1:]):
                 if a in nodes and b in nodes:obstacles.append(((nodes[a]['lat'],nodes[a]['lon']),(nodes[b]['lat'],nodes[b]['lon'])))
     wi=SpatialIndex(walk,previous.walk_index) if previous is not None else None
-    ci=SpatialIndex(car,previous.car_index) if previous is not None else None
+    shared_index=len(c2e)==len(wu) and all(e==w for e,w in enumerate(c2e))
+    ci=SpatialIndex(car,previous.car_index) if previous is not None and not shared_index else None
     network=CSRNetwork(walk,car,w2c,c2w,c2e,same,not any(i.startswith('conflicting_') or i=='missing_node' for i in issues),tuple(sorted(issues)),tuple(obstacles),wi,ci)
     network._raw_tables=tables
     if previous is not None:network._walk_resume=getattr(previous,'_walk_resume',None)

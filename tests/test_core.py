@@ -346,3 +346,34 @@ def test_taxi_near_road_access_is_paid_and_bounded(meters,boarding):
     assert all(a.seconds==pytest.approx(a.meters/1.4) for a in direct)
     assert taxi.free_radius==0
     assert all(a.graph=='walk' for a in src(n,p,'walking',100.).roots)
+
+
+def test_incremental_cross_edges_and_empty_bvh_share_match_cold():
+    a,b,c,d=xy(0),xy(100),xy(200),xy(300)
+    raw=osm([a,b,c,d],[((1,2),{}),((2,3),{'highway':'footway'}),((3,4),{})])
+    base=compile_network(raw[:4]+[raw[4]])
+    walk_only=compile_network([raw[5]],base)
+    assert walk_only.car_index.lo is base.car_index.lo
+    grown=compile_network([raw[6]],walk_only)
+    cold=compile_network(raw)
+    assert grown.car_to_walk_edge==cold.car_to_walk_edge
+    assert grown.car_to_walk_same_dir==cold.car_to_walk_same_dir
+    assert grown.walk_to_car_node==cold.walk_to_car_node
+    for mode in ('walking','car','taxi'):
+        g=ConnectorGuard(grown);target=prepare_target(grown,g,b,1.,taxi=mode=='taxi')
+        r=solve(grown,[src(grown,a,mode,1.)],target)
+        ref=solve(cold,[src(cold,a,mode,1.)],prepare_target(cold,ConnectorGuard(cold),b,1.,taxi=mode=='taxi'))
+        assert r.seconds==pytest.approx(ref.seconds)
+
+
+def test_reverse_potential_horizon_preserves_all_smaller_costs():
+    from custom_components.meetup.solver import fixed_potential
+    a,b,c=xy(0),xy(100),xy(200)
+    n=compile_network(osm([a,b,c],[((1,2,3),{'maxspeed':'36'})]))
+    target=prepare_target(n,ConnectorGuard(n),c,1.)
+    overlay=TransferOverlay(n,target.attachments)
+    full=fixed_potential(overlay,target,1.4)
+    limited=fixed_potential(overlay,target,1.4,horizon=15.)
+    for kind in ('walk','car'):
+        for i in range(overlay.node_count(kind)):
+            assert limited(kind,i)==pytest.approx(min(15.,full(kind,i)))

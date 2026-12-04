@@ -15,7 +15,7 @@ from .tile_grid import R,distance,interpolate,vector,cross,dot,unit
 from .csr_overlay import TransferOverlay
 from .ride_adapter import CarTaxiAdapter
 from .zone_approach import TargetSnap
-from .bounds import speed_caps
+from .bounds import speed_caps,attachment_pair_lower
 
 EPS=1e-8
 ACCESS,RIDE,EGRESS=0,1,2
@@ -249,7 +249,6 @@ def first_exit_lower(network,index,sources,target,U,*,max_visits=None,cancel=Non
                 reverse[key]=fixed_potential(overlay,target,src.walking_mps,limit=size,cancel=cancel,allow_car=allow_car,horizon=U)
             field=reverse[key]
             last=[(overlay.point(kind,n),field(kind,n)) for kind,ns in (('walk',index.walk),('car',index.car)) if kind=='walk' or allow_car for n in ns]
-            from .bounds import attachment_pair_lower
             best=max(best,attachment_pair_lower(first,last,caps[i],U,cancel))
         results.append(best)
     return tuple(results) if per_source else min(results,default=inf)
@@ -510,7 +509,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                 extra=meters/s.walking_mps
                 tail=(('walk',overlay.point(kind,n),target.point,meters,None),) if 0<meters<inf else ()
             else:
-                extra=approach.walk_time(n,s.walking_mps) if kind=='walk' else approach.car_time(n,s.walking_mps,s.mode=='car')
+                extra=approach.walk_time(n,s.walking_mps) if kind=='walk' else approach.car_time(n,s.walking_mps)
                 tail=None
             if not isfinite(extra):return
             total=t+extra
@@ -696,7 +695,7 @@ def fixed_car_batch(network,sources,target,view=None,cancel=None):
         def offer(a,t):
             if t<values[a]:values[a]=t;heappush(heap,(t,a))
         for n in nodes:
-            t=approach.car_time(n,speed,True)
+            t=approach.car_time(n,speed)
             for a in overlay.car_in(n):
                 if overlay.stop(a) and isfinite(overlay.arc_cost(a,view)):offer(a,t)
         required={a for _,src in group for root in src.roots for a in overlay.car_out(overlay.node(root)) if isfinite(overlay.arc_cost(a,view))}
@@ -713,7 +712,7 @@ def fixed_car_batch(network,sources,target,view=None,cancel=None):
             best=inf
             for root in src.roots:
                 n=overlay.node(root)
-                if n in nodes:best=min(best,root.seconds+approach.car_time(n,speed,True))
+                if n in nodes:best=min(best,root.seconds+approach.car_time(n,speed))
                 for a in overlay.car_out(n):
                     best=min(best,root.seconds+overlay.arc_cost(a,view)+values[a])
             if not isfinite(best):
