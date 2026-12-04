@@ -166,6 +166,7 @@ class TileProvider:
         if cache_only or not self.overpass or time.monotonic()<self.repair_after.get(key,0):return None
         self.repair_after[key]=time.monotonic()+300
         try:
-            rec=TileRecord(key,tuple(self.overpass.tile(tile_bbox(key),cancel=cancel)),time.time(),'overpass','conflict-repair')
+            data=self.overpass.fetch_batch((key,),cancel=cancel)[key] if hasattr(self.overpass,'fetch_batch') else self.overpass.tile(tile_bbox(key),cancel=cancel)
+            rec=TileRecord(key,tuple(data),time.time(),'overpass','conflict-repair')
             self.disk.write(rec);return rec
         except (OSError,ValueError):return None
