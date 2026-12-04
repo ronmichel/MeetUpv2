@@ -67,3 +67,7 @@ Distinct nearby source projections are tested for walking, car and taxi, with in
 ## Package 5 — slow logging, diagnostics and HACS
 
 Tests inject a deterministic clock and verify no fast/disabled writes, per-phase totals, atomic log publication, rotation to 20 files, config fallback after media failure, exception preservation and strict privacy allowlists. Logging is optional and isolated from solver code. HACS validation is added to CI alongside strict Hassfest, with no ignored checks on main. Before merge, verify the checked-out MIT license directly because the upstream license check reads default-branch repository metadata; only that metadata check is skipped outside main. Topics must be configured in GitHub repository settings (e.g. `home-assistant`, `hacs`, `custom-integration`). Native HA diagnostics UI, filesystem behavior on the target installation and 48-hour soak remain field tests. Slow logs intentionally contain aggregate timings rather than replayable private routing inputs.
+
+## v0.6.6 — remote tile acquisition
+
+Offline tests synchronize two distinct HTTP mock hosts with a barrier, check atomic shared budget reservations and gzip wire-byte accounting, preserve 429 cooldown and fallback behavior, exercise single-healthy-host and peer-failure batches, bounded decode and cancellation, and verify shared host exclusivity across pools. No live public server load testing. The 25 s scheduling budget is cooperative, not a hard end-to-end network timeout.

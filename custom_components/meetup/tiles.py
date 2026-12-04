@@ -124,17 +124,21 @@ class TileProvider:
         keys=tuple(dict.fromkeys(keys))
         # Keep local PBF reads serial; only independent remote tiles need threads.
         workers=min(len(keys),getattr(self.overpass,'parallelism',1)) if not cache_only and not self.pbf else 1
-        def load(key):
+        def load(key,parallel=None):
             if cancel:cancel()
             if deadline is not None and time.monotonic()>=deadline:return key,None,'map_time_limit'
             try:
-                kwargs={'parallel':True} if workers>1 else {}
+                kwargs={'parallel':True} if (workers>1 if parallel is None else parallel) else {}
                 if deadline is not None:kwargs['deadline']=deadline
                 return key,self.get(key,cache_only=cache_only,cancel=cancel,**kwargs),None
             except (OSError,ValueError) as exc:return key,None,str(exc)
         if workers<=1:return tuple(map(load,keys))
         from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=workers) as pool:return tuple(pool.map(load,keys))
+        with ThreadPoolExecutor(max_workers=workers) as pool:rows=tuple(pool.map(load,keys))
+        # If a peer went into cooldown mid-batch, its queued tiles may
+        # have found the other host busy. Retry those once serially after
+        # the in-flight reservation is released, within the same deadline.
+        return tuple(load(k,False) if error=='overpass_busy' else (k,r,error) for k,r,error in rows)
 
     def repair(self,key,*,cache_only=False,cancel=None):
         if cache_only or not self.overpass or time.monotonic()<self.repair_after.get(key,0):return None

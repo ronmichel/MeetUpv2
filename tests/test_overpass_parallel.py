@@ -103,3 +103,41 @@ def test_shared_pool_host_limit(tmp_path,monkeypatch):
         finally:release.set()
         assert future.result()==[]
     assert not a.inflight
+
+
+def test_single_healthy_host_loads_all_tiles(tmp_path,monkeypatch):
+    pool=overpass.OverpassPool(URLS,overpass.Budget(tmp_path/'budget.json',5,1024))
+    pool._mark(URLS[0],120)
+    seen=[]
+    def open_(req,**kw):
+        seen.append(req.full_url)
+        return Response(b'{"elements":[]}')
+    monkeypatch.setattr(overpass,'urlopen',open_)
+    provider=TileProvider(TileDisk(tmp_path),pool)
+    keys=((10000,16000),(10000,16001),(10000,16002))
+    assert pool.parallelism==1
+    assert all(record is not None and error is None for _,record,error in provider.get_many(keys))
+    assert seen==[URLS[1]]*3
+
+
+def test_peer_failure_does_not_drop_queued_tiles(tmp_path,monkeypatch):
+    from threading import Event
+    entered=Barrier(2);failed=Event();lock=Lock();seen=[]
+    pool=overpass.OverpassPool(URLS,overpass.Budget(tmp_path/'budget.json',8,4096))
+    original=pool._mark
+    def mark(endpoint,delay=None):
+        original(endpoint,delay)
+        if endpoint==URLS[0] and delay is not None:failed.set()
+    monkeypatch.setattr(pool,'_mark',mark)
+    def open_(req,**kw):
+        with lock:
+            seen.append(req.full_url);first=len(seen)<=2
+        if first:entered.wait(timeout=3)
+        if req.full_url==URLS[0]:raise HTTPError(req.full_url,429,'busy',{'Retry-After':'120'},BytesIO())
+        if first:assert failed.wait(3)
+        return Response(b'{"elements":[]}')
+    monkeypatch.setattr(overpass,'urlopen',open_)
+    provider=TileProvider(TileDisk(tmp_path),pool)
+    keys=((10000,16000),(10000,16001),(10000,16002),(10000,16003))
+    assert all(record is not None and error is None for _,record,error in provider.get_many(keys))
+    assert seen.count(URLS[0])==1 and seen.count(URLS[1])==4

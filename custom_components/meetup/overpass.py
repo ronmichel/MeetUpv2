@@ -67,8 +67,12 @@ class OverpassPool:
         self.endpoints=tuple(endpoints);self.budget=budget;self.timeout=timeout;self.max_response=int(max_response_mib*1024*1024);self.state_path=budget.path.with_name('overpass-backoff.json')
         if not self.endpoints or any(urlsplit(x).scheme!='https' or not urlsplit(x).hostname or urlsplit(x).username or urlsplit(x).password for x in self.endpoints):raise ValueError('HTTPS Overpass endpoints required')
         self.hosts={e:urlsplit(e).hostname for e in self.endpoints}
-        self.parallelism=min(2,len(set(self.hosts.values())))
         with budget.lock:self.inflight=self._inflight.setdefault(str(budget.path.resolve()),set())
+    def _available_hosts(self,state,now):
+        return {self.hosts[e] for e in self.endpoints if self.hosts[e] not in self.inflight and state.get(sha256(e.encode()).hexdigest(),[0,0])[0]<=now}
+    @property
+    def parallelism(self):
+        with self.budget.lock:return max(1,min(2-len(self.inflight),len(self._available_hosts(self._state(),time.time()))))
     def _state(self):
         try:
             data=json.loads(self.state_path.read_text())
@@ -99,7 +103,7 @@ class OverpassPool:
                 if host in self.inflight or len(self.inflight)>=2:busy=True;continue
                 # Divide the remaining byte budget only when another host
                 # can work concurrently. Reservations remain atomic.
-                free={self.hosts[e] for e in self.endpoints if self.hosts[e] not in self.inflight and state.get(sha256(e.encode()).hexdigest(),[0,0])[0]<=now}
+                free=self._available_hosts(state,now)
                 share=min(2-len(self.inflight),len(free)) if parallel else 1
                 try:reservation=self.budget.reserve(self.max_response,share)
                 except FetchDeferred as exc:
