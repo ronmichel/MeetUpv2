@@ -13,6 +13,7 @@ from .diagnostics import safe_result
 _LOGGER=logging.getLogger(__name__)
 _TRACE=ContextVar('meetup_trace',default=None)
 _LOCK=Lock()
+_MEDIA=Path('/media/meetup/slow-logs')
 
 
 def mark(phase):
@@ -43,7 +44,7 @@ def _save(directory,report):
         for old in sorted(directory.glob('meetup-slow-*.json'),reverse=True)[20:]:old.unlink(missing_ok=True)
 
 
-def run_logged(directory,calculate,*args,threshold=30.,**kwargs):
+def run_logged(fallback,calculate,*args,threshold=30.,**kwargs):
     if threshold<=0:return calculate(*args,**kwargs)
     trace=Trace();token=_TRACE.set(trace);result=None;outcome='completed'
     try:
@@ -54,7 +55,12 @@ def run_logged(directory,calculate,*args,threshold=30.,**kwargs):
     finally:
         trace.mark('finished');_TRACE.reset(token);elapsed=trace.last-trace.started
         if elapsed>=threshold:
-            report={'elapsed_seconds':elapsed,'outcome':outcome,'phases':trace.phases,'result':safe_result(result)}
             _LOGGER.warning('Slow MeetUp calculation: %.1f s (%s)',elapsed,outcome)
-            try:_save(Path(directory),report)
-            except (OSError,ValueError,TypeError):_LOGGER.warning('Could not write MeetUp slow log')
+            try:
+                report={'elapsed_seconds':elapsed,'outcome':outcome,'phases':trace.phases,'result':safe_result(result)}
+                if _MEDIA.parents[1].is_dir():
+                    try:_save(_MEDIA,report);saved=True
+                    except OSError:saved=False
+                else:saved=False
+                if not saved:_save(Path(fallback()),report)
+            except Exception:_LOGGER.warning('Could not write MeetUp slow log')

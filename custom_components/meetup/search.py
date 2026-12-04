@@ -39,11 +39,15 @@ class SearchEngine:
         key=records_key(self.records)
         if self.key==key:return
         if cancel:cancel()
+        mark('prepared_load')
         network=self.prepared.load(self.records)
         if network is None:
+            mark('graph_compile')
             network=compile_network(x for _,r in sorted(self.records.items()) for x in r.elements)
             if cancel:cancel()
+            mark('prepared_save')
             self.prepared.save(self.records,network)
+        mark('graph_activation')
         self._invalidate_graph_memos();self.key=key;self.network=network;self.guard=ConnectorGuard(network);self.open_index=OpenIndex.build(network,Coverage(frozenset(self.records)))
     def _static(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.):
         key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous,self.near_groups,tolerance)
