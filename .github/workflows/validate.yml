@@ -90,3 +90,34 @@ jobs:
           files=(dist/*.txt)
           (( ${#files[@]} > 0 ))
           gh release create "$RELEASE_TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "MeetUpv2 $RELEASE_TAG" --latest --notes-file "$notes"
+
+  source_audit:
+    if: github.ref == 'refs/heads/audit/v0.7.3-cleanup'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: |
+          python - <<'PY'
+          import ast, pathlib, collections
+          files=list(pathlib.Path('custom_components/meetup').rglob('*.py'))
+          others=list(pathlib.Path('tests').rglob('*.py'))+list(pathlib.Path('scripts').rglob('*.py'))
+          def collect(paths):
+              counts=collections.Counter()
+              for p in paths:
+                  for n in ast.walk(ast.parse(p.read_text())):
+                      if isinstance(n,ast.Name):counts[n.id]+=1
+                      elif isinstance(n,ast.Attribute):counts[n.attr]+=1
+                      elif isinstance(n,ast.alias):counts[n.name.split('.')[-1]]+=1
+              return counts
+          r=collect(files);t=collect(others);bodies=collections.defaultdict(list)
+          for p in files:
+              for n in ast.walk(ast.parse(p.read_text())):
+                  if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)):
+                      if not r[n.name] and not n.name.startswith('__'):
+                          print('AUDIT_UNUSED',p,n.lineno,n.name,'test_refs',t[n.name])
+                      body=n.body[1:] if ast.get_docstring(n) else n.body
+                      if body:
+                          bodies[ast.dump(ast.Module(body=body,type_ignores=[]))].append((str(p),n.lineno,n.name))
+          for b,sites in bodies.items():
+              if len(sites)>1:print('AUDIT_DUPLICATE',sites)
+          PY
