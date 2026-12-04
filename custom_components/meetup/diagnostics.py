@@ -42,6 +42,11 @@ def safe_result(data):
     return out
 
 
+def acquisition_details(engine):
+    pool=getattr(getattr(engine,'provider',None),'overpass',None)
+    return {'cached_tiles':len(getattr(engine,'records',{})),'overpass_attempts':pool.recent_attempts() if hasattr(pool,'recent_attempts') else []}
+
+
 async def async_get_config_entry_diagnostics(hass,entry):
     coordinator=entry.runtime_data;settings=coordinator.settings
     config={k:v for k,v in settings.items() if k in _SETTINGS and (_number(v) or type(v) is bool)}
@@ -52,4 +57,4 @@ async def async_get_config_entry_diagnostics(hass,entry):
     engine=getattr(coordinator,'_engine',None)
     configured=config['local_pbf_configured']
     state=await hass.async_add_executor_job(pbf_status,engine,configured) if configured and engine is not None else pbf_status(None,configured)
-    return {'configuration':config,'result':safe_result(coordinator.data),'pbf_status':state}
+    return {'configuration':config,'result':safe_result(coordinator.data),'pbf_status':state,**acquisition_details(engine)}

@@ -1,7 +1,7 @@
 """Optional run-local timing; never records input coordinates, paths or exceptions."""
 from contextvars import ContextVar
 from datetime import datetime,timezone
-from time import monotonic
+from time import monotonic,time
 from pathlib import Path
 from threading import Lock
 from tempfile import NamedTemporaryFile
@@ -33,7 +33,16 @@ class Trace:
 def _save(directory,report):
     with _LOCK:
         directory.mkdir(parents=True,exist_ok=True)
-        path=directory/('meetup-slow-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')+'-'+uuid4().hex[:8]+'.json')
+        blocked=report['result'].get('route_available') is False
+        prefix='meetup-blocked-' if blocked else 'meetup-slow-'
+        paths=sorted(directory.glob(prefix+'*.json'),reverse=True)
+        if blocked:
+            signature=lambda r:tuple(r.get('result',{}).get(k) for k in ('status','map_reason','traffic_reason','reason'))
+            for old in paths[:10]:
+                try:
+                    if time()-old.stat().st_mtime<300 and signature(json.loads(old.read_text()))==signature(report):return
+                except (OSError,ValueError):continue
+        path=directory/(prefix+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')+'-'+uuid4().hex[:8]+'.json')
         temporary=None
         try:
             with NamedTemporaryFile(mode='w',encoding='utf-8',dir=directory,prefix='.slow-',delete=False) as f:
@@ -41,10 +50,10 @@ def _save(directory,report):
             temporary.replace(path)
         finally:
             if temporary is not None:temporary.unlink(missing_ok=True)
-        for old in sorted(directory.glob('meetup-slow-*.json'),reverse=True)[20:]:old.unlink(missing_ok=True)
+        for old in paths[(9 if blocked else 19):]:old.unlink(missing_ok=True)
 
 
-def run_logged(fallback,calculate,*args,threshold=30.,pbf_state=None,**kwargs):
+def run_logged(fallback,calculate,*args,threshold=30.,pbf_state=None,details=None,**kwargs):
     if threshold<=0:return calculate(*args,**kwargs)
     trace=Trace();token=_TRACE.set(trace);result=None;outcome='completed'
     try:
@@ -54,10 +63,11 @@ def run_logged(fallback,calculate,*args,threshold=30.,pbf_state=None,**kwargs):
         raise
     finally:
         trace.mark('finished');_TRACE.reset(token);elapsed=trace.last-trace.started
-        if elapsed>=threshold:
-            _LOGGER.warning('Slow MeetUp calculation: %.1f s (%s)',elapsed,outcome)
+        if elapsed>=threshold or isinstance(result,dict) and result.get('route_available') is False:
+            if elapsed>=threshold:_LOGGER.warning('Slow MeetUp calculation: %.1f s (%s)',elapsed,outcome)
             try:
                 report={'elapsed_seconds':elapsed,'outcome':outcome,'phases':trace.phases,'result':safe_result(result)}
+                if details is not None:report.update(details())
                 if pbf_state is not None:
                     state=pbf_state()
                     if state in _PBF_STATES:report['pbf_status']=state
