@@ -136,7 +136,9 @@ class OverpassPool:
             count=0;started=time.monotonic();outcome='cancelled'
             try:
                 req=Request(endpoint,data=urlencode({'data':query}).encode(),headers={'User-Agent':'MeetUpv2/0.1','Accept':'application/json','Accept-Encoding':'gzip'})
-                with urlopen(req,timeout=min(self.timeout+4,max(.1,deadline-time.monotonic())) if deadline is not None else self.timeout+3) as r:
+                # Reserve time for mirror fallback and smaller rectangles.
+                timeout=self.timeout+4 if deadline is None else min(self.timeout+4,max(.1,(deadline-time.monotonic())/(1 if backoff_504 else 3)))
+                with urlopen(req,timeout=timeout) as r:
                     raw=bytearray()
                     headers=getattr(r,'headers',{})
                     encoding=headers.get('Content-Encoding','').lower()
