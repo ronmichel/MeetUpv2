@@ -181,9 +181,11 @@ class TileProvider:
         now=time.monotonic();records=[]
         for group in tile_clusters(k for k in keys if now>=self.repair_after.get(k,0)):
             if deadline is not None and time.monotonic()>=deadline:break
-            for key in group:self.repair_after[key]=now+300
+            if self.blocked_budget():break
             try:records.extend(self._remote(group,cancel=cancel,deadline=deadline,version='conflict-repair'))
-            except (OSError,ValueError):pass
+            except (OSError,ValueError) as exc:
+                if str(exc) in ('request_budget','download_budget','map_time_limit'):break
+            for key in group:self.repair_after[key]=now+300
         return records
 
     def repair(self,key,*,cache_only=False,cancel=None):
