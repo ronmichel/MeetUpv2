@@ -82,6 +82,7 @@ def test_gzip_multi_tile_fetch_and_pbf_fallback(tmp_path,monkeypatch):
     monkeypatch.setattr(overpass,'urlopen',request)
     class OutsidePBF:
         def covers(self,bbox):return False
+        def ready(self):return False
     budget = overpass.Budget(tmp_path/'budget.json',5,1024)
     provider = TileProvider(TileDisk(tmp_path),overpass.OverpassPool(URLS,budget),OutsidePBF())
     rows = provider.get_many(KEYS)

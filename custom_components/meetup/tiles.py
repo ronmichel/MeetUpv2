@@ -1,5 +1,6 @@
 """Clean-slate raw tile store and one provider-independent tile interface."""
 from dataclasses import dataclass,field
+from contextlib import closing
 from pathlib import Path
 from threading import RLock
 from weakref import WeakKeyDictionary
@@ -93,30 +94,41 @@ class TileProvider:
         try:return bool(self.pbf and record.source_version==self.pbf.version and self.pbf.covers(tile_bbox(record.key)))
         except (OSError,ValueError):return False
 
+    def pbf_ready(self):
+        try:return bool(self.pbf and self.pbf.ready())
+        except (OSError,ValueError):return False
+
+    def pbf_covers(self,key):
+        try:return bool(self.pbf and self.pbf.covers(tile_bbox(key)))
+        except (OSError,ValueError):return False
+
     def current(self,record):
-        return self.pbf_current(record) if record.source=='pbf' else time.time()-record.fetched<=self.ttl
+        if record.source=='pbf':return self.pbf_current(record)
+        return not (self.pbf_covers(record.key) and self.pbf_ready()) and time.time()-record.fetched<=self.ttl
 
     def _local(self,key,*,cache_only=False,cancel=None):
         if cancel:cancel()
         old=self.disk.read(key)
-        # A local PBF is a data source, not a routing policy. Its coverage
-        # and version determine only whether it can supply this raw tile.
         if old and old.source=='pbf':
             if self.pbf_current(old):return old,None
             old=None
-        if old and old.source_version=='conflict-repair' and self.current(old):return old,None
-        if self.pbf:
-            try:
-                if not self.pbf.covers(tile_bbox(key)):raise ValueError('outside PBF coverage')
-                if self.pbf.ready():
-                    version=self.pbf.version
-                    rec=TileRecord(key,tuple(self.pbf.tile(tile_bbox(key),cancel=cancel,build=False)),time.time(),'pbf',version)
-                    if self.pbf.version!=version:raise ValueError('PBF changed during tile read')
-                    self.disk.write(rec);return rec,None
-                if not cache_only:self.pbf.start()
-            except (OSError,ValueError):pass
-        if cache_only or not self.overpass or old and self.current(old):return old,None
         return None,old
+
+    def _pbf_tiles(self,keys,*,cancel=None,deadline=None):
+        if not keys:return
+        boxes={tile_bbox(k):k for k in keys}
+        try:
+            version=self.pbf.version
+            with closing(self.pbf.tile_many(boxes,cancel=cancel)) as batch:
+                while deadline is None or time.monotonic()<deadline:
+                    item=next(batch,None)
+                    if item is None:break
+                    box,row=item
+                    if row is None or isinstance(row,ValueError):continue
+                    if self.pbf.version!=version:break
+                    record=TileRecord(boxes[box],row,time.time(),'pbf',version)
+                    self.disk.write(record);yield record
+        except (OSError,ValueError):return
 
     def _remote(self,keys,*,cancel=None,deadline=None,version=''):
         keys=tuple(keys)
@@ -136,13 +148,29 @@ class TileProvider:
 
     def get_many(self,keys,*,cache_only=False,cancel=None,deadline=None):
         from concurrent.futures import ThreadPoolExecutor
-        keys=tuple(dict.fromkeys(keys));rows={};missing={}
+        keys=tuple(dict.fromkeys(keys));rows={};missing={};local={}
+        if not keys:return ()
+        ready=self.pbf_ready();start=False
         for key in keys:
             try:record,old=self._local(key,cache_only=cache_only,cancel=cancel)
             except (OSError,ValueError) as exc:
                 rows[key]=(key,None,str(exc));continue
-            if record is not None or cache_only or not self.overpass:rows[key]=(key,record,None)
-            else:missing[key]=old
+            if record is not None:rows[key]=(key,record,None);continue
+            if self.pbf_covers(key):
+                if ready:local[key]=old;continue
+                start=not cache_only
+            missing[key]=old
+        if start:
+            try:self.pbf.start()
+            except (OSError,ValueError):pass
+        for record in self._pbf_tiles(local,cancel=cancel,deadline=deadline):
+            rows[record.key]=(record.key,record,None);local.pop(record.key)
+        if deadline is not None and time.monotonic()>=deadline:
+            rows.update((key,(key,None,'map_time_limit')) for key in local)
+        else:missing.update(local)
+        for key,old in tuple(missing.items()):
+            if old and time.time()-old.fetched<=self.ttl or cache_only or not self.overpass:
+                rows[key]=(key,old,None);missing.pop(key)
         if not missing:return tuple(rows[k] for k in keys)
         groups=list(tile_clusters(missing))
         workers=min(len(groups),self.overpass.parallelism)
@@ -167,7 +195,11 @@ class TileProvider:
         return tuple(rows[k] for k in keys)
 
     def repair(self,key,*,cache_only=False,cancel=None,deadline=None):
-        if cache_only or not self.overpass or time.monotonic()<self.repair_after.get(key,0):return None
+        if cache_only or time.monotonic()<self.repair_after.get(key,0):return None
+        if self.pbf_covers(key) and self.pbf_ready():
+            with closing(self._pbf_tiles((key,),cancel=cancel,deadline=deadline)) as batch:record=next(batch,None)
+            if record is not None:self.repair_after[key]=time.monotonic()+300;return record
+        if not self.overpass:return None
         try:record=self._remote((key,),cancel=cancel,deadline=deadline,version='conflict-repair')[0]
         except (OSError,ValueError) as exc:
             if str(exc) in ('request_budget','download_budget','map_time_limit','overpass_cooldown','overpass_busy'):return None

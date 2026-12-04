@@ -182,7 +182,8 @@ def test_overpass_429_does_not_consume_download_budget_before_fallback(tmp_path,
     assert len(rows)==1 and sum(x[1] for x in rows)==len(b'{"elements":[]}')
 
 
-def test_conflicting_tiles_are_repaired_with_cooldown(tmp_path):
+@pytest.mark.parametrize('ready',[False,True])
+def test_conflicting_tiles_are_repaired_with_cooldown(tmp_path,ready):
     from custom_components.meetup.search import SearchEngine
     from custom_components.meetup.proximity import Position
     from custom_components.meetup.tile_grid import destination
@@ -195,8 +196,10 @@ def test_conflicting_tiles_are_repaired_with_cooldown(tmp_path):
     class Local:
         version='fixture'
         def covers(self,bbox):return True
-        def ready(self):return True
-        def tile(self,bbox,**kw):return correct
+        def ready(self):return ready
+        def start(self):pass
+        def tile_many(self,boxes,**kw):
+            for box in boxes:yield box,tuple(correct)
     class Remote:
         calls=0;parallelism=1
         def fetch_batch(self,keys,**kw):
@@ -206,9 +209,14 @@ def test_conflicting_tiles_are_repaired_with_cooldown(tmp_path):
     # Seed both records to model a conflict in already active tiles.
     engine.records={k:disk.read(k),j:disk.read(j)}
     r=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),[False,False],radius=1.,max_extensions=0)
-    assert r['route_available'] and r['clean'] and remote.calls==2
-    assert all(x.source_version=='conflict-repair' for x in engine.records.values())
-    assert engine.provider.repair(k) is None and remote.calls==2
+    assert r['route_available'] and r['clean']
+    if ready:
+        assert remote.calls==0 and all(x.source=='pbf' for x in engine.records.values())
+        assert engine.provider.repair(k).source=='pbf'
+        assert engine.provider.repair(k) is None and remote.calls==0
+    else:
+        assert remote.calls==2 and all(x.source_version=='conflict-repair' for x in engine.records.values())
+        assert engine.provider.repair(k) is None and remote.calls==2
 
 
 def test_records_key_reuses_content_fingerprints(monkeypatch):
@@ -267,7 +275,8 @@ def test_old_pbf_tile_stays_in_memory_until_version_changes(tmp_path):
         version='fixture'
         def covers(self,bbox):return True
         def ready(self):return True
-        def tile(self,bbox,**kw):return raw
+        def tile_many(self,boxes,**kw):
+            for box in boxes:yield box,raw
     local=Local()
     class CountedProvider(TileProvider):
         calls=0
@@ -315,3 +324,65 @@ def test_way_conflict_ignores_only_nonrouting_tags():
     assert compile_network([*raw,{**way,'tags':{**way['tags'],'name':'B','surface':'asphalt'}}]).clean
     for tags in ({'maxspeed':'10'},{'access':'private'},{'oneway':'yes'},{'motorroad':'yes'},{'parking:left':'no_stopping'}):
         assert not compile_network([*raw,{**way,'tags':{**way['tags'],**tags}}]).clean
+
+
+def test_compact_refs_coordinates_and_filtered_nodes():
+    from array import array
+    from custom_components.meetup.pbf import pack_refs,unpack_refs,compact_coord,coord,primitive
+    refs=[1,2**62,3,2**62+9,1]
+    assert unpack_refs(pack_refs(refs))==refs and unpack_refs(b'')==[]
+    for v in (48.1234567,-179.1234567,48.123456789):
+        assert coord(compact_coord(v))==v
+    assert type(compact_coord(48.1234567)) is int
+    assert type(compact_coord(48.123456789)) is float
+    st=b''.join(field(1,t) for t in (b'',b'barrier',b'gate',b'name',b'private',b'access'))
+    dense=field(1,pack([zz(1)]*3))+field(8,pack([0]*3))+field(9,pack([0]*3))+field(10,pack([3,4,0,1,2,0,5,4,0]))
+    rows=list(primitive(field(1,st)+field(2,field(2,dense)),{2},array('q',[1])))
+    assert [(r['id'],r['tags']) for r in rows]==[(1,{}),(2,{'barrier':'gate'})]
+
+
+def test_compact_pbf_batch_and_source_preference(tmp_path):
+    import sqlite3
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);box=(s,w,n,e)
+    st=b''.join(field(1,t) for t in (b'',b'highway',b'residential',b'barrier',b'gate',b'name',b'ignored',b'construction'))
+    lat=round((s+n)/2*1e7);lon=round((w+e)/2*1e7)
+    dense=field(1,pack([zz(1)]*4))+field(8,pack([zz(lat),0,0,0]))+field(9,pack([zz(lon),zz(10),zz(10),zz(10)]))+field(10,pack([0,0,3,4,5,6,0,5,6,0]))
+    way=field(1,100)+field(2,pack([1,5]))+field(3,pack([2,6]))+field(8,pack([zz(1),zz(1)]))
+    irrelevant=field(1,101)+field(2,pack([1]))+field(3,pack([7]))+field(8,pack([zz(4),zz(1)]))
+    path=tmp_path/'sample.pbf';path.write_bytes(blob(b'OSMData',field(1,st)+field(2,field(2,dense)+field(3,way)+field(3,irrelevant))))
+    area=tmp_path/'area.geojson';area.write_text(json.dumps({'type':'Polygon','coordinates':[[[w-.2,s-.2],[e+.2,s-.2],[e+.2,n+.2],[w-.2,n+.2],[w-.2,s-.2]]]}))
+    idx=PBFIndex(path,tmp_path/'index.sqlite',area);idx.build()
+    with sqlite3.connect(idx.index) as db:
+        assert db.execute('select count(*) from nodes').fetchone()==(3,)
+        assert db.execute('select count(*) from ways').fetchone()==(1,)
+        assert db.execute('select count(*) from barrier_boxes').fetchone()==(1,)
+        assert not db.execute("select 1 from sqlite_master where name in ('refs','refs_node','refs_way','nodes_coord','members_rel')").fetchone()
+        assert db.execute('select tags from nodes where id=1').fetchone()==(None,)
+        assert db.execute('select typeof(lat) from nodes where id=1').fetchone()==('integer',)
+    expected=tuple(idx.tile(box));assert {x['id'] for x in expected}=={1,2,3,100}
+    assert next(x for x in expected if x['id']==100)['tags']=={'highway':'residential'}
+    second=(s,w+.000001,n,e)
+    assert dict(idx.tile_many((box,second)))=={b:tuple(idx.tile(b)) for b in (box,second)}
+    disk=TileDisk(tmp_path);provider=TileProvider(disk,pbf=idx)
+    for version in ('','conflict-repair'):
+        old=TileRecord(key,(),time.time(),'overpass',version);disk.write(old)
+        assert not provider.current(old)
+        row=provider.get_many((key,))[0][1]
+        assert row.source=='pbf' and row.source_version==idx.version and row.elements
+    assert provider.repair(key).source=='pbf'
+
+
+def test_pbf_restriction_via_node_closure(tmp_path):
+    strings=['','highway','residential','type','restriction','no_left_turn','from','via','to']
+    st=b''.join(field(1,t.encode()) for t in strings)
+    dense=field(1,pack([zz(1)]*4))+field(8,pack([zz(5000000),100,100,100]))+field(9,pack([zz(5000000),100,100,100]))+field(10,b'\0'*4)
+    def way(i,refs):
+        return field(1,i)+field(2,pack([1]))+field(3,pack([2]))+field(8,pack([zz(refs[0]),zz(refs[1]-refs[0])]))
+    def rel(via):
+        return field(1,300)+field(2,pack([3,4]))+field(3,pack([4,5]))+field(8,pack([6,7,8]))+field(9,pack([zz(100),zz(via-100),zz(101-via)]))+field(10,pack([1,0,1]))
+    path=tmp_path/'sample.pbf';area=tmp_path/'area.poly';area.write_text('area\n1\n0 0\n1 0\n1 1\n0 1\nEND\nEND\n')
+    def write(via):path.write_bytes(blob(b'OSMData',field(1,st)+field(2,field(2,dense)+field(3,way(100,[1,2]))+field(3,way(101,[2,3]))+field(4,rel(via)))))
+    write(4);idx=PBFIndex(path,tmp_path/'index.sqlite',area)
+    assert {x['id'] for x in idx.tile((.4,.4,.6,.6))}=={1,2,3,4,100,101,300}
+    write(5)
+    with pytest.raises(ValueError,match='incomplete_restriction_members'):list(idx.tile((.4,.4,.6,.6)))
