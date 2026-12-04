@@ -109,3 +109,61 @@ def test_two_rectangles_use_distinct_hosts(tmp_path,monkeypatch):
     keys=KEYS+((Y,X+20),(Y,X+21))
     assert all(record is not None and error is None for _,record,error in provider.get_many(keys))
     assert sorted(calls)==sorted(URLS)
+
+
+def test_budget_growth_does_not_consume_request(tmp_path):
+    budget=overpass.Budget(tmp_path/'budget.json',2,100)
+    first=budget.reserve(40);second=budget.reserve(40)
+    first=budget.grow(first,40)
+    assert first[1]==60
+    with pytest.raises(overpass.FetchDeferred,match='download_budget'):
+        budget.grow(second,1)
+    budget.settle(first,20)
+    second=budget.grow(second,30)
+    budget.settle(second,55)
+    assert sum(r[1] for r in json.loads(budget.path.read_text()))==75
+    with pytest.raises(overpass.FetchDeferred,match='request_budget'):
+        budget.reserve(1)
+
+
+def test_query_filters_and_obstacle_exception(tmp_path,monkeypatch):
+    from urllib.parse import parse_qs
+    from custom_components.meetup.csr_graph import ROADS,FOOT,BARRIERS
+    seen=[]
+    def request(req,**kw):
+        seen.append(parse_qs(req.data.decode())['data'][0])
+        return Response(b'{"elements":[]}')
+    monkeypatch.setattr(overpass,'urlopen',request)
+    pool=overpass.OverpassPool(URLS[:1],overpass.Budget(tmp_path/'budget.json'))
+    pool.fetch_batch(KEYS)
+    query=seen[0]
+    assert 'rel(bw.hw)' in query and 'out body qt' in query
+    assert '[motorroad=yes]' in query and 'node[barrier]' in query
+    assert all(overpass.selected_way({'highway':k}) for k in set(ROADS)|FOOT)
+    assert all(overpass.selected_way({'barrier':k}) for k in BARRIERS)
+    assert overpass.selected_way({'highway':'construction','motorroad':'yes'})
+    assert not overpass.selected_way({'highway':'construction'})
+    assert not overpass.selected_way({'barrier':'bollard'})
+
+
+def test_corridor_wrap_and_ranked_center_rectangle():
+    points=((48.,179.97),(48.,-179.97))
+    cells=set(corridor(points))
+    reached={point_tile(points[0])};todo=deque(reached)
+    while todo:
+        for k in neighbors(todo.popleft()):
+            if k in cells and k not in reached:
+                reached.add(k);todo.append(k)
+    assert reached==cells and point_tile(points[1]) in reached
+    keys=((Y,X),(Y,X-2),(Y,X-1),(Y,X+1),(Y,X+2))
+    assert list(tile_clusters(keys))==[keys]
+
+
+def test_bounded_gzip_decoded_size(tmp_path,monkeypatch):
+    payload=gzip.compress(b' '*1024)
+    monkeypatch.setattr(overpass,'urlopen',lambda *a,**kw:Response(payload,'gzip'))
+    pool=overpass.OverpassPool(URLS[:1],overpass.Budget(tmp_path/'budget.json'))
+    pool.max_response=256
+    with pytest.raises(overpass.FetchDeferred,match='response_limit'):
+        pool.tile((0,0,1,1))
+    assert not pool.inflight and pool._state()=={}
