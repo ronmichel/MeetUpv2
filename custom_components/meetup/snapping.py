@@ -12,7 +12,6 @@ class Attachment:
     point:tuple
     meters:float
     seconds:float
-    fallback:bool=False
 
 
 @dataclass(frozen=True,slots=True)
@@ -40,7 +39,7 @@ def safe_stops(network,guard,p,radius,cancel=None):
                    if any(network.car.arc_flags[a]&STOP for a in network.car.arcs(e)) and guard.permits(p,q)),key=lambda a:(a.meters,a.edge,a.fraction))
 
 
-def strict_car(network,p,radius,wide,*,fallback=False,cancel=None,previous=None):
+def strict_car(network,p,radius,wide,*,cancel=None,previous=None):
     car=network.car
     candidates=[]
     for e,f,q,d in network.car_index.radius(p,wide,cancel):
@@ -52,7 +51,7 @@ def strict_car(network,p,radius,wide,*,fallback=False,cancel=None,previous=None)
     # not distance to the destination or size of the PBF file.
     c,d,e,f,q=min(candidates,key=lambda x:(-car.component_lengths[x[0]],round(x[1],2) if previous is not None else x[1],distance(x[4],previous) if previous is not None else 0.,x[1],x[2],x[3]))
     competitors=tuple(sorted({x[0] for x in candidates if x[0]!=c}))
-    return Source(p,'car',0.,(Attachment('car',e,f,q,d,0.,fallback),),wide if d>radius else radius,competitors,d>radius)
+    return Source(p,'car',0.,(Attachment('car',e,f,q,d,0.),),wide if d>radius else radius,competitors,d>radius)
 
 
 def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,cancel=None,previous=None):
@@ -65,14 +64,6 @@ def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,canc
     direct=safe_stops(network,guard,p,radius,cancel) if mode=='taxi' else []
     roots=foot+direct if mode=='taxi' else foot[:1]
     roots=tuple(replace(a,seconds=a.meters/walking_mps) for a in roots)
-    if mode=='taxi':
-        # The paid walking and occupied-vehicle hypotheses are distinct.
-        # Include the pure-Car root natively, not a Cartesian mode ledger.
-        try:
-            vehicle=strict_car(network,p,radius,radius+car_recovery,fallback=True,cancel=cancel,previous=previous)
-            return replace(vehicle,mode='taxi',walking_mps=walking_mps,roots=roots+vehicle.roots,recovered=not roots or vehicle.recovered)
-        except SnapError:
-            pass
     if roots:return Source(p,mode,walking_mps,roots)
     raise SnapError('no_safe_walk_snap')
 

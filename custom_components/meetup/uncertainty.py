@@ -50,7 +50,7 @@ def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_
         unique=[set(q[i] for q in cases) for i in range(len(sources))]
         roots={}
         for i,coords in enumerate(unique):
-            old=sources[i];r=radius+car_recovery if old.mode=='car' or any(a.fallback for a in old.roots) else radius
+            old=sources[i];r=radius+car_recovery if old.mode=='car' else radius
             clearance=coverage.clearance(old.point)
             for p in sorted(coords):
                 check()
@@ -61,7 +61,7 @@ def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_
                 if clear<=r+SAFETY:return unavailable('incomplete_scenarios')
                 if p==old.point:roots[i,p]=old
                 else:roots[i,p]=make_source(network,guard,p,old.mode,old.walking_mps,radius,car_recovery,cancel=check)
-                # A perturbed fallback can require a wider domain than center.
+                # A perturbed Car snap can require a wider domain than center.
                 if clear<=max(r,roots[i,p].free_radius)+SAFETY and coverage.clearance(p)<=max(r,roots[i,p].free_radius)+SAFETY:return unavailable('incomplete_scenarios')
         check();views=tuple(cost_views or (None,)*len(sources));at=[];optimal=[];displacement=0.
         if target is not None:

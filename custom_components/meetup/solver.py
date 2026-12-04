@@ -308,13 +308,13 @@ def _group_route(network,leader,member,route,view):
     if leader==member:return route
     for root in leader.roots:
         steps=route.steps
-        mode='gps' if leader.mode=='car' or root.fallback else 'walk'
+        mode='gps' if leader.mode=='car' else 'walk'
         if root.meters>0:
             if not steps or steps[0]!=(mode,leader.point,root.point,root.meters,None):continue
             steps=steps[1:]
         elif steps and steps[0][1]!=root.point:continue
         for own in member.roots:
-            if (own.graph,own.edge,own.fallback)!=(root.graph,root.edge,root.fallback):continue
+            if (own.graph,own.edge)!=(root.graph,root.edge):continue
             prefix=((mode,member.point,own.point,own.meters,None),) if own.meters>0 else ()
             extra=own.seconds-root.seconds;tail=steps
             if own.fraction!=root.fraction:
@@ -351,6 +351,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     if cancel:cancel()
     sources=tuple(sources);fixed=target is not None
     if not 1<=len(sources)<=4:raise ValueError('one to four mobile sources required')
+    if any(s.mode=='taxi' and (s.free_radius or any(a.seconds+EPS<a.meters/s.walking_mps for a in s.roots)) for s in sources):raise ValueError('Taxi requires paid access')
     views=tuple(cost_views or (None,)*len(sources))
     if len(views)!=len(sources):raise ValueError('traffic/source dimension')
     # Exact collapse remains available for all solves. Approximate grouping
@@ -364,7 +365,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             key=(s.group if s.group is not None else ('individual',i),(s.mode,s.walking_mps) if approximate else state,id(views[i]),parking_reference[i] if parking_reference is not None else None)
             if approximate and key in keys:
                 leader=sources[unique[keys[key]]]
-                if not any((a.graph,a.edge,a.fallback)==(b.graph,b.edge,b.fallback) for a in s.roots for b in leader.roots):key=('individual',i)
+                if not any((a.graph,a.edge)==(b.graph,b.edge) for a in s.roots for b in leader.roots):key=('individual',i)
             if key not in keys:keys[key]=len(unique);unique.append(i)
             mapping.append(keys[key])
         if len(unique)<len(sources) and (fixed or len(unique)>1):
@@ -581,16 +582,16 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     for i,src in enumerate(sources):
         if best is not None and reusable:continue
         for a in src.roots:
-            n=overlay.node(a);connector=('gps' if src.mode=='car' or a.fallback else 'walk',src.point,a.point,a.meters,None)
+            n=overlay.node(a);connector=('gps' if src.mode=='car' else 'walk',src.point,a.point,a.meters,None)
             ref=Ref(-1,(connector,) if a.meters>0 else ())
             if a.graph=='walk':
                 if fixed:terminal(i,'walk',n,a.seconds,ref)
                 if not fixed or src.mode!='walking':offer(i,ACCESS,n,a.seconds,ref)
             else:
-                strict=src.mode=='car' or a.fallback
+                strict=src.mode=='car'
                 # A physically reached stoppable position is a real
                 # terminal. It is not a zero-distance ride state.
-                if any(network.car.arc_flags[x]&4 for x in network.car.arcs(a.edge)) or fixed and (src.mode=='car' and n in parkings[i].nodes or src.mode=='taxi' and strict and not any(isfinite(adapters[i].cost(x)) for x in adapters[i].depart(n,True))):
+                if any(network.car.arc_flags[x]&4 for x in network.car.arcs(a.edge)) or fixed and strict and n in parkings[i].nodes:
                     stop(i,n,a.seconds,ref)
                 for arc in adapters[i].depart(n,strict):drive(i,arc,a.seconds,ref)
 

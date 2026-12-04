@@ -189,7 +189,7 @@ class SearchEngine:
             mark('map_proof')
             domains=[radius+car_recovery if p.mode=='car' and not p.stationary else radius for p in positions]
             for i,s in zip(mobile,sources):
-                if s.mode=='car' or any(a.fallback for a in s.roots):domains[i]=radius+car_recovery
+                if s.mode=='car':domains[i]=radius+car_recovery
             if anchor is not None:domains[anchor]=target.radius if target else max(radius,target_recovery if positions[anchor].zone else radius)
             if result:
                 proof_key=(self.static_memo[0],tuple(domains[i] for i in mobile),tolerance)
@@ -366,21 +366,19 @@ class SearchEngine:
         data['grouped_route_gap_seconds']=max(0.,result.seconds-result.group_lower) if result.group_lower is not None else 0.
         data['held_previous_point']=held
         data['traffic_gps_recovery_assumed']=bool(recovered_traffic)
-        fallback_sources=[i for i,s,r in zip(mobile,sources,result.routes) if s.mode=='taxi' and any(a.fallback for a in s.roots) and (all(a.fallback for a in s.roots) or r.steps and r.steps[0][0]=='gps')]
-        fallback=bool(fallback_sources)
-        data['position_assumption_uncertain']=bool(recovered_traffic or fallback)
+        data['position_assumption_uncertain']=bool(recovered_traffic)
         data['target_air_fallback']=bool(target and target.air_fallback)
         distances=[None]*len(positions)
         for i,parking,route in zip(mobile,result.parkings,result.routes):
             if parking is not None:distances[i]=sum(step[3] for step in route.steps if step[0]=='walk')
         data['target_parking_walk_meters']=distances
-        if fallback or data['target_air_fallback']:
+        if data['target_air_fallback']:
             data.update(estimate=True,within_tolerance=False,conditional_map_within_tolerance=False)
             if data['status'] in ('optimal_model','within_tolerance'):data['status']='estimate'
         data['traffic_gps_recovery_sources']=list(recovered_traffic)
-        data.update(common,car_start_fallback=fallback_sources,snap_recovered=[i for i,s in zip(mobile,sources) if s.recovered],target_recovered=bool(target and target.recovered))
+        data.update(common,snap_recovered=[i for i,s in zip(mobile,sources) if s.recovered],target_recovered=bool(target and target.recovered))
         mark('sensitivity')
-        if recovered_traffic or fallback:data.update(unavailable('position_assumption_uncertain'))
+        if recovered_traffic:data.update(unavailable('position_assumption_uncertain'))
         elif pending or not meta.get('snap_covered') or not self.network.clean:data.update(unavailable('map_incomplete'))
         else:data.update(estimate(self.network,self.guard,coverage,sources,tuple(positions[i].accuracy for i in mobile),target,result,radius=radius,car_recovery=car_recovery,cost_views=views,cancel=cancel,target_accuracy=positions[anchor].accuracy if anchor is not None else 0.))
         return data

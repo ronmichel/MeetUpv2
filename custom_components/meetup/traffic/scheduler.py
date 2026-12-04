@@ -220,7 +220,7 @@ def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,sessi
         for e,f,p,d in candidates:
             if cancel:cancel()
             if c.gps_components[c.edge_u[e]]!=component or not any(c.arc_flags[a]&GPS for a in c.arcs(e)):continue
-            a=Attachment('car',e,f,p,d,0.,True)
+            a=Attachment('car',e,f,p,d,0.)
             if _start_evidence(network,a,matcher,session.run,probe)!='open':continue
             out[i]=replace(src,roots=(a,),free_radius=max(src.free_radius,min(acc,recovery)),recovered=True)
             changed.append(i);break

@@ -155,7 +155,7 @@ def outside_for_result(meta,result):
 
 def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=None):
     fixed=target is not None
-    free=tuple(r if s.mode=='car' or any(a.fallback for a in s.roots) else 0. for s,r in zip(sources,radii))
+    free=tuple(r if s.mode=='car' else 0. for s,r in zip(sources,radii))
     air=physical_lower(sources,target,free);sealed=snap_covered(network,index,sources,target,coverage,radii)
     geo=geographic_frontier(sources,target,coverage,free,per_source=fixed)
     zero=(0.,)*len(sources) if fixed else 0.
