@@ -1,8 +1,7 @@
 """Deterministic paid connectors and strict-car GPS correction; no branch ledger."""
 from dataclasses import dataclass
 from .csr_graph import STOP,GPS,row
-from .tile_grid import SAFETY,distance,strictly_covered
-from .connector import ConnectorGuard
+from .tile_grid import distance,strictly_covered
 
 
 @dataclass(frozen=True,slots=True)
@@ -65,12 +64,12 @@ def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,canc
     foot=safe_walk(network,guard,p,radius,cancel)
     direct=safe_stops(network,guard,p,min(radius,25.),cancel)[:1] if mode=='taxi' else []
     roots=foot[:1]+direct
-    if not roots and mode=='taxi' and not foot:
+    if not roots and mode=='taxi':
         # A legal stop within max_snap is still a physical, paid approach.
         roots=safe_stops(network,guard,p,radius,cancel)[:1]
     if roots:
         return Source(p,mode,walking_mps,tuple(replace(a,seconds=a.meters/walking_mps) for a in roots))
-    if mode=='taxi' and not foot:
+    if mode=='taxi':
         # Do not reinterpret a guarded-out nearby path/stop as GPS drift.
         if any(network.walk_index.radius(p,radius,cancel)) or any(any(network.car.arc_flags[a]&STOP for a in network.car.arcs(e)) for e,_,_,_ in network.car_index.radius(p,radius,cancel)):
             raise SnapError('no_safe_walk_snap')

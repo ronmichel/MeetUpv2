@@ -13,8 +13,6 @@ class Feature:
     relative:float|None
     absolute:float|None
     closed:bool
-    two_way:bool
-    openlr:str|None=None
 
 
 def value(raw):
@@ -71,10 +69,10 @@ def decode(data,tile):
                 if v is None:return None
                 if type(v) not in (int,float) or not isfinite(v) or not 0<=v<=limit+1e-4:raise ValueError('invalid flow speed')
                 return min(float(v),limit)
-            if any(k in props and type(props[k]) is not bool for k in ('road_closure','part_of_two_way_road')):raise ValueError('invalid flow boolean')
+            if 'road_closure' in props and type(props['road_closure']) is not bool:raise ValueError('invalid flow boolean')
             category=props.get('road_subcategory') if props.get('road_category')=='street' else props.get('road_category')
             for line in lines(packed(f,4),extent):
                 coords=tuple((degrees(atan(sinh(pi*(1-2*(y+b/extent)/n)))),(x+a/extent)/n*360-180) for a,b in line)
-                features.append(Feature(coords,str(category or ''),speed('relative_speed',1.),speed('absolute_speed',500.),props.get('road_closure') is True,props.get('part_of_two_way_road') is True,props.get('openlr')))
+                features.append(Feature(coords,str(category or ''),speed('relative_speed',1.),speed('absolute_speed',500.),props.get('road_closure') is True))
     if data and not found:raise ValueError('Traffic flow layer missing')
     return tuple(features)
