@@ -45,6 +45,18 @@ class Budget:
             stamp=max(time.time(),max((r[0] for r in rows),default=0.)+1e-6)
             rows.append([stamp,amount]);atomic_write(self.path,canonical(rows))
             return stamp,amount
+    def grow(self,token,max_bytes):
+        """Extend an existing request reservation without consuming another request."""
+        with self.lock:
+            rows=self._rows()
+            extra=min(max_bytes,self.bytes_limit-sum(r[1] for r in rows))
+            if extra<=0:raise FetchDeferred('download_budget')
+            for row in rows:
+                if row[0]==token[0]:
+                    row[1]+=extra;atomic_write(self.path,canonical(rows))
+                    return token[0],row[1]
+            raise FetchDeferred('budget_ledger_error')
+
     def settle(self,token,count):
         with self.lock:
             rows=self._rows()
@@ -106,7 +118,7 @@ class OverpassPool:
                 # can work concurrently. Reservations remain atomic.
                 free=self._available_hosts(state,now)
                 share=min(2-len(self.inflight),len(free)) if parallel else 1
-                try:reservation=self.budget.reserve(self.max_response,share)
+                try:reservation=self.budget.reserve(min(self.max_response,4*1024*1024),share)
                 except FetchDeferred as exc:
                     if str(exc)=='download_budget' and self.inflight:raise FetchDeferred('overpass_busy') from None
                     raise
@@ -114,19 +126,36 @@ class OverpassPool:
             count=0
             try:
                 req=Request(endpoint,data=urlencode({'data':query}).encode(),headers={'User-Agent':'MeetUpv2/0.1','Accept':'application/json','Accept-Encoding':'gzip'})
-                with urlopen(req,timeout=self.timeout+3) as r:
+                with urlopen(req,timeout=min(self.timeout+3,max(.1,deadline-time.monotonic())) if deadline is not None else self.timeout+3) as r:
                     raw=bytearray()
-                    while len(raw)<reservation[1]:
+                    headers=getattr(r,'headers',{})
+                    encoding=headers.get('Content-Encoding','').lower()
+                    length=headers.get('Content-Length')
+                    length=int(length) if length and length.isdigit() else None
+                    wire_limit=self.max_response+(65536 if encoding=='gzip' else 0)
+                    if length is not None and length>wire_limit:raise FetchDeferred('response_limit')
+                    while True:
                         if cancel:cancel()
-                        size=min(65536,reservation[1]-len(raw))
+                        if length is not None and len(raw)==length:break
+                        if deadline is not None and time.monotonic()>=deadline:raise FetchDeferred('map_time_limit')
+                        if len(raw)==reservation[1]:
+                            if len(raw)>=wire_limit:raise FetchDeferred('response_limit')
+                            try:reservation=self.budget.grow(reservation,min(4*1024*1024,wire_limit-len(raw)))
+                            except FetchDeferred as exc:
+                                if str(exc)=='download_budget':
+                                    with self.budget.lock:
+                                        if len(self.inflight)>1:raise FetchDeferred('overpass_busy') from None
+                                raise
+                        size=min(65536,reservation[1]-len(raw),wire_limit-len(raw))
+                        if size<=0:raise FetchDeferred('response_limit')
+                        if length is not None:size=min(size,length-len(raw))
                         # Only the current unread block is uncertain on a
                         # socket error, not the entire remaining reservation.
                         count=len(raw)+size
                         block=r.read(size)
                         raw.extend(block);count=len(raw)
                         if not block:break
-                    encoding=getattr(r,'headers',{}).get('Content-Encoding','').lower()
-                if count>=reservation[1]:raise FetchDeferred('response_limit')
+                    if length is not None and count!=length:raise ValueError('incomplete_overpass_response')
                 if encoding=='gzip':
                     with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:raw=stream.read(self.max_response+1)
                 elif encoding not in ('','identity'):raise ValueError('unsupported_response_encoding')
