@@ -85,11 +85,12 @@ def primitive(data,kinds=None,needed=None):
             if strings is None:
                 strings=[x.decode('utf-8') for n,x in fields(single(b,1,b'')) if n==1]
                 node_keys={i for i,t in enumerate(strings) if t in _NODE_TAGS}
+                barrier_keys={i for i in node_keys if strings[i]=='barrier'}
             g=groups(value)
             if k==1:
-                i=zig(single(g,1));t=tags(g)
-                if required(i) or 'barrier' in t:
-                    yield node(i,zig(single(g,8)),zig(single(g,9)),{k:v for k,v in t.items() if k in _NODE_TAGS})
+                i=zig(single(g,1));t={k:v for k,v in zip(packed(g,2),packed(g,3),strict=True) if k in node_keys}
+                if required(i) or barrier_keys&t.keys():
+                    yield node(i,zig(single(g,8)),zig(single(g,9)),{strings[k]:strings[v] for k,v in t.items()})
             elif k==2:
                 kv=packed(g,10);pos=0
                 for i,a,o in zip(deltas(packed(g,1)),deltas(packed(g,8)),deltas(packed(g,9)),strict=True):
@@ -101,7 +102,7 @@ def primitive(data,kinds=None,needed=None):
                     if kv:
                         if pos>=len(kv):raise ValueError('dense tags unterminated')
                         pos+=1
-                    if keep or any(strings[k]=='barrier' for k in t):yield node(i,a,o,{strings[k]:strings[v] for k,v in t.items()})
+                    if keep or barrier_keys&t.keys():yield node(i,a,o,{strings[k]:strings[v] for k,v in t.items()})
                 if pos!=len(kv):raise ValueError('extra dense tags')
             elif k==3:
                 t=tags(g)

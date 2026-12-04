@@ -316,3 +316,49 @@ def test_way_conflict_ignores_only_nonrouting_tags():
     assert compile_network([*raw,{**way,'tags':{**way['tags'],'name':'B','surface':'asphalt'}}]).clean
     for tags in ({'maxspeed':'10'},{'access':'private'},{'oneway':'yes'},{'motorroad':'yes'},{'parking:left':'no_stopping'}):
         assert not compile_network([*raw,{**way,'tags':{**way['tags'],**tags}}]).clean
+
+
+def test_compact_refs_coordinates_and_filtered_nodes():
+    from array import array
+    from custom_components.meetup.pbf import pack_refs,unpack_refs,compact_coord,coord,primitive
+    refs=[1,2**62,3,2**62+9,1]
+    assert unpack_refs(pack_refs(refs))==refs and unpack_refs(b'')==[]
+    for v in (48.1234567,-179.1234567,48.123456789):
+        assert coord(compact_coord(v))==v
+    assert type(compact_coord(48.1234567)) is int
+    assert type(compact_coord(48.123456789)) is float
+    st=b''.join(field(1,t) for t in (b'',b'barrier',b'gate',b'name',b'private',b'access'))
+    dense=field(1,pack([zz(1)]*3))+field(8,pack([0]*3))+field(9,pack([0]*3))+field(10,pack([3,4,0,1,2,0,5,4,0]))
+    rows=list(primitive(field(1,st)+field(2,field(2,dense)),{2},array('q',[1])))
+    assert [(r['id'],r['tags']) for r in rows]==[(1,{}),(2,{'barrier':'gate'})]
+
+
+def test_compact_pbf_batch_and_source_preference(tmp_path):
+    import sqlite3
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);box=(s,w,n,e)
+    st=b''.join(field(1,t) for t in (b'',b'highway',b'residential',b'barrier',b'gate',b'name',b'ignored',b'construction'))
+    lat=round((s+n)/2*1e7);lon=round((w+e)/2*1e7)
+    dense=field(1,pack([zz(1)]*4))+field(8,pack([zz(lat),0,0,0]))+field(9,pack([zz(lon),zz(10),zz(10),zz(10)]))+field(10,pack([0,0,3,4,5,6,0,5,6,0]))
+    way=field(1,100)+field(2,pack([1,5]))+field(3,pack([2,6]))+field(8,pack([zz(1),zz(1)]))
+    irrelevant=field(1,101)+field(2,pack([1]))+field(3,pack([7]))+field(8,pack([zz(4),zz(1)]))
+    path=tmp_path/'sample.pbf';path.write_bytes(blob(b'OSMData',field(1,st)+field(2,field(2,dense)+field(3,way)+field(3,irrelevant))))
+    area=tmp_path/'area.geojson';area.write_text(json.dumps({'type':'Polygon','coordinates':[[[w-.2,s-.2],[e+.2,s-.2],[e+.2,n+.2],[w-.2,n+.2],[w-.2,s-.2]]]}))
+    idx=PBFIndex(path,tmp_path/'index.sqlite',area);idx.build()
+    with sqlite3.connect(idx.index) as db:
+        assert db.execute('select count(*) from nodes').fetchone()==(3,)
+        assert db.execute('select count(*) from ways').fetchone()==(1,)
+        assert db.execute('select count(*) from barrier_boxes').fetchone()==(1,)
+        assert not db.execute("select 1 from sqlite_master where name in ('refs','refs_node','refs_way','nodes_coord','members_rel')").fetchone()
+        assert db.execute('select tags from nodes where id=1').fetchone()==(None,)
+        assert db.execute('select typeof(lat) from nodes where id=1').fetchone()==('integer',)
+    expected=tuple(idx.tile(box));assert {x['id'] for x in expected}=={1,2,3,100}
+    assert next(x for x in expected if x['id']==100)['tags']=={'highway':'residential'}
+    second=(s,w+.000001,n,e)
+    assert dict(idx.tile_many((box,second)))=={b:tuple(idx.tile(b)) for b in (box,second)}
+    disk=TileDisk(tmp_path);provider=TileProvider(disk,pbf=idx)
+    for version in ('','conflict-repair'):
+        old=TileRecord(key,(),time.time(),'overpass',version);disk.write(old)
+        assert not provider.current(old)
+        row=provider.get_many((key,))[0][1]
+        assert row.source=='pbf' and row.source_version==idx.version and row.elements
+    assert provider.repair(key).source=='pbf'

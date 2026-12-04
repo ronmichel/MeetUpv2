@@ -117,8 +117,8 @@ class TileProvider:
     def _pbf_tiles(self,keys,*,cancel=None,deadline=None):
         if not keys:return
         boxes={tile_bbox(k):k for k in keys}
-        version=self.pbf.version
         try:
+            version=self.pbf.version
             with closing(self.pbf.tile_many(boxes,cancel=cancel)) as batch:
                 while deadline is None or time.monotonic()<deadline:
                     item=next(batch,None)
@@ -149,7 +149,7 @@ class TileProvider:
     def get_many(self,keys,*,cache_only=False,cancel=None,deadline=None):
         from concurrent.futures import ThreadPoolExecutor
         keys=tuple(dict.fromkeys(keys));rows={};missing={};local={}
-        ready=self.pbf_ready()
+        ready=self.pbf_ready();start=False
         for key in keys:
             try:record,old=self._local(key,cache_only=cache_only,cancel=cancel)
             except (OSError,ValueError) as exc:
@@ -157,8 +157,9 @@ class TileProvider:
             if record is not None:rows[key]=(key,record,None);continue
             if self.pbf_covers(key):
                 if ready:local[key]=old;continue
-                if not cache_only:self.pbf.start()
+                start=not cache_only
             missing[key]=old
+        if start:self.pbf.start()
         for record in self._pbf_tiles(local,cancel=cancel,deadline=deadline):
             rows[record.key]=(record.key,record,None);local.pop(record.key)
         missing.update(local)
