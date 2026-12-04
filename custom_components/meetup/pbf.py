@@ -10,7 +10,6 @@ from threading import Lock,Thread,Event
 from contextlib import closing
 from time import monotonic
 from .tiles import canonical
-from .tile_grid import segment_hits
 from .csr_graph import car_restriction
 
 
@@ -68,7 +67,7 @@ def single(g,k,default=None):return g.get(k,[default])[-1]
 def primitive(data,kinds=None):
     b=groups(data);strings=[x.decode('utf-8') for k,x in fields(single(b,1,b'')) if k==1];gran=single(b,17,100);la=signed(single(b,19,0));lo=signed(single(b,20,0))
     def tags(g):return {strings[k]:strings[v] for k,v in zip(packed(g,2),packed(g,3),strict=True)}
-    def node(i,a,o,t):return dict(type='node',id=i,lat=(la+gran*a)/1_000_000_000,lon=(lo+gran*o)/1_000_000_000,tags=t)
+    def node(i,a,o,t):return dict(type='node',id=i,lat=(la+gran*a)*1e-9,lon=(lo+gran*o)*1e-9,tags=t)
     for raw in b.get(2,()):
         for k,value in fields(raw):
             if kinds is not None and k not in kinds:continue
@@ -153,6 +152,21 @@ def _inside(p,ring):
     for (a,b),(c,d) in zip(ring,ring[1:]+ring[:1]):
         if (b>y)!=(d>y) and x<(c-a)*(y-b)/(d-b)+a:inside=not inside
     return inside
+
+
+def segment_hits(a,b,bbox):
+    s,w,n,e=bbox
+    # Liang-Barsky rectangle clipping, including tangencies.
+    t0,t1=0.,1.;dx=b[0]-a[0];dy=b[1]-a[1]
+    for p,q in ((-dx,a[0]-w),(dx,e-a[0]),(-dy,a[1]-s),(dy,n-a[1])):
+        if p==0:
+            if q<0:return False
+        else:
+            t=q/p
+            if p<0:t0=max(t0,t)
+            else:t1=min(t1,t)
+            if t0>t1:return False
+    return True
 
 
 def covered(bbox,shapes):
