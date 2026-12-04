@@ -195,14 +195,24 @@ def car_restriction(tags):
             and any(tags.get(k) for k in ('restriction','restriction:motorcar','restriction:motor_vehicle','restriction:conditional','restriction:motorcar:conditional','restriction:motor_vehicle:conditional')))
 
 
+def routing_element(x):
+    """Compare the same OSM fields used by the compiler and conflict repair."""
+    kind=x.get('type')
+    x={k:x[k] for k in ('type','id','lat','lon','nodes','members') if k in x}|{'tags':x.get('tags',{})}
+    if kind=='node':
+        x['tags']={k:v for k,v in x['tags'].items() if k in ('barrier','access','foot','motorcar','motor_vehicle','vehicle','kerb')}
+        # PBF uses integer nanodegrees; JSON may use another float spelling.
+        for k in ('lat','lon'):
+            if k in x:x[k]=round(x[k],9)
+    return x
+
+
 def compile_network(elements):
     """Compile complete OSM ways; unsupported restrictions fail closed locally."""
     nodes={};ways={};relations={};issues=[]
     for x in elements:
         kind=x.get('type')
-        if kind in ('node','way','relation'):
-            x={k:x[k] for k in ('type','id','lat','lon','nodes','members') if k in x}|{'tags':x.get('tags',{})}
-            if kind=='node':x['tags']={k:v for k,v in x['tags'].items() if k in ('barrier','access','foot','motorcar','motor_vehicle','vehicle','kerb')}
+        if kind in ('node','way','relation'):x=routing_element(x)
         table={'node':nodes,'way':ways,'relation':relations}.get(kind)
         if table is None:continue
         k=x['id']
