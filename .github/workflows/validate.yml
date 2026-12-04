@@ -90,3 +90,61 @@ jobs:
           files=(dist/*.txt)
           (( ${#files[@]} > 0 ))
           gh release create "$RELEASE_TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "MeetUpv2 $RELEASE_TAG" --latest --notes-file "$notes"
+
+  real_graph_comparison:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/benchmark/v0.7.7'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Compare 100 identical real PBF cells
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fL --retry 1 --max-time 120 https://download.geofabrik.de/europe/luxembourg-latest.osm.pbf -o luxembourg.osm.pbf
+          curl -fL --retry 1 --max-time 30 https://download.geofabrik.de/europe/luxembourg.poly -o luxembourg.poly
+          git -C "$GITHUB_WORKSPACE" worktree add --detach "$RUNNER_TEMP/old" v0.7.6
+          cat > extract.py <<'PY'
+          import pickle
+          from pathlib import Path
+          from custom_components.meetup.pbf import PBFIndex
+          from custom_components.meetup.tile_grid import point_tile,tile_bbox
+          idx=PBFIndex(Path("luxembourg.osm.pbf"),Path("index.sqlite"))
+          idx.build()
+          y,x=point_tile((49.72,6.1))
+          keys=sorted(((y+i,x+j) for i in range(-15,16) for j in range(-15,16)),key=lambda k:(abs(k[0]-y)+abs(k[1]-x),k))
+          keys=[k for k in keys if idx.covers(tile_bbox(k))][:100]
+          assert len(keys)==100
+          rows=list(idx.tile_many([tile_bbox(k) for k in keys]))
+          assert len(rows)==100 and all(isinstance(row,tuple) for _,row,_ in rows)
+          with open('cells.pkl','wb') as f:pickle.dump((keys,[e for _,row,_ in rows for e in row]),f)
+          PY
+          cat > compare.py <<'PY'
+          import pickle,time,json,sys,math
+          from custom_components.meetup.csr_graph import compile_network
+          from custom_components.meetup.bounds import OpenIndex
+          from custom_components.meetup.connector import ConnectorGuard
+          from custom_components.meetup.tile_grid import Coverage,distance
+          from custom_components.meetup.snapping import make_source
+          from custom_components.meetup.zone_approach import prepare_target
+          from custom_components.meetup.solver import first_exit_lower
+          with open('cells.pkl','rb') as f:keys,elements=pickle.load(f)
+          start=time.perf_counter();n=compile_network(elements);compile_s=time.perf_counter()-start
+          coverage=Coverage(frozenset(keys))
+          start=time.perf_counter();index=OpenIndex.build(n,coverage);index_s=time.perf_counter()-start
+          start=time.perf_counter();guard=ConnectorGuard(n);guard.permits((49.72,6.1),(49.72005,6.10005));guard_s=time.perf_counter()-start
+          def near(p):
+              return n.car.point(min((i for i in range(len(n.car.osm_id)) if n.car.gps_components[i]>=0),key=lambda i:distance(p,n.car.point(i))))
+          src=make_source(n,guard,near((49.61,6.12)),'car',1.4,100)
+          target=prepare_target(n,guard,near((49.83,6.1)),100)
+          start=time.perf_counter();bound=first_exit_lower(n,index,[src],target,1800.);proof_s=time.perf_counter()-start
+          print('GRAPH_BENCH',json.dumps(dict(version=sys.argv[1],tiles=len(keys),area=coverage.area,elements=len(elements),car_arcs=len(n.car.arc_edge),walk_edges=len(n.walk.edge_len),clean=n.clean,open_car=len(index.car),open_walk=len(index.walk),compile_seconds=compile_s,open_index_seconds=index_s,guard_seconds=guard_s,first_exit_seconds=proof_s,first_exit_lower=bound if math.isfinite(bound) else None)),flush=True)
+          PY
+          PYTHONPATH="$GITHUB_WORKSPACE" python extract.py
+          PYTHONPATH="$RUNNER_TEMP/old" python compare.py 0.7.6
+          PYTHONPATH="$GITHUB_WORKSPACE" python compare.py 0.7.7
