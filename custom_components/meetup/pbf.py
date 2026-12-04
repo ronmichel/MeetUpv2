@@ -230,7 +230,6 @@ def extract_tile(db,bbox,cancel=None):
         found.update((i,nodes[i]) for i in refs&nodes.keys())
         if not refs<=found.keys():raise ValueError('incomplete_extract')
         for i,(ids,t) in decoded.items():
-            if not selected_way(json.loads(t)):continue
             points=[(found[k]['lon'],found[k]['lat']) for k in ids]
             if not any(w<=x<=e and s<=y<=n for x,y in points) and not any(abs(a[0]-b[0])>180 or segment_hits(a,b,bbox) for a,b in zip(points,points[1:])):continue
             ways[i]=way_element(i,ids,t)
@@ -356,10 +355,10 @@ class PBFIndex:
                     if 'barrier' in t:barriers.append((k,a,a,o,o))
                     if len(nodes)>=8192:store()
                 store();del needed_ids
-                cursor=db.execute('select id,refs from ways')
+                cursor=db.execute('select id,refs,tags from ways')
                 while batch:=cursor.fetchmany(128):
                     if cancel:cancel()
-                    decoded=[(i,set(unpack_refs(r))) for i,r in batch]
+                    decoded=[(i,set(unpack_refs(r))) for i,r,t in batch if selected_way(json.loads(t))]
                     found={i:(coord(a),coord(o)) for i,a,o in rows_for(db,'nodes',{n for _,refs in decoded for n in refs},cancel=cancel,columns='id,lat,lon')}
                     good=[];bad=[]
                     for i,refs in decoded:

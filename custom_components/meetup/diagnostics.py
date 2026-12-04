@@ -1,5 +1,6 @@
 """Strict diagnostic allowlist. No source IDs, coordinates, keys, URLs or paths."""
 from math import isfinite
+from contextlib import nullcontext
 from .presentation import TRAFFIC_ERRORS,STATUS_OPTIONS
 
 _NUMBERS=frozenset(('travel_seconds','lower_bound_seconds','conditional_lower_seconds','conditional_gap_seconds','optimality_gap_seconds','traffic_lower_seconds','traffic_upper_seconds','traffic_model_gap_seconds','traffic_requests','loaded_tiles','missing_tiles','search_area_km2','settled_phase1','settled_phase2','grid_cells','uncertainty_scenarios','uncertainty_solves','time_uncertainty_seconds','meeting_accuracy_m','grouped_route_gap_seconds','graph_outside_lower_seconds','outside_lower_seconds','optimal_time_uncertainty_seconds'))
@@ -43,8 +44,10 @@ def safe_result(data):
 
 
 def acquisition_details(engine):
-    pool=getattr(getattr(engine,'provider',None),'overpass',None)
-    return {'cached_tiles':len(getattr(engine,'records',{})),'overpass_attempts':pool.recent_attempts() if hasattr(pool,'recent_attempts') else []}
+    provider=getattr(engine,'provider',None);pool=getattr(provider,'overpass',None);disk=getattr(provider,'disk',None)
+    with disk.lock if disk is not None else nullcontext():
+        cached=sum(1 for _ in disk.root.glob('*.json.gz')) if disk is not None else 0
+    return {'cached_tiles':cached,'overpass_attempts':pool.recent_attempts() if hasattr(pool,'recent_attempts') else []}
 
 
 async def async_get_config_entry_diagnostics(hass,entry):
@@ -57,4 +60,5 @@ async def async_get_config_entry_diagnostics(hass,entry):
     engine=getattr(coordinator,'_engine',None)
     configured=config['local_pbf_configured']
     state=await hass.async_add_executor_job(pbf_status,engine,configured) if configured and engine is not None else pbf_status(None,configured)
-    return {'configuration':config,'result':safe_result(coordinator.data),'pbf_status':state,**acquisition_details(engine)}
+    details=await hass.async_add_executor_job(acquisition_details,engine) if engine is not None else acquisition_details(None)
+    return {'configuration':config,'result':safe_result(coordinator.data),'pbf_status':state,**details}
