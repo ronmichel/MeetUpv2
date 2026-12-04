@@ -29,7 +29,9 @@ class Response(BytesIO):
 
 def test_rectangle_and_connected_corridor():
     keys = tuple((Y+i, X+j) for i in range(3) for j in range(4))
-    assert list(tile_clusters(keys)) == [keys]
+    groups=list(tile_clusters(keys))
+    assert len(groups)==3 and all(len(g)==4 for g in groups)
+    assert set(k for group in groups for k in group)==set(keys)
     assert set(k for group in tile_clusters(keys+((Y, X+30),)) for k in group) == set(keys+((Y, X+30),))
     points = ((47.97, 11.35), (48.15, 11.58))
     cells = set(corridor(points))
@@ -144,7 +146,9 @@ def test_query_filters_and_obstacle_exception(tmp_path,monkeypatch):
     pool.fetch_batch(KEYS)
     query=seen[0]
     assert 'rel(bw.hw)' in query and 'out body qt' in query
-    assert '[motorroad=yes]' in query and 'node[barrier]' in query
+    assert 'way[highway](' in query and 'way[barrier](' in query and 'node[barrier]' in query
+    assert 'way[highway~' not in query and 'node.n[~' not in query
+    assert 'node.n[barrier];node.n[access];' in query
     assert all(overpass.selected_way({'highway':k}) for k in set(ROADS)|FOOT)
     assert all(overpass.selected_way({'barrier':k}) for k in BARRIERS)
     assert overpass.selected_way({'highway':'construction','motorroad':'yes'})
@@ -162,7 +166,8 @@ def test_corridor_wrap_and_ranked_center_rectangle():
                 reached.add(k);todo.append(k)
     assert reached==cells and point_tile(points[1]) in reached
     keys=((Y,X),(Y,X-2),(Y,X-1),(Y,X+1),(Y,X+2))
-    assert list(tile_clusters(keys))==[keys]
+    groups=list(tile_clusters(keys))
+    assert len(groups)==2 and groups[0][0]==keys[0] and set().union(*map(set,groups))==set(keys)
 
 
 def test_bounded_gzip_decoded_size(tmp_path,monkeypatch):
@@ -293,13 +298,13 @@ def test_cooldown_does_not_block_healthy_host(tmp_path,monkeypatch):
     assert not pool.inflight
 
 
-def test_diagonal_two_rectangles_and_disk_only_bycatch(tmp_path,monkeypatch):
+def test_diagonal_compact_rectangles_and_disk_only_bycatch(tmp_path,monkeypatch):
     from custom_components.meetup.tile_grid import rectangle
     keys=tuple((Y+i//2,X+(i+1)//2) for i in range(12))
     groups=list(tile_clusters(keys))
-    assert len(groups)==2 and all(len(rectangle(g))<=12 for g in groups)
+    assert len(groups)==4 and all(len(rectangle(g))<=4 for g in groups)
     cells=[set(rectangle(g)) for g in groups]
-    assert not cells[0]&cells[1]
+    assert sum(map(len,cells))==len(set.union(*cells))
     extras=set.union(*cells)-set(keys)
     assert extras
     disk=TileDisk(tmp_path)
@@ -317,11 +322,11 @@ def test_diagonal_two_rectangles_and_disk_only_bycatch(tmp_path,monkeypatch):
     rows=provider.get_many(keys)
     assert tuple(k for k,_,_ in rows)==keys
     assert all(r is not None and error is None for _,r,error in rows)
-    assert len(calls)==2
+    assert len(calls)==4
     assert all(disk.read(k) is not None for k in extras)
     assert all(disk.path(k).read_bytes()==v for k,v in original.items())
     assert all(r is not None for _,r,_ in provider.get_many(sorted(extras-set(keep))))
-    assert len(calls)==2
+    assert len(calls)==4
 
 
 @pytest.mark.parametrize('delta',[-1,0,1])
@@ -354,7 +359,7 @@ def test_single_tile_504_cooldown(tmp_path,monkeypatch):
     def request(req,**kw):raise HTTPError(req.full_url,504,'timeout',{},BytesIO())
     monkeypatch.setattr(overpass,'urlopen',request)
     pool=overpass.OverpassPool(URLS[:1],overpass.Budget(tmp_path/'budget.json'))
-    with pytest.raises(overpass.FetchDeferred,match='response_limit'):pool.fetch_batch((KEY,))
+    with pytest.raises(overpass.FetchDeferred,match='overpass_unavailable'):pool.fetch_batch((KEY,))
     with pytest.raises(overpass.FetchDeferred,match='overpass_cooldown'):pool.fetch_batch((KEY,))
 
 
@@ -372,3 +377,49 @@ def test_slicing_prefilter_keeps_dateline_and_skips_distant_segments(monkeypatch
     rows=overpass.slice_tiles(data,(east,west))
     assert all({e['id'] for e in row}=={1,2,10} for row in rows.values())
     assert not calls # inside endpoints are sufficient; distant segments are skipped
+
+
+@pytest.mark.parametrize('failure',['502','504','timeout','remark','json','size'])
+def test_recursive_split_to_single_with_mirror_failover(tmp_path,monkeypatch,failure):
+    from urllib.parse import parse_qs
+    from custom_components.meetup.tile_grid import cluster_bbox
+    keys=tuple((Y,X+i) for i in range(4))
+    boxes={','.join(f'{v:.10f}' for v in cluster_bbox((k,))):k for k in keys}
+    calls=[]
+    def request(req,**kw):
+        query=parse_qs(req.data.decode())['data'][0]
+        calls.append((req.full_url,query))
+        if any(f'way[highway]({box})' in query for box in boxes):
+            return Response(b'{"elements":[]}')
+        if failure in ('502','504'):raise HTTPError(req.full_url,int(failure),'gateway',{},BytesIO())
+        if failure=='timeout':raise TimeoutError('secret query')
+        if failure=='remark':return Response(b'{"elements":[],"remark":"runtime error: Query timed out"}')
+        if failure=='size':return Response(gzip.compress(b' '*2048),'gzip')
+        return Response(b'<html>secret query</html>')
+    monkeypatch.setattr(overpass,'urlopen',request)
+    pool=overpass.OverpassPool(URLS,overpass.Budget(tmp_path/'budget.json'))
+    pool.max_response=1024
+    provider=TileProvider(TileDisk(tmp_path),pool)
+    rows=provider.get_many(keys)
+    assert all(r is not None and error is None for _,r,error in rows)
+    assert len(calls)==10 # 3 failed multi-tile groups x 2 mirrors, then 4 singletons
+    assert calls[0][0]==URLS[0] and calls[1][0]==URLS[1]
+    assert pool._state()=={} and all(provider.disk.read(k) is not None for k in keys)
+    assert not pool.inflight
+
+
+def test_zero_byte_failures_release_request_reservation(tmp_path):
+    budget=overpass.Budget(tmp_path/'budget.json',1,100)
+    for _ in range(3):budget.settle(budget.reserve(10),0)
+    assert json.loads(budget.path.read_text())==[]
+    budget.settle(budget.reserve(10),5)
+    with pytest.raises(overpass.FetchDeferred,match='request_budget'):budget.reserve(1)
+
+
+def test_backoff_cap_and_retry_after(tmp_path,monkeypatch):
+    monkeypatch.setattr(overpass.time,'time',lambda:100000.)
+    pool=overpass.OverpassPool(URLS[:1],overpass.Budget(tmp_path/'budget.json'))
+    for _ in range(10):pool._mark(URLS[0],30)
+    assert next(iter(pool._state().values()))[0]==100300.
+    pool._mark(URLS[0],600)
+    assert next(iter(pool._state().values()))[0]==100600.

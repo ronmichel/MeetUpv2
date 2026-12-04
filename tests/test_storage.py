@@ -179,7 +179,7 @@ def test_overpass_429_does_not_consume_download_budget_before_fallback(tmp_path,
     pool=overpass.OverpassPool(urls,budget)
     assert pool.tile((0,0,1,1))==[] and seen==urls
     rows=json.loads(budget.path.read_text())
-    assert len(rows)==2 and sum(x[1] for x in rows)==len(b'{"elements":[]}')
+    assert len(rows)==1 and sum(x[1] for x in rows)==len(b'{"elements":[]}')
 
 
 def test_conflicting_tiles_are_repaired_with_cooldown(tmp_path):
@@ -306,3 +306,12 @@ def test_pbf_filters_only_irrelevant_restrictions_and_preserves_fail_closed(tmp_
     assert car_restriction({'type':'restriction','restriction:motor_vehicle':'only_right_turn'})
     path.write_bytes(blob(b'OSMData',block([bicycle,exempt,real])))
     with pytest.raises(ValueError,match='incomplete_restriction_members'):list(idx.tile((.4,.4,.6,.6)))
+
+
+def test_way_conflict_ignores_only_nonrouting_tags():
+    from custom_components.meetup.csr_graph import compile_network
+    raw=osm([xy(0),xy(100)],[((1,2),{'maxspeed':'36','name':'A'})])
+    way=next(x for x in raw if x['type']=='way')
+    assert compile_network([*raw,{**way,'tags':{**way['tags'],'name':'B','surface':'asphalt'}}]).clean
+    for tags in ({'maxspeed':'10'},{'access':'private'},{'oneway':'yes'},{'motorroad':'yes'},{'parking:left':'no_stopping'}):
+        assert not compile_network([*raw,{**way,'tags':{**way['tags'],**tags}}]).clean
