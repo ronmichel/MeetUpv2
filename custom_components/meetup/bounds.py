@@ -6,7 +6,8 @@ certificate from a selected snap/finite transfer model alone.
 """
 from dataclasses import dataclass
 from bisect import bisect_right
-from math import inf,ceil,isfinite,radians,cos,floor,sqrt
+from math import inf,ceil,isfinite,radians,cos,floor,sqrt,sin
+from itertools import combinations
 from .tile_grid import CAR_CAP,R,N,SAFETY,distance,interpolate,strictly_covered,point_tile,tile_bbox,vector
 from .csr_graph import row
 
@@ -17,7 +18,18 @@ def speed_caps(sources):return tuple(s.walking_mps if s.mode=='walking' else CAR
 def physical_lower(sources,target=None,free_radii=None):
     caps=speed_caps(sources);free=tuple(s.free_radius for s in sources) if free_radii is None else free_radii
     if target is not None:return max(max(0.,distance(s.point,target.point)-r)/v for s,r,v in zip(sources,free,caps))*(1-1e-9)
-    return max((max(0.,distance(a.point,b.point)-free[i]-free[j])/(caps[i]+caps[j]) for i,a in enumerate(sources) for j,b in enumerate(sources) if i<j),default=0.)*(1-1e-9)
+    lower=max((max(0.,distance(a.point,b.point)-free[i]-free[j])/(caps[i]+caps[j]) for i,a in enumerate(sources) for j,b in enumerate(sources) if i<j),default=0.)*(1-1e-9)
+    chords={(i,j):max(0.,2*R*sin(distance(a.point,b.point)/(2*R))-.01)**2 for i,a in enumerate(sources) for j,b in enumerate(sources) if i<j}
+    for count in range(3,len(sources)+1):
+        for ids in combinations(range(len(sources)),count):
+            for power in (0,1,2):
+                raw=[(min(caps[i] for i in ids)/caps[j])**power for j in ids];w=[x/sum(raw) for x in raw]
+                radii=[free[i]+.01 for i in ids]
+                c=sum(w[a]*w[b]*chords[i,j] for a,i in enumerate(ids) for b,j in enumerate(ids) if a<b)-sum(q*r*r for q,r in zip(w,radii))
+                if c<=0:continue
+                a=sum(q*caps[i]**2 for i,q in zip(ids,w));b=sum(q*caps[i]*r for i,q,r in zip(ids,w,radii))
+                lower=max(lower,c/(sqrt(b*b+a*c)+b)-.01/min(caps))
+    return lower
 
 
 def via_lower(sources,caps,free,target,p,radius=0.,*,per_source=False):

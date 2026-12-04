@@ -251,7 +251,7 @@ def extract_tile(db,bbox,cancel=None):
 
 
 class PBFIndex:
-    SCHEMA=6
+    SCHEMA=7
     _lock=Lock()
     _building=set()
     _retry={}

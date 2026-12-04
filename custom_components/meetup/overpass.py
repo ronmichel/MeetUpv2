@@ -12,7 +12,7 @@ from datetime import timezone
 import gzip,io,json,time,zlib,logging
 from .tiles import atomic_write,canonical
 from .tile_grid import cluster_bbox,tile_bbox,segment_hits
-from .csr_graph import HIGHWAYS,selected_way,routing_element
+from .csr_graph import HIGHWAYS,selected_way,routing_element,_NODE_TAGS
 _LOGGER=logging.getLogger(__name__)
 
 
@@ -104,9 +104,9 @@ class OverpassPool:
         query=(
                f'way[highway]({box})->.hw;'
                f'way[barrier]({box})->.bar;'
-               'rel(bw.hw)[type~"^restriction(:motorcar|:motor_vehicle)?$"]->.r;'
+               'rel(bw.hw)[type~"^restriction(:motorcar|:motor_vehicle|:vehicle)?$"]->.r;'
                '(.hw;.bar;.r;way(r.r););out body qt;>;node._->.n;'
-               f'(node.n[barrier];node.n[access];node.n[foot];node.n[motorcar];node.n[motor_vehicle];node.n[vehicle];node.n[kerb];node[barrier]({box});)->.tagged;'
+               '('+''.join(f'node.n["{k}"];' for k in sorted(_NODE_TAGS))+f'node[barrier]({box});)->.tagged;'
                '.tagged out body qt;(.n;- .tagged;);out skel qt;')
         failed=busy=False;attempted=set();split=[]
         for endpoint in self.endpoints:

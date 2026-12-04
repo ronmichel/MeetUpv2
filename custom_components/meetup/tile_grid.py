@@ -5,7 +5,7 @@ from math import asin, atan, atan2, cos, degrees, floor, hypot, pi, radians, sin
 R=6371008.8
 N=8192
 SAFETY=2.0
-CACHE_SCHEMA='xyz13-v3'
+CACHE_SCHEMA='xyz13-v4'
 CAR_CAP=160/3.6
 
 def vector(p):
