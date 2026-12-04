@@ -102,7 +102,7 @@ class OverpassPool:
                 failures=min(10,state.get(endpoint,[0,0])[1]+1)
                 state[endpoint]=[time.time()+max(delay,min(3600,30*2**(failures-1))),failures]
             atomic_write(self.state_path,canonical(state))
-    def tile(self,bbox,*,cancel=None,deadline=None):
+    def tile(self,bbox,*,cancel=None,deadline=None,backoff_504=False):
         box=','.join(f'{x:.10f}' for x in bbox)
         # Full way + all node references, and all turn relations touching
         # selected ways. Include restriction member ways and barriers.
@@ -141,8 +141,8 @@ class OverpassPool:
                     encoding=headers.get('Content-Encoding','').lower()
                     length=headers.get('Content-Length')
                     length=int(length) if length and length.isdigit() else None
-                    wire_limit=self.max_response+(65536 if encoding=='gzip' else 0)
-                    if length is not None and length>wire_limit:raise FetchDeferred('response_limit')
+                    wire_limit=self.max_response+(65536 if encoding=='gzip' else 1)
+                    if length is not None and length>wire_limit-(encoding!='gzip'):raise FetchDeferred('response_limit')
                     if length is not None:wire_limit=length
                     while length is None or len(raw)<length:
                         if cancel:cancel()
@@ -175,7 +175,9 @@ class OverpassPool:
                 code=exc.code
                 if code==400:
                     exc.close();raise FetchDeferred('overpass_query_error') from exc
-                if code==504:oversized=True
+                if code==504:
+                    oversized=True
+                    if backoff_504:self._mark(endpoint,retry_after((exc.headers or {}).get('Retry-After')))
                 else:self._mark(endpoint,retry_after((exc.headers or {}).get('Retry-After')))
                 failed=True;exc.close()
             except FetchDeferred:raise
@@ -188,8 +190,8 @@ class OverpassPool:
                     finally:self.inflight.discard(host)
         raise FetchDeferred('overpass_busy' if busy else 'response_limit' if oversized else 'overpass_unavailable' if failed else 'overpass_cooldown')
 
-    def fetch_batch(self,keys,*,cancel=None,deadline=None):
-        data=self.tile(cluster_bbox(keys),cancel=cancel,deadline=deadline)
+    def fetch_batch(self,keys,*,cancel=None,deadline=None,retry=False):
+        data=self.tile(cluster_bbox(keys),cancel=cancel,deadline=deadline,backoff_504=retry or len(keys)==1)
         try:return slice_tiles(data,keys)
         except (KeyError,TypeError) as exc:raise FetchDeferred('incomplete_overpass_response') from exc
 
@@ -209,6 +211,11 @@ def slice_tiles(elements,keys):
     # Index relation member ways once; every tile uses the same closure rule.
     members={i:{m['ref'] for m in r['members'] if m['type']=='way'} for i,r in relations.items()}
     if any(not ids<=ways.keys() for ids in members.values()):raise FetchDeferred('incomplete_overpass_response')
+    candidates={}
+    for i,points in geometry.items():
+        if points and selected_way(ways[i].get('tags',{})):
+            xs,ys=zip(*points);candidates[i]=(min(xs),max(xs),min(ys),max(ys))
+    barrier_nodes=[(i,coords[i]) for i,node in nodes.items() if 'barrier' in node.get('tags',{})]
     output={}
     for key in keys:
         box=tile_bbox(key);s,w,n,e=box
@@ -217,15 +224,17 @@ def slice_tiles(elements,keys):
             if abs(a[0]-b[0])<=180:return segment_hits(a,b,box)
             if a[0]>b[0]:a,b=b,a
             return segment_hits((a[0]+360,a[1]),b,box) or segment_hits(a,(b[0]-360,b[1]),box)
-        selected={i for i,points in geometry.items()
-                  if selected_way(ways[i].get('tags',{}))
-                  and (any(map(inside,points)) or any(hits(a,b) for a,b in zip(points,points[1:])))}
+        selected=set()
+        for i,(lo,hi,bot,top) in candidates.items():
+            if top<s or bot>n or (hi-lo<=180 and (hi<w or lo>e)):continue
+            points=geometry[i]
+            if any(map(inside,points)) or any(hits(a,b) for a,b in zip(points,points[1:])):selected.add(i)
         highways={i for i in selected if ways[i].get('tags',{}).get('highway') in HIGHWAYS}
         rels={i for i,ids in members.items() if ids&highways}
         refs={m['ref'] for i in rels for m in relations[i]['members'] if m['type']=='node'}
         selected.update(*(members[i] for i in rels))
         refs.update(n for i in selected for n in ways[i]['nodes'])
-        refs.update(i for i,p in coords.items() if inside(p) and 'barrier' in nodes[i].get('tags',{}))
+        refs.update(i for i,p in barrier_nodes if inside(p))
         if not refs<=nodes.keys():raise FetchDeferred('incomplete_overpass_response')
         output[key]=tuple([nodes[i] for i in sorted(refs)]+[ways[i] for i in sorted(selected)]+[relations[i] for i in sorted(rels)])
     return output
