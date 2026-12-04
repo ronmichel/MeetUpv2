@@ -95,6 +95,11 @@ def test_gps_age_zone_and_draft_snapshot(monkeypatch):
     c.count=2;c.slots=('person.a','zone.home',UNASSIGNED,UNASSIGNED);c.modes=('walking',)*4;c.speeds=(5.,)*4;c.traffic=(False,)*4
     c.settings={'max_gps_age_seconds':60}
     assert c.source_position(0) is not None and c.source_position(0,check_age=True) is None
+    states['person.a'].last_reported=None
+    assert c.source_position(0,check_age=True) is None
+    states['person.a'].last_updated=datetime.now(timezone.utc)
+    assert c.source_position(0,check_age=True) is not None
+    states['person.a'].last_updated=old
     assert c.source_position(1,check_age=True).stationary
     assert c.snapshot() is None and c.waiting()['gps_stale_sources']==['person.a']
     c.settings['max_gps_age_seconds']=0
@@ -204,6 +209,15 @@ def test_source_tracker_is_live_without_routing_and_rebinds(monkeypatch):
     assert tracker._attr_unique_id==uid
     for fn in tracker.removers:fn()
     assert not listeners
+    states['person.c']=state('C',50.,'/c.png')
+    for key,value in states.items():value.entity_id=key;value.domain='person'
+    c.slots=('person.a','person.b','person.c',UNASSIGNED)
+    c.hass.states.async_all=lambda:list(states.values())
+    entities.er.async_get=lambda hass:SimpleNamespace(async_get=lambda key:None)
+    source=entities.SlotSelect(c,0,'sources')
+    assert 'person.c' in source.options and 'person.b' not in source.options
+    c.count=3
+    assert 'person.c' not in source.options
 
 
 def test_stationary_incomplete_traffic_resumes_acquisition(monkeypatch):
@@ -227,3 +241,71 @@ def test_stationary_incomplete_traffic_resumes_acquisition(monkeypatch):
             await c._async_update_data()
         assert calls==[False]*4
     asyncio.run(run())
+
+
+def test_active_slot_claims_inactive_source_without_losing_preferences(monkeypatch):
+    from custom_components.meetup.presentation import slot_settings,UNASSIGNED
+    module=load_coordinator(monkeypatch)
+    c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
+    settings=slot_settings(dict(sources=['person.a','person.b','person.c','person.d'],source_count=2,modes=['walking','car','taxi','stationary'],speeds=[5,4,3,2],traffic=[False,True,True,False]))
+    c.entry=SimpleNamespace(data=settings,options={},entry_id='entry')
+    c.settings=settings;c.slots=tuple(settings['sources']);c.count=2;c.modes=tuple(settings['modes']);c.speeds=tuple(settings['speeds']);c.traffic=tuple(settings['traffic'])
+    c._last_input=None;c._generation=0;c._event=module.Event();c._closed=False
+    c.bind_sources=lambda:None;c.sync_visibility=lambda:None
+    c.async_set_updated_data=lambda data:setattr(c,'data',data)
+    async def refresh():pass
+    c.async_request_refresh=refresh
+    def persist(entry,options):entry.options=options
+    c.hass=SimpleNamespace(config_entries=SimpleNamespace(async_update_entry=persist))
+    er=ModuleType('homeassistant.helpers.entity_registry')
+    er.async_get=lambda hass:SimpleNamespace(async_get=lambda key:None)
+    monkeypatch.setitem(sys.modules,er.__name__,er)
+    monkeypatch.setattr(sys.modules['homeassistant.helpers'],'entity_registry',er,raising=False)
+    async def run():
+        await c.update_slot('sources',1,'person.c')
+        assert c.slots==('person.a','person.c',UNASSIGNED,'person.d')
+        assert c.entry.options['sources']==list(c.slots)
+        assert c.modes[2]=='taxi' and c.speeds[2]==3 and c.traffic[2]
+        await c.update_count(4)
+        assert c.data['status']=='waiting_for_sources'
+        assert c.slots[2]==UNASSIGNED and c.slots[3]=='person.d'
+        import pytest
+        with pytest.raises(ValueError):await c.update_slot('sources',0,'person.c')
+        assert c.slots==('person.a','person.c',UNASSIGNED,'person.d')
+    asyncio.run(run())
+
+
+def test_idle_refresh_ignores_dormant_traffic_switches(monkeypatch):
+    module=load_coordinator(monkeypatch)
+    c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
+    snapshot=((Position(xy(0),'walking',1.4,5.),Position(xy(100),'stationary',1.4,0.,True)),(True,True))
+    c._last_input=snapshot;c._last_calculated=monotonic();c._generation=0;c._closed=False;c.slots=('a','b');c.count=2
+    c._engine_lock=RLock();c.settings={'traffic_refresh_stationary':True}
+    c.data=dict(route_available=True,search_pending=False,travel_seconds=100.,individual_seconds=[100.,0.],traffic_data_incomplete=True)
+    c.snapshot=lambda:snapshot
+    def forbidden(*args,**kw):raise AssertionError('dormant traffic triggered a calculation')
+    c._engine=SimpleNamespace(calculate=forbidden)
+    c.hass=SimpleNamespace(async_add_executor_job=forbidden)
+    assert asyncio.run(c._async_update_data())['travel_seconds']==100.
+
+
+def test_setup_activates_selected_sources_without_reducing_requested_count(monkeypatch):
+    load_coordinator(monkeypatch)
+    class ConfigFlow:
+        def __init_subclass__(cls,**kwargs):super().__init_subclass__()
+    ce=ModuleType('homeassistant.config_entries')
+    ce.ConfigFlow=ConfigFlow;ce.OptionsFlow=object
+    for name,value in [('homeassistant.config_entries',ce),('voluptuous',ModuleType('voluptuous')),('homeassistant.helpers.selector',ModuleType('homeassistant.helpers.selector')),('homeassistant.helpers.entity_registry',ModuleType('homeassistant.helpers.entity_registry'))]:
+        monkeypatch.setitem(sys.modules,name,value)
+    monkeypatch.setattr(sys.modules['homeassistant'],'config_entries',ce,raising=False)
+    for name in ('selector','entity_registry'):
+        monkeypatch.setattr(sys.modules['homeassistant.helpers'],name,sys.modules['homeassistant.helpers.'+name],raising=False)
+    path=Path(__file__).resolve().parents[1]/'custom_components/meetup/config_flow.py'
+    spec=importlib.util.spec_from_file_location('custom_components.meetup._offline_config_flow',path)
+    flow_module=importlib.util.module_from_spec(spec);spec.loader.exec_module(flow_module)
+    flow_module.error=lambda *args:None
+    flow=flow_module.MeetUpConfigFlow();flow.hass=object()
+    flow.async_create_entry=lambda **kw:kw['data']
+    for requested,selected,expected in [(2,3,3),(2,4,4),(4,2,4),(3,0,3)]:
+        result=asyncio.run(flow.async_step_user({'source_count':requested,'sources':[f'person.p{i}' for i in range(selected)]}))
+        assert result['source_count']==expected and len(result['sources'])==4
