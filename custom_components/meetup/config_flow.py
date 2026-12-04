@@ -11,33 +11,34 @@ from homeassistant.helpers import entity_registry as er
 def schema(defaults=None,*,setup=True):
     d=defaults or {}
     def opt(key,value):return vol.Optional(key,default=d.get(key,value))
-    sources={vol.Optional('sources',default=d.get('sources',[])):selector.EntitySelector(selector.EntitySelectorConfig(domain=['person','device_tracker','zone'],multiple=True)),opt('source_count',2):vol.All(vol.Coerce(int),vol.Range(min=2,max=4))} if setup else {}
+    def box(lo,hi,step=1):return selector.NumberSelector(selector.NumberSelectorConfig(min=lo,max=hi,step=step,mode=selector.NumberSelectorMode.BOX))
+    sources={opt('sources',[]):selector.EntitySelector(selector.EntitySelectorConfig(domain=['person','device_tracker','zone'],multiple=True))} if setup else {}
     return vol.Schema({**sources,
-        opt('max_snap',100):vol.All(vol.Coerce(float),vol.Range(min=1,max=1000)),
-        opt('car_gps_recovery_m',500):vol.All(vol.Coerce(float),vol.Range(min=0,max=2000)),
-        opt('target_recovery_m',500):vol.All(vol.Coerce(float),vol.Range(min=0,max=2000)),
-        opt('optimization_tolerance',10):vol.All(vol.Coerce(float),vol.Range(min=0,max=300)),
-        opt('max_area',400):vol.All(vol.Coerce(float),vol.Range(min=1,max=4096)),
-        opt('refresh_seconds',15):vol.All(vol.Coerce(int),vol.Range(min=5,max=3600)),
-        opt('max_gps_age_seconds',0):vol.All(vol.Coerce(int),vol.Range(min=0,max=86400)),
-        opt('slow_log_seconds',30):vol.All(vol.Coerce(int),vol.Range(min=0,max=3600)),
-        opt('movement_m',5):vol.All(vol.Coerce(float),vol.Range(min=0,max=100)),
+        opt('max_snap',100):box(1,1000,'any'),
+        opt('car_gps_recovery_m',500):box(0,2000,'any'),
+        opt('target_recovery_m',500):box(0,2000,'any'),
+        opt('optimization_tolerance',10):box(0,300,'any'),
+        opt('max_area',400):box(1,4096,'any'),
+        opt('refresh_seconds',15):box(5,3600),
+        opt('max_gps_age_seconds',0):box(0,86400),
+        opt('slow_log_seconds',30):box(0,3600),
+        opt('movement_m',5):box(0,100,'any'),
         opt('pbf_path',''):str,opt('pbf_coverage',''):str,opt('pbf_index_dir',''):str,
-        opt('cache_days',7):vol.All(vol.Coerce(int),vol.Range(min=1,max=90)),
-        opt('cache_max_mib',256):vol.All(vol.Coerce(int),vol.Range(min=16,max=16384)),
-        opt('max_response_mib',10):vol.All(vol.Coerce(int),vol.Range(min=1,max=256)),
+        opt('cache_days',7):box(1,90),
+        opt('cache_max_mib',256):box(16,16384),
+        opt('max_response_mib',10):box(1,256),
         opt('overpass_url','https://overpass-api.de/api/interpreter'):str,opt('overpass_fallbacks','auto'):str,
         opt('tomtom_key',''):selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
-        opt('overpass_requests',24):vol.All(vol.Coerce(int),vol.Range(min=1,max=10000)),
-        opt('overpass_bytes',10485760):vol.All(vol.Coerce(int),vol.Range(min=1,max=10000000000)),
-        opt('traffic_zoom',13):vol.All(vol.Coerce(int),vol.Range(min=12,max=14)),
+        opt('overpass_requests',24):box(1,10000),
+        opt('overpass_bytes',10485760):box(1,10000000000),
+        opt('traffic_zoom',13):box(12,14),
         opt('traffic_strategy','vector'):vol.In(('vector','hybrid','raster_first','raster')),
-        opt('traffic_vector_limit',190000):vol.All(vol.Coerce(int),vol.Range(min=0,max=1000000)),
-        opt('traffic_raster_limit',190000):vol.All(vol.Coerce(int),vol.Range(min=0,max=1000000)),
-        opt('traffic_reset_day',1):vol.All(vol.Coerce(int),vol.Range(min=1,max=28)),
-        opt('traffic_ttl',300):vol.All(vol.Coerce(int),vol.Range(min=60,max=300)),
+        opt('traffic_vector_limit',190000):box(0,1000000),
+        opt('traffic_raster_limit',190000):box(0,1000000),
+        opt('traffic_reset_day',1):box(1,28),
+        opt('traffic_ttl',300):box(60,300),
         opt('traffic_refresh_stationary',False):bool,
-        opt('traffic_geometry_cache_mib',16):vol.All(vol.Coerce(int),vol.Range(min=0,max=128)),
+        opt('traffic_geometry_cache_mib',16):box(0,128),
     })
 
 
@@ -62,10 +63,12 @@ def error(data,hass,exclude=None):
 class MeetUpConfigFlow(config_entries.ConfigFlow,domain=DOMAIN):
     VERSION=1
     async def async_step_user(self,user_input=None):
+        if user_input is not None:
+            sources=[s for s in (user_input.get('sources') or ()) if s and s!=UNASSIGNED]
+            user_input={**user_input,'sources':sources,'source_count':max(2,len(sources))}
         problem=error(user_input,self.hass) if user_input is not None else None
         if user_input is not None and not problem:
-            assigned=sum(s!=UNASSIGNED for s in user_input.get('sources',()))
-            user_input=slot_settings({**user_input,'source_count':max(int(user_input.get('source_count',2)),assigned)})
+            user_input=slot_settings(user_input)
             return self.async_create_entry(title='MeetUp',data=user_input)
         return self.async_show_form(step_id='user',data_schema=schema(user_input),errors={'base':problem} if problem else {})
     @staticmethod

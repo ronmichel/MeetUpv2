@@ -303,7 +303,7 @@ def test_idle_refresh_ignores_dormant_traffic_switches(monkeypatch):
     assert asyncio.run(c._async_update_data())['travel_seconds']==100.
 
 
-def test_setup_activates_selected_sources_without_reducing_requested_count(monkeypatch):
+def test_setup_counts_only_selected_sources(monkeypatch):
     load_coordinator(monkeypatch)
     class ConfigFlow:
         def __init_subclass__(cls,**kwargs):super().__init_subclass__()
@@ -320,6 +320,7 @@ def test_setup_activates_selected_sources_without_reducing_requested_count(monke
     flow_module.error=lambda *args:None
     flow=flow_module.MeetUpConfigFlow();flow.hass=object()
     flow.async_create_entry=lambda **kw:kw['data']
-    for requested,selected,expected in [(2,3,3),(2,4,4),(4,2,4),(3,0,3)]:
-        result=asyncio.run(flow.async_step_user({'source_count':requested,'sources':[f'person.p{i}' for i in range(selected)]}))
+    for sources,expected in [([],2),(['person.a',None,''],2),(['person.a','person.b',None,'person.c'],3),(['person.a','person.b','person.c','person.d'],4),(['person.a','__unassigned__',None],2)]:
+        result=asyncio.run(flow.async_step_user({'sources':sources}))
         assert result['source_count']==expected and len(result['sources'])==4
+        assert [x for x in result['sources'] if x!='__unassigned__']==[x for x in sources if x and x!='__unassigned__']
