@@ -31,7 +31,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
     def __init__(self,hass,entry):
         self.entry=entry;self.settings=slot_settings({**entry.data,**entry.options});self.slots=tuple(self.settings['sources']);self.count=self.settings['source_count']
         self.modes=tuple(self.settings['modes']);self.speeds=tuple(self.settings['speeds']);self.traffic=tuple(self.settings['traffic'])
-        self._closed=False;self._event=Event();self._engine=None;self._generation=0;self._last_input=None;self._last_calculated=0.;self._engine_lock=RLock();self._unsub_sources=None
+        self._closed=False;self._event=Event();self._engine=None;self._generation=0;self._last_input=None;self._last_calculated=0.;self._failure_log={};self._engine_lock=RLock();self._unsub_sources=None
         super().__init__(hass,_LOGGER,name='MeetUpv2',update_interval=timedelta(seconds=max(5,int(self.settings.get('refresh_seconds',15)))),config_entry=entry)
     def cancel(self):self._generation+=1;self._event.set()
     @callback
@@ -155,7 +155,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         def calculate(snapshot,cache_only,traffic_cache_only=False):
             with self._engine_lock:
                 threshold=float(self.settings.get('slow_log_seconds',30))
-                return run_logged(lambda:Path(self.hass.config.path('meetup/slow-logs')),engine.calculate,*snapshot,threshold=threshold,pbf_state=lambda:pbf_status(engine,bool(self.settings.get('pbf_path'))),radius=float(self.settings.get('max_snap',100)),car_recovery=float(self.settings.get('car_gps_recovery_m',500)),target_recovery=float(self.settings.get('target_recovery_m',500)),max_area=float(self.settings.get('max_area',600)),tolerance=float(self.settings.get('optimization_tolerance',10)),cache_only=cache_only,cancel=check,source_ids=source_ids,traffic_cache_only=traffic_cache_only)
+                return run_logged(lambda:Path(self.hass.config.path('meetup/slow-logs')),engine.calculate,*snapshot,threshold=threshold,failure_state=self.__dict__.setdefault('_failure_log',{}),pbf_state=lambda:pbf_status(engine,bool(self.settings.get('pbf_path'))),radius=float(self.settings.get('max_snap',100)),car_recovery=float(self.settings.get('car_gps_recovery_m',500)),target_recovery=float(self.settings.get('target_recovery_m',500)),max_area=float(self.settings.get('max_area',600)),tolerance=float(self.settings.get('optimization_tolerance',10)),cache_only=cache_only,cancel=check,source_ids=source_ids,traffic_cache_only=traffic_cache_only)
         try:
             stationary=self._last_input is not None and not self.changed(self._last_input,snap)
             pause=not self.settings.get('traffic_refresh_stationary',False)
@@ -163,7 +163,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
             active_traffic=any(f and p.mode in ('car','taxi') for p,f in zip(*snap))
             if completed and active_traffic:
                 completed=not self.data.get('traffic_data_incomplete') and self.data.get('traffic_reason') not in TRAFFIC_ERRORS.keys()|{'no_tile_progress','traffic_validation_limit'}
-            if stationary:snap=self._last_input
+            if stationary:
+                snap=self._last_input
+                # Cache/PBF and budget may change externally, but do not spin every refresh.
+                if self.data and self.data.get('map_reason') in ('request_budget','download_budget') and monotonic()-self._last_calculated<60:
+                    return schedule(self.data,[p.stationary for p in snap[0]],self.data)
             if completed and (pause or not active_traffic):
                 current=not self.data.get('map_cache_expired')
                 if current and monotonic()-self._last_calculated>=60:
