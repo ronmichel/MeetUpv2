@@ -167,3 +167,32 @@ def test_bounded_gzip_decoded_size(tmp_path,monkeypatch):
     with pytest.raises(overpass.FetchDeferred,match='response_limit'):
         pool.tile((0,0,1,1))
     assert not pool.inflight and pool._state()=={}
+
+
+def test_completed_batch_survives_superseded_second_batch(tmp_path,monkeypatch):
+    class Superseded(RuntimeError):pass
+    calls=[]
+    def request(req,**kw):
+        calls.append(req.full_url)
+        return Response(b'{"elements":[]}')
+    def cancel():
+        if len(calls)==2:raise Superseded()
+    monkeypatch.setattr(overpass,'urlopen',request)
+    pool=overpass.OverpassPool(URLS[:1],overpass.Budget(tmp_path/'budget.json'))
+    provider=TileProvider(TileDisk(tmp_path),pool)
+    distant=((Y,X+20),(Y,X+21))
+    with pytest.raises(Superseded):
+        provider.get_many(KEYS+distant,cancel=cancel)
+    assert all(provider.disk.read(k) is not None for k in KEYS)
+    assert all(provider.disk.read(k) is None for k in distant)
+    assert not pool.inflight
+
+
+def test_http_read_can_grow_beyond_initial_reservation(tmp_path,monkeypatch):
+    payload=b'{"elements":[]}'+b' '*(4*1024*1024)
+    monkeypatch.setattr(overpass,'urlopen',lambda *a,**kw:Response(payload))
+    budget=overpass.Budget(tmp_path/'budget.json',1,20*1024*1024)
+    pool=overpass.OverpassPool(URLS[:1],budget)
+    assert pool.tile((0,0,1,1))==[]
+    rows=json.loads(budget.path.read_text())
+    assert len(rows)==1 and rows[0][1]==len(payload)
