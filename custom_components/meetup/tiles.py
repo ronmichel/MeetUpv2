@@ -5,7 +5,8 @@ from pathlib import Path
 from threading import RLock
 from weakref import WeakKeyDictionary
 from hashlib import sha256
-import gzip,json,os,tempfile,time
+import gzip,json,os,tempfile,time,logging
+from itertools import takewhile
 from .tile_grid import CACHE_SCHEMA,tile_bbox,tile_clusters,rectangle
 
 
@@ -87,6 +88,9 @@ def records_key(records):
     return h.digest()
 
 
+_LOGGER=logging.getLogger(__name__)
+
+
 class TileProvider:
     def __init__(self,disk,overpass=None,pbf=None,ttl=7*86400):
         self.disk=disk;self.overpass=overpass;self.pbf=pbf;self.ttl=ttl;self.repair_after={}
@@ -102,25 +106,25 @@ class TileProvider:
         try:return bool(self.pbf and self.pbf.covers(tile_bbox(key)))
         except (OSError,ValueError):return False
 
+    def pbf_serves(self,key):return self.pbf_covers(key) and self.pbf_ready()
+
     def current(self,record):
         if record.source=='pbf':return self.pbf_current(record)
-        return not (self.pbf_covers(record.key) and self.pbf_ready()) and time.time()-record.fetched<=self.ttl
+        return not (self.pbf_serves(record.key)) and time.time()-record.fetched<=self.ttl
 
     def _pbf_tiles(self,keys,*,cancel=None,deadline=None):
         if not keys:return
         boxes={tile_bbox(k):k for k in keys}
         try:
-            version=self.pbf.version
-            with closing(self.pbf.tile_many(boxes,cancel=cancel)) as batch:
-                while deadline is None or time.monotonic()<deadline:
-                    item=next(batch,None)
-                    if item is None:break
-                    box,row=item
-                    if row is None or isinstance(row,ValueError):continue
-                    if self.pbf.version!=version:break
+            eligible=takewhile(lambda _:deadline is None or time.monotonic()<deadline,boxes)
+            with closing(self.pbf.tile_many(eligible,cancel=cancel)) as batch:
+                for box,row,version in batch:
+                    if row is None or isinstance(row,ValueError):
+                        _LOGGER.warning('Local PBF tile unavailable; using Overpass fallback')
+                        continue
                     record=TileRecord(boxes[box],row,time.time(),'pbf',version)
                     self.disk.write(record);yield record
-        except (OSError,ValueError):return
+        except (OSError,ValueError):_LOGGER.warning('Local PBF batch unavailable; using Overpass fallback')
 
     def _remote(self,keys,*,cancel=None,deadline=None,version=''):
         keys=tuple(keys)
@@ -159,7 +163,7 @@ class TileProvider:
         for record in self._pbf_tiles(local,cancel=cancel,deadline=deadline):
             rows[record.key]=(record.key,record,None);local.pop(record.key)
         if deadline is not None and time.monotonic()>=deadline:
-            rows.update((key,(key,None,'map_time_limit')) for key in local)
+            rows.update((key,(key,old if old and time.time()-old.fetched<=self.ttl else None,'map_time_limit')) for key,old in local.items())
         else:missing.update(local)
         for key,old in tuple(missing.items()):
             if old and time.time()-old.fetched<=self.ttl or cache_only or not self.overpass:
@@ -189,7 +193,7 @@ class TileProvider:
 
     def repair(self,key,*,cache_only=False,cancel=None,deadline=None):
         if cache_only or time.monotonic()<self.repair_after.get(key,0):return None
-        if self.pbf_covers(key) and self.pbf_ready():
+        if self.pbf_serves(key):
             with closing(self._pbf_tiles((key,),cancel=cancel,deadline=deadline)) as batch:record=next(batch,None)
             if record is not None:self.repair_after[key]=time.monotonic()+300;return record
         if not self.overpass:return None

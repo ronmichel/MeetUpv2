@@ -103,7 +103,7 @@ def primitive(data,kinds=None,needed=None):
                 if pos!=len(kv):raise ValueError('extra dense tags')
             elif k==3:
                 t=tags(g)
-                if selected_way(t):yield dict(type='way',id=signed(single(g,1)),nodes=list(deltas(packed(g,8))),tags={k:v for k,v in t.items() if k in _WAY_TAGS})
+                if selected_way(t) or 'highway' in t:yield dict(type='way',id=signed(single(g,1)),nodes=list(deltas(packed(g,8))),tags={k:v for k,v in t.items() if k in _WAY_TAGS})
             elif k==4:
                 t=tags(g)
                 if car_restriction(t):
@@ -215,6 +215,9 @@ def read_nodes(db,ids,cancel):
             for i,a,o,t in rows_for(db,'nodes',ids,cancel=cancel)}
 
 
+def way_element(i,refs,tags):return dict(type='way',id=i,nodes=refs,tags=json.loads(tags))
+
+
 def extract_tile(db,bbox,cancel=None):
     s,w,n,e=bbox;args=(n,s,e,w)
     query='select id from {} where minlat<=? and maxlat>=? and minlon<=? and maxlon>=?'
@@ -227,17 +230,18 @@ def extract_tile(db,bbox,cancel=None):
         found.update((i,nodes[i]) for i in refs&nodes.keys())
         if not refs<=found.keys():raise ValueError('incomplete_extract')
         for i,(ids,t) in decoded.items():
+            if not selected_way(json.loads(t)):continue
             points=[(found[k]['lon'],found[k]['lat']) for k in ids]
             if not any(w<=x<=e and s<=y<=n for x,y in points) and not any(abs(a[0]-b[0])>180 or segment_hits(a,b,bbox) for a,b in zip(points,points[1:])):continue
-            ways[i]=dict(type='way',id=i,nodes=ids,tags=json.loads(t))
+            ways[i]=way_element(i,ids,t)
             nodes.update((k,found[k]) for k in ids)
     rel_ids={r for _,r in rows_for(db,'members',ways,'way',cancel)}
     relations={i:json.loads(t) for i,t in rows_for(db,'rels',rel_ids,cancel=cancel)}
     if rel_ids!=relations.keys():raise ValueError('incomplete_restriction_members')
     member_ways={m['ref'] for r in relations.values() for m in r['members'] if m['type']=='way'}
     for i,r,t in rows_for(db,'ways',member_ways-ways.keys(),cancel=cancel):
-        ways[i]=dict(type='way',id=i,nodes=unpack_refs(r),tags=json.loads(t))
-    if not member_ways<=ways.keys():raise ValueError('incomplete_restriction_members')
+        ways[i]=way_element(i,unpack_refs(r),t)
+    if not member_ways<=ways.keys() or any(not ways[i]['nodes'] for i in member_ways):raise ValueError('incomplete_restriction_members')
     refs={i for way in ways.values() for i in way['nodes']}
     refs.update(m['ref'] for r in relations.values() for m in r['members'] if m['type']=='node')
     nodes.update(read_nodes(db,refs-nodes.keys(),cancel))
@@ -248,7 +252,7 @@ def extract_tile(db,bbox,cancel=None):
 
 
 class PBFIndex:
-    SCHEMA=5
+    SCHEMA=6
     _lock=Lock()
     _building=set()
     _retry={}
@@ -359,7 +363,8 @@ class PBFIndex:
                     found={i:(coord(a),coord(o)) for i,a,o in rows_for(db,'nodes',{n for _,refs in decoded for n in refs},cancel=cancel,columns='id,lat,lon')}
                     good=[];bad=[]
                     for i,refs in decoded:
-                        if not refs or not refs<=found.keys():bad.append((i,));continue
+                        if not refs:continue
+                        if not refs<=found.keys():bad.append((i,));continue
                         lats,lons=zip(*(found[n] for n in refs))
                         w,e=min(lons),max(lons)
                         if e-w>180:w,e=-180.,180.
@@ -381,16 +386,15 @@ class PBFIndex:
                 if db.execute('select 1 from incomplete limit 1').fetchone():raise ValueError('incomplete_extract')
                 for bbox in bboxes:
                     if cancel:cancel()
-                    if not self.covers(bbox):yield bbox,None;continue
+                    if not self.covers(bbox):yield bbox,None,version;continue
                     try:row=extract_tile(db,bbox,cancel)
                     except ValueError as exc:row=exc
                     if self.version!=version:raise ValueError('PBF changed during tile read')
-                    yield bbox,row
+                    yield bbox,row,version
         except sqlite3.Error as e:raise ValueError('PBF index unavailable') from e
 
     def tile(self,bbox,cancel=None,*,build=True):
-        if not self.covers(bbox):raise ValueError('outside PBF coverage')
-        for _,row in self.tile_many((bbox,),cancel,build=build):
+        for _,row,_ in self.tile_many((bbox,),cancel,build=build):
             if isinstance(row,ValueError):raise row
             if row is None:raise ValueError('outside PBF coverage')
             yield from row
