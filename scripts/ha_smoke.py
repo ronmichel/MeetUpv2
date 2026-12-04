@@ -44,6 +44,10 @@ async def smoke(directory):
             value=registry.async_get_entity_id(domain,'meetup',f'{entry.entry_id}_{key}')
             assert value==f'{domain}.meetup_{key}',(key,value)
             return value
+        def label(entity_id):
+            # Newer HA versions automatically include the device name in
+            # the full friendly_name; the entity label itself stays unprefixed.
+            return hass.states.get(entity_id).attributes['friendly_name'].removeprefix('MeetUp ')
         async def service(domain,name,**data):
             await hass.services.async_call(domain,name,data,blocking=True)
             await hass.async_block_till_done()
@@ -51,21 +55,21 @@ async def smoke(directory):
         slots=[entity('select',f'coordinate_source_{i}') for i in range(1,5)]
         assert c.data['status']=='waiting_for_sources'
         delay=entity('sensor','departure_delay_1')
-        assert hass.states.get(delay).attributes['friendly_name']=='Departure delay 1'
+        assert label(delay)=='Departure delay 1'
         assert registry.async_get(slots[2]).hidden_by==er.RegistryEntryHider.INTEGRATION
         await service('number','set_value',entity_id=count,value=4)
         assert c.count==4 and entry.runtime_data is c
         assert registry.async_get(slots[2]).hidden_by is None
         for i,slot in enumerate(slots):await service('select','select_option',entity_id=slot,option=f'device_tracker.fixture_{i}')
         assert c.data['route_available'],c.data.get('status')
-        assert hass.states.get(delay).attributes['friendly_name']=='Departure delay Fixture 0'
+        assert label(delay)=='Departure delay Fixture 0'
         await service('number','set_value',entity_id=count,value=2)
         assert c.count==2 and registry.async_get(slots[2]).hidden_by==er.RegistryEntryHider.INTEGRATION
         assert 'device_tracker.fixture_2' in hass.states.get(slots[1]).attributes['options']
         await service('select','select_option',entity_id=slots[1],option='device_tracker.fixture_2')
         assert c.slots[2]=='__unassigned__'
         delay2=entity('sensor','departure_delay_2')
-        assert hass.states.get(delay2).attributes['friendly_name']=='Departure delay Fixture 2'
+        assert label(delay2)=='Departure delay Fixture 2'
         tracker=entity('device_tracker','coordinate_source_1')
         p=destination(points[0],90,1.)
         source(0,p);await hass.async_block_till_done()
@@ -84,7 +88,7 @@ async def smoke(directory):
         assert entry.state==ConfigEntryState.LOADED and entry.runtime_data is not c and c._closed
         assert entry.runtime_data.count==2 and entry.runtime_data.slots[2]=='__unassigned__'
         assert entity('sensor','departure_delay_2')==delay2
-        assert hass.states.get(delay2).attributes['friendly_name']=='Departure delay Fixture 2'
+        assert label(delay2)=='Departure delay Fixture 2'
         # Clean registration with assigned sources must not use their names.
         await hass.config_entries.async_remove(entry.entry_id)
         form=await hass.config_entries.flow.async_init('meetup',context={'source':'user'})
@@ -93,7 +97,7 @@ async def smoke(directory):
         entry=result['result'];await hass.async_block_till_done()
         assert entry.state==ConfigEntryState.LOADED
         assert entity('sensor','departure_delay_1')=='sensor.meetup_departure_delay_1'
-        assert hass.states.get('sensor.meetup_departure_delay_1').attributes['friendly_name']=='Departure delay Fixture 0'
+        assert label('sensor.meetup_departure_delay_1')=='Departure delay Fixture 0'
         assert await hass.config_entries.async_unload(entry.entry_id)
         assert entry.state==ConfigEntryState.NOT_LOADED
         print('Native HA smoke: setup, routing, slot services, hidden registry, live tracker, diagnostics, reload and unload passed',flush=True)
