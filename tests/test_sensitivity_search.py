@@ -203,13 +203,13 @@ def test_target_reverse_walk_reports_uncovered_adjacent_tile():
 def test_normal_taxi_has_no_vehicle_assumption(tmp_path):
     from custom_components.meetup.tile_grid import destination
     key=point_tile(xy(0));s,w,n,e=tile_bbox(key);a=((s+n)/2,(w+e)/2)
-    b=destination(a,90,100);p=destination(a,0,10)
+    b=destination(a,90,100);p=destination(a,0,9)
     raw=osm([a,b],[((1,2),{'maxspeed':'36'})])
     disk=TileDisk(tmp_path);disk.write(TileRecord(key,tuple(raw),time.time(),'test'))
     engine=SearchEngine(TileProvider(disk),PreparedDisk(tmp_path))
     result=engine.calculate((Position(p,'taxi',1.4,1.),Position(b,'stationary',1.4,0.,True)),[False,False],radius=20.,cache_only=True)
     assert result['route_available'] and not result['position_assumption_uncertain']
-    assert result['travel_seconds']==pytest.approx(10+10/1.4,abs=.001)
+    assert result['travel_seconds']==pytest.approx(10+9/1.4,abs=.001)
 
 def test_taxi_does_not_recover_as_occupied_vehicle(tmp_path):
     from custom_components.meetup.tile_grid import destination

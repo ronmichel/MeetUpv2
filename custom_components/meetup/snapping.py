@@ -61,7 +61,7 @@ def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,canc
     if mode=='car':return replace(strict_car(network,p,radius,radius+car_recovery,cancel=cancel,previous=previous),walking_mps=walking_mps)
     if mode not in ('walking','taxi'):raise ValueError('invalid mobile mode')
     foot=safe_walk(network,guard,p,radius,cancel)
-    direct=safe_stops(network,guard,p,radius,cancel) if mode=='taxi' else []
+    direct=[a for a in safe_stops(network,guard,p,min(radius,10.) if foot else radius,cancel) if not foot or a.meters<10.] if mode=='taxi' else []
     roots=foot+direct if mode=='taxi' else foot[:1]
     roots=tuple(replace(a,seconds=a.meters/walking_mps) for a in roots)
     if roots:return Source(p,mode,walking_mps,roots)

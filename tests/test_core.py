@@ -138,15 +138,15 @@ def test_taxi_connector_is_paid_and_direct_stop_is_within_radius():
     n=compile_network(osm([a,b,xy(0,40),xy(200,40)],[((1,2),{'foot':'no'}),((3,4),{'highway':'footway'})]))
     p=xy(20,30)
     taxi=src(n,p,'taxi',100)
-    assert {a.graph for a in taxi.roots}=={'walk','car'}
+    assert {a.graph for a in taxi.roots}=={'walk'}
     assert all(a.meters<=100 for a in taxi.roots)
     n=compile_network(osm([a,b],[((1,2),{'maxspeed':'36'})]))
-    p=xy(20,10);t=prepare_target(n,ConnectorGuard(n),b,1.)
+    p=xy(20,9);t=prepare_target(n,ConnectorGuard(n),b,1.)
     taxi=src(n,p,'taxi',100);car=src(n,p,'car',100)
     assert all(r.seconds==pytest.approx(r.meters/1.4) for r in taxi.roots)
     assert taxi.free_radius==0
     tr=solve(n,[taxi],t);cr=solve(n,[car],t)
-    assert tr.seconds==pytest.approx(cr.seconds+10/1.4,abs=.001)
+    assert tr.seconds==pytest.approx(cr.seconds+9/1.4,abs=.001)
     assert tr.routes[0].steps[0][0]=='walk'
 
 
@@ -334,3 +334,15 @@ def test_append_new_turn_rows_and_components_with_later_restriction():
     assert grown.car.component_lengths==pytest.approx(cold.car.component_lengths)
     rel={'type':'relation','id':7,'tags':{'type':'restriction:vehicle','restriction:vehicle':'no_straight_on'},'members':[{'type':'way','role':'from','ref':100},{'type':'node','role':'via','ref':2},{'type':'way','role':'to','ref':101}]}
     assert topology(compile_network([rel],grown))==topology(compile_network(raw+[rel]))
+
+
+@pytest.mark.parametrize('meters,boarding',[(0.,True),(9.9,True),(10.1,False),(15.,False)])
+def test_taxi_near_road_access_is_paid_and_bounded(meters,boarding):
+    a,b=xy(0),xy(100);p=xy(0,meters)
+    n=compile_network(osm([a,b,p,xy(100,meters)],[((1,2),{'foot':'no'}),((3,4),{'highway':'footway'})]))
+    taxi=src(n,p,'taxi',100.)
+    direct=[a for a in taxi.roots if a.graph=='car']
+    assert bool(direct)==boarding
+    assert all(a.seconds==pytest.approx(a.meters/1.4) for a in direct)
+    assert taxi.free_radius==0
+    assert all(a.graph=='walk' for a in src(n,p,'walking',100.).roots)
