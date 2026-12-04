@@ -152,7 +152,12 @@ def corridor(points,limit=24):
         count=max(1,ceil(length/step))
         for i in range(1,count+1):
             y,x=point_tile(interpolate(a,b,i/count));py,px=prev
-            if y!=py and x!=px:keys.setdefault((y,px),None)
-            keys.setdefault((y,x),None);prev=y,x
-            if len(keys)>=limit:return tuple(keys)[:limit]
+            # Near a pole or a seam a sample can cross more than one cell.
+            # Fill the grid path explicitly instead of assuming adjacent samples.
+            while (py,px)!=(y,x):
+                if py!=y:py+=1 if y>py else -1
+                else:px=(px+(1 if (x-px)%N<=N//2 else -1))%N
+                keys.setdefault((py,px),None)
+                if len(keys)>=limit:return tuple(keys)[:limit]
+            prev=y,x
     return tuple(keys)
