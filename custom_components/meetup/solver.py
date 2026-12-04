@@ -229,7 +229,9 @@ def first_exit_lower(network,index,sources,target,U,*,max_visits=None,cancel=Non
                     j=overlay.other(kind,n)
                     if j>=0:offer('car',j,t)
             else:
-                for a in overlay.car_out(n):
+                arcs=row(c.node_out_offsets,c.node_out_arcs,n) if n<len(c.osm_id) else overlay.c_virtual_out.get(n,())
+                for a in arcs:
+                    if a in overlay.arc_pieces:a=overlay.arc_pieces[a][0]
                     if a<len(c.arc_edge):offer('car',c.arc_v[a],t+c.arc_base_time[a]*(.75 if c.arc_flags[a]&UNRESTRICTED else 1.))
                     else:offer('car',overlay.arc(a)[2],t+overlay.optimistic_arc_cost(a))
                 if allow_walk:

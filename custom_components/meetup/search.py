@@ -282,7 +282,7 @@ class SearchEngine:
             horizon=traffic.upper if traffic is not None else result if session is None else None
             for priority,rank,k in candidates:
                 if remaining<=0 or len(batch)>=limit:break
-                if priority==2 and horizon and meta.get('snap_covered') and rank>=horizon.seconds-tolerance-1e-8:continue
+                if priority==2 and horizon and meta.get('snap_covered') and meta.get('frontier_scores',{}).get(k,-inf)>=horizon.seconds-tolerance-1e-8:continue
                 if mandatory and priority!=candidates[0][0]:break
                 if area+tile_area(k)>max_area+1e-8:continue
                 remaining-=1;batch.append(k);area+=tile_area(k)
