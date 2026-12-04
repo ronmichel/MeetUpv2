@@ -170,7 +170,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 completed=not self.data.get('traffic_data_incomplete') and self.data.get('traffic_reason') not in TRAFFIC_ERRORS.keys()|{'no_tile_progress','traffic_validation_limit'}
             if stationary:
                 snap=self._last_input
-                if self.data and not self.data.get('route_available') and self.data.get('map_reason') in MAP_ERRORS and monotonic()-self._last_calculated<60:
+                if self.data and not self.data.get('route_available') and self.data.get('map_reason') in ('request_budget','download_budget','overpass_cooldown','overpass_unavailable') and monotonic()-self._last_calculated<60:
                     return schedule(self.data,[p.stationary for p in snap[0]],self.data)
             if completed and (pause or not active_traffic):
                 current=not self.data.get('map_cache_expired')

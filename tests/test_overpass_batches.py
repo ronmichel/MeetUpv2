@@ -479,3 +479,19 @@ def test_incomplete_http_read_uses_other_mirror(tmp_path,monkeypatch):
     monkeypatch.setattr(overpass,'urlopen',lambda req,**kw:Interrupted(b'') if req.full_url==URLS[0] else Response(b'{"elements":[]}'))
     pool=overpass.OverpassPool(URLS,overpass.Budget(tmp_path/'budget.json'))
     assert pool.fetch_batch(KEYS)=={k:() for k in KEYS} and not pool.inflight
+
+
+def test_sparse_split_rectangles_do_not_overlap(tmp_path,monkeypatch):
+    from custom_components.meetup.tile_grid import rectangle
+    keys=((Y,X+1),(Y,X),(Y+1,X+1))
+    seen=[]
+    class Remote:
+        parallelism=1
+        def fetch_batch(self,keys,**kw):
+            seen.append(set(rectangle(keys)))
+            if len(seen)==1:raise overpass.FetchDeferred('response_limit')
+            return {k:() for k in keys}
+    provider=TileProvider(TileDisk(tmp_path),Remote())
+    assert all(r is not None for _,r,_ in provider.get_many(keys))
+    assert len(seen)==3 and not seen[1]&seen[2]
+    assert set(keys)<=seen[1]|seen[2]

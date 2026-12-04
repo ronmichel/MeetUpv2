@@ -156,7 +156,7 @@ class SearchEngine:
             mark('static_routing')
             sources=();target=None;meta={}
             try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel,previous,tolerance)
-            except SnapError as e:result=None;reason=str(e)
+            except SnapError as e:result=None;reason=reason or str(e)
             if result is None and warm and not blocked and monotonic()<expansion_deadline:
                 warm=False;area=coverage.area;batch=[]
                 try:hint=corridor(tuple(p.point for p in positions))
@@ -278,7 +278,8 @@ class SearchEngine:
                 remaining-=1;batch.append(k);area+=tile_area(k)
             loaded,error=self._acquire(batch,cache_only=cache_only,cancel=cancel,deadline=expansion_deadline)
             if not loaded:
-                if not reason or error not in (None,'overpass_cooldown','overpass_busy','map_time_limit'):reason=error or reason or 'osm_unavailable'
+                if error and (error not in ('overpass_cooldown','overpass_busy','map_time_limit') or reason not in ('request_budget','download_budget','overpass_unavailable','overpass_query_error','response_limit','incomplete_overpass_response','conflicting_batch_element')):reason=error
+                reason=reason or 'osm_unavailable'
                 blocked=True;continue
             self.map_span=max(self.map_span,span);reason=None
         coverage=Coverage(frozenset(self.records))

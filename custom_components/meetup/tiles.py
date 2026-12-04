@@ -153,8 +153,8 @@ class TileProvider:
                 reason=str(exc)
                 if reason=='response_limit' and len(group)>1:
                     axis=max(range(2),key=lambda j:max(k[j] for k in group)-min(k[j] for k in group))
-                    ordered=sorted(group,key=lambda k:k[axis]);mid=len(ordered)//2
-                    return load(ordered[:mid])+load(ordered[mid:])
+                    mid=(min(k[axis] for k in group)+max(k[axis] for k in group))//2
+                    return load(tuple(k for k in group if k[axis]<=mid))+load(tuple(k for k in group if k[axis]>mid))
                 return [(k,missing[k],None if missing[k] is not None else reason) for k in group]
         if workers>1:
             with ThreadPoolExecutor(max_workers=workers) as pool:
