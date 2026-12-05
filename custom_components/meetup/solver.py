@@ -942,3 +942,65 @@ def fixed_car_batch(network,sources,target,view=None,cancel=None):
                 best=result.seconds if result else inf
             out[i]=best
     return tuple(out)
+
+
+def fixed_taxi_batch(network,sources,target,view=None,cancel=None):
+    """One exact reverse traversal of ACCESS/RIDE/EGRESS for all GPS roots.
+
+    Stop is a separate reverse state: an arrival may stop on its own
+    stoppable arc or before a legal, finite outgoing stoppable arc.
+    """
+    if not sources:return ()
+    speed=sources[0].walking_mps
+    if any(s.mode!='taxi' or s.walking_mps!=speed for s in sources):raise ValueError('incompatible Taxi batch')
+    o=make_overlay(network,sources,target,(view,)*len(sources))
+    field=TargetSnap(o,target,cancel);w=o.node_count('walk');c=o.node_count('car');a=o.arc_count
+    # ACCESS, EGRESS, arrival arc, legal stopped car position.
+    E=w;RIDE0=2*w;STOP0=RIDE0+a
+    values=array('d',[inf])*(STOP0+c);heap=[];visits=0
+    def offer(n,t):
+        if t<values[n]:values[n]=t;heappush(heap,(t,n))
+    for n,goal in field.taxi_goal.items():
+        t=goal.meters/speed;offer(n,t);offer(E+n,t)
+    for n,d in field.direct.items():offer(STOP0+n,d/speed)
+    roots=[]
+    for src in sources:
+        choices=[]
+        for root in src.roots:
+            n=o.node(root)
+            if root.graph=='walk':choices.append((n,root.seconds))
+            else:
+                if any(o.stop(x) for x in (*o.car_in(n),*o.car_out(n))):choices.append((STOP0+n,root.seconds))
+                for x in o.car_out(n):
+                    if o.stop(x):choices.append((RIDE0+x,root.seconds+o.arc_cost(x,view)))
+        roots.append(tuple((n,t) for n,t in choices if isfinite(t)))
+    best=[inf]*len(roots);queries=defaultdict(list)
+    for i,choices in enumerate(roots):
+        for n,t in choices:queries[n].append((i,t))
+    while heap:
+        t,n=heappop(heap)
+        if t!=values[n]:continue
+        if t>=max(best):break
+        visits+=1
+        if cancel and visits%128==0:cancel()
+        for i,extra in queries.get(n,()):best[i]=min(best[i],t+extra)
+        if n<2*w:
+            layer=0 if n<w else E;node=n-layer
+            for v,_,d,_,_ in o.walk_edges(node,reverse=True):offer(layer+v,t+d/speed)
+            if layer==E:
+                other=o.other('walk',node)
+                if other>=0:offer(STOP0+other,t)
+        elif n<STOP0:
+            arc=n-RIDE0;cost=o.arc_cost(arc,view)
+            if not isfinite(cost):continue
+            if o.stop(arc):
+                other=o.other('car',o.arc(arc)[1])
+                if other>=0:offer(other,t+cost)
+            for prev in o.reverse_turns(arc):
+                if isfinite(o.arc_cost(prev,view)):offer(RIDE0+prev,t+cost)
+        else:
+            node=n-STOP0
+            outgoing={x for x in o.car_out(node) if o.stop(x) and isfinite(o.arc_cost(x,view))}
+            for prev in o.car_in(node):
+                if isfinite(o.arc_cost(prev,view)) and (o.stop(prev) or any(x in outgoing for x in o.turns(prev))):offer(RIDE0+prev,t)
+    return tuple(best)

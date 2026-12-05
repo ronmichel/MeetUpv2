@@ -5,8 +5,8 @@ from math import ceil,isfinite
 from time import monotonic
 from .tile_grid import destination,distance,SAFETY
 from .snapping import make_source,SnapError,safe_walk,safe_stops
-from .zone_approach import Target,TargetSnap,prepare_target,walking_field
-from .solver import solve,fixed_car_batch,make_overlay
+from .zone_approach import Target,prepare_target,walking_field
+from .solver import solve,fixed_car_batch,fixed_taxi_batch
 
 
 class SensitivityBudgetExceeded(RuntimeError):pass
@@ -78,19 +78,14 @@ def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_
                         memo[k]=t
                 groups={}
                 for (i,p),s in items.items():
-                    if s.mode=='car':groups.setdefault((s.walking_mps,id(views[i])),[]).append(((i,p),s))
+                    if s.mode in ('car','taxi'):groups.setdefault((s.mode,s.walking_mps,id(views[i])),[]).append(((i,p),s))
                 for group in groups.values():
                     check();i=group[0][0][0]
-                    times=fixed_car_batch(network,tuple(s for _,s in group),goal,views[i],check);calls+=1
+                    router=fixed_car_batch if group[0][1].mode=='car' else fixed_taxi_batch
+                    times=router(network,tuple(s for _,s in group),goal,views[i],check);calls+=1
                     for (k,_),t in zip(group,times):
                         if not isfinite(t):raise SnapError('incomplete_scenarios')
                         memo[k]=t
-                taxis=[(k,s) for k,s in items.items() if s.mode=='taxi']
-                if taxis:
-                    overlay=make_overlay(network,tuple(s for _,s in taxis),goal,tuple(views[k[0]] for k,_ in taxis))
-                    field=TargetSnap(overlay,goal,check)
-                    for k,s in taxis:
-                        memo[k]=evaluate((s,),goal,(views[k[0]],),(overlay,field)).seconds
                 return memo
             memo=batch(target,roots)
             center=max(memo[i,p] for i,p in enumerate(points))

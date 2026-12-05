@@ -580,3 +580,18 @@ def test_overlay_arc_fast_paths_keep_split_costs_and_turns():
         assert o.arc_cost(a)==pytest.approx(n.car.arc_base_time[orig]*(hi-lo))
         view=TrafficCostView(n.car,{orig:Observation('vector',2,2,2)},'nominal')
         assert o.arc_cost(a,view)==pytest.approx(view.cost(orig,lo,hi))
+
+
+def test_fixed_taxi_reverse_batch_matches_forward_with_paid_fractional_roots():
+    from custom_components.meetup.solver import fixed_taxi_batch,make_overlay
+    from custom_components.meetup.zone_approach import TargetSnap
+    from custom_components.meetup.traffic.matching import TrafficCostView,Observation
+    p=[xy(0),xy(100),xy(200),xy(100,50),xy(200,50)]
+    n=compile_network(osm(p,[((1,2,3),{'oneway':'yes','maxspeed':'36'}),((2,4,5,3),{})]))
+    goal=prepare_target(n,ConnectorGuard(n),xy(190),20.,taxi=True)
+    starts=tuple(src(n,xy(x),'taxi',20.) for x in (10,60,130,180))
+    for view in (None,TrafficCostView(n.car,{0:Observation('vector',2,2,2)})):
+        overlay=make_overlay(n,starts,goal,(view,)*len(starts))
+        field=TargetSnap(overlay,goal)
+        expected=[solve(n,(s,),goal,cost_views=(view,),_prepared=(overlay,field)).seconds for s in starts]
+        assert fixed_taxi_batch(n,starts,goal,view)==pytest.approx(expected,abs=1e-6)
