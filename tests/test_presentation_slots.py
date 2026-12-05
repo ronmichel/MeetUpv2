@@ -53,3 +53,12 @@ def test_legacy_schedule_reuse_and_clock_rollback():
     together=schedule({**first,'status':'co_located'},flags)
     assert together['departure_statuses']==['already_together']*3+['stationary']
     assert 'meeting_timestamp' not in together
+
+
+def test_cleanup_frontier_ranking_not_published():
+    from custom_components.meetup.presentation import publish
+    from custom_components.meetup.solver import Result,Route
+    result=Result((48.,11.),(Route(10.,()),),0,0,None)
+    out=publish(result,[None],[0],{'frontier_scores':{(1,2):3.},'frontier_hints':{(1,2):4.},'target_frontier':(), 'target_frontier_tiles':()})
+    assert not {'frontier_scores','frontier_hints','target_frontier','target_frontier_tiles'} & out.keys()
+    json.dumps(out,allow_nan=False)

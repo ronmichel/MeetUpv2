@@ -2,7 +2,7 @@ name: Full legacy comparison
 on:
   push:
     branches: [hotfix/v0.7.7]
-    paths: ['tests/**', 'scripts/legacy_test_inventory.py', 'scripts/legacy_replay.py', '.github/workflows/full-legacy-comparison.yml', 'scripts/compare_legacy.py']
+    paths: ['custom_components/meetup/**', 'tests/**', 'scripts/**', '.github/workflows/full-legacy-comparison.yml']
   workflow_dispatch:
 permissions:
   contents: read

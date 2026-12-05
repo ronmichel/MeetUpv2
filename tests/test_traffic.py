@@ -555,3 +555,12 @@ def test_identical_pinned_free_traffic_refresh_reuses_solve_but_new_evidence_inv
     third=scheduler.evaluate(n,sources,None,[True,True],fresh,static=static,tolerance=.1)
     assert calls and third.nominal
     assert third.nominal.seconds>=first.nominal.seconds
+
+
+def test_cleanup_shared_interval_cost_handles_infinite_base_without_nan():
+    from custom_components.meetup.traffic.matching import interval_cost
+    pieces=((.25,.75,12.),)
+    assert interval_cost(inf,pieces,.25,.75)==6.
+    assert interval_cost(inf,pieces,.25,.25)==0.
+    assert interval_cost(inf,pieces,0.,.75)==inf
+    assert interval_cost(8.,pieces,0.,1.)==10.

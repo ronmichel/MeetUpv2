@@ -525,3 +525,17 @@ def test_mirror_failure_does_not_split(tmp_path,monkeypatch,failure):
     assert len(attempts)==2 and all(r['tiles']==2 for r in attempts)
     assert 'secret' not in json.dumps(attempts) and 'example' not in json.dumps(attempts)
     if failure=='json':assert all(r['outcome']=='JSONDecodeError' and r['content_type']=='text/html' for r in attempts)
+
+
+def test_cleanup_remote_batch_prunes_once(tmp_path,monkeypatch):
+    class Pool:
+        def fetch_batch(self,keys,**kwargs):return {k:() for k in keys}
+    disk=TileDisk(tmp_path);calls=[]
+    original=disk.prune
+    def counted(*args,**kwargs):
+        calls.append(1)
+        return original(*args,**kwargs)
+    monkeypatch.setattr(disk,'prune',counted)
+    records=TileProvider(disk,Pool())._remote(KEYS)
+    assert len(records)==len(KEYS) and len(calls)==1
+    assert all(disk.read(k) is not None for k in KEYS)
