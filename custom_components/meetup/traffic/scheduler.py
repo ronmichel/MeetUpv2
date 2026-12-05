@@ -112,7 +112,8 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
             # Never move a strict-car park point merely because traffic is
             # unknown in the pessimistic view. Verify that same destination.
             reference=tuple(replace(p,nodes=(n,)) if p is not None else None for p,n in zip(nom.parkings,nom.parked_nodes)) if nom else None
-            up=route(uv,parking_reference=reference) if reference else None
+            verified=reference and verified_route(nom,nv,uv) and all(not f or s.mode!='car' or r.arcs for f,s,r in zip(flags,sources,nom.routes))
+            up=replace(nom,parkings=reference,forward=()) if verified else route(uv,parking_reference=reference) if reference else None
         else:
             # A fully verified nominal optimum is also an upper optimum if
             # every used arc has identical pessimistic cost.
