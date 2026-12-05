@@ -76,6 +76,11 @@ def legacy_worker(old,side,people,output):
                     try:return await uncertainty(*args,**kwargs)
                     finally:timing['sensitivity_seconds']=time.perf_counter()-start
                 c.uncertainty=measured_uncertainty
+                save=c.save_active
+                async def measured_save(*args,**kwargs):
+                    timing['proof_ready_seconds']=time.perf_counter()-before
+                    return await save(*args,**kwargs)
+                c.save_active=measured_save
                 for phase in PHASES:
                     if phase=='moved':points[:]=moved
                     timing.clear();before=time.perf_counter()
@@ -125,6 +130,8 @@ def modern(data,people):
                 timing={};mark=slowlog.Trace.mark
                 def traced(self,phase):
                     mark(self,phase)
+                    if phase in ('prepared_save','finalize') and 'proof_ready_seconds' not in timing:
+                        timing['proof_ready_seconds']=time.perf_counter()-before
                     if phase=='finished':timing.update({k:v['seconds'] for k,v in self.phases.items()})
                 patch.setattr(slowlog.Trace,'mark',traced)
                 flags=tuple(traffic and m in ('car','taxi') for m in modes)
@@ -138,19 +145,9 @@ def modern(data,people):
                         elapsed=time.perf_counter()-before
                         rows.append(dict(row(modes,traffic,phase,elapsed,result,
                                         client.run.requests if client else 0,result.get('loaded_tiles')),
-                                        routing_seconds=elapsed-timing.get('sensitivity',0.),sensitivity_seconds=timing.get('sensitivity',0.),phases=dict(timing)))
+                                        routing_seconds=elapsed-timing.get('sensitivity',0.),sensitivity_seconds=timing.get('sensitivity',0.),proof_ready_seconds=timing.get('proof_ready_seconds',elapsed),phases={k:v for k,v in timing.items() if k!='proof_ready_seconds'}))
                     except Exception as exc:
                         rows.append(dict(modes=modes,traffic=traffic,phase=phase,error=repr(exc)))
-                if not traffic and modes[-1]=='stationary' and len(set(modes[:-1]))==1 and modes[0] in ('car','walking'):
-                    import cProfile,pstats,io
-                    from custom_components.meetup.tile_grid import Coverage
-                    engine.static_memo=None
-                    coverage=Coverage(frozenset(engine.records))
-                    profiler=cProfile.Profile()
-                    profiler.runcall(engine._static,positions,tuple(range(people-1)),people-1,20.,500.,500.,coverage,None,(),TOLERANCE)
-                    stream=io.StringIO()
-                    pstats.Stats(profiler,stream=stream).sort_stats('cumulative').print_stats(18)
-                    print('PROFILE',people,modes[0],stream.getvalue(),flush=True)
     return rows
 
 
@@ -174,8 +171,9 @@ def main():
                 assert tuple(old['modes'])==current['modes'] and old['traffic']==current['traffic'] and old['phase']==current['phase']
                 comparable=old.get('certified') and current.get('certified')
                 ratio=old['seconds']/current['seconds'] if comparable and current['seconds'] else None
+                proof_ratio=old.get('proof_ready_seconds',old.get('routing_seconds',0.))/current['proof_ready_seconds'] if comparable and current.get('proof_ready_seconds') else None
                 errors+=int('error' in old or 'error' in current)
-                print('PAIRED',json.dumps(dict(people=people,legacy=old,modern=current,reported_certificate_speedup=ratio)),flush=True)
+                print('PAIRED',json.dumps(dict(people=people,legacy=old,modern=current,reported_certificate_speedup=ratio,proof_ready_speedup=proof_ratio)),flush=True)
     if errors:raise SystemExit(f'{errors} paired benchmark rows failed')
 
 
