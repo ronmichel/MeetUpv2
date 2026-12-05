@@ -78,7 +78,7 @@ class SearchEngine:
         sources=tuple(make_source(self.network,self.guard,p.point,p.mode,p.walking_mps,radius,recovery,cancel=cancel,previous=previous[j] if previous else None) for j,p in enumerate(pp))
         sources=tuple(replace(s,group=self.near_groups[i]) for i,s in zip(mobile,sources))
         target=prepare_target(self.network,self.guard,positions[anchor].point,radius,zone=positions[anchor].zone,recovery=target_recovery,cancel=cancel,taxi=any(s.mode=='taxi' for s in sources)) if anchor is not None else None
-        result=solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
+        result=solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance,proof_index=self.open_index)
         if result is None:
             # Add independent roots rather than replace them in a joint
             # branch ledger. A sealed normal component remains admissible.
@@ -92,12 +92,12 @@ class SearchEngine:
                     changed[i]=replace(src,roots=roots,recovered=True)
             if tuple(changed)!=sources:
                 sources=tuple(changed)
-                result=solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
+                result=solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance,proof_index=self.open_index)
             if result is None and target and target.walk and any(s.mode!='taxi' for s in sources) and coverage.clearance(target.point)>target.radius+SAFETY:
                 alternatives=recovery_walk_roots(self.network,self.guard,target.walk[0],target.point,target.radius,coverage,cancel,reverse=True)
                 if alternatives:
                     target=replace(target,walk=target.walk+alternatives,recovered=True)
-                    result=solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
+                    result=solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance,proof_index=self.open_index)
         row=(sources,target,result);self.static_memo=(key,row);return row
     def map_current(self):
         return all(self.provider.current(r) for r in self.records.values())

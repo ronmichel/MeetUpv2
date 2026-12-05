@@ -214,7 +214,7 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
         sealed=sealed and target_sealed
     interior=open_interior_lower(network,index,sources,target,free,fixed,cancel) if sealed else zero
     from .solver import first_exit_lower
-    graph=first_exit_lower(network,index,sources,target,U,cancel=cancel,per_source=fixed,exit_scores=exit_scores,two_sided=fixed) if sealed and not sufficient else zero
+    graph=first_exit_lower(network,index,sources,target,U,cancel=cancel,per_source=fixed,exit_scores=exit_scores,two_sided=fixed,forward=getattr(result,'forward',())) if sealed and not sufficient else zero
     complete=sealed
     domain=closed_walk_lower(network,index,sources,coverage,free,cancel) if sealed and not fixed and not sufficient else 0.
     # Conditional stable attachments and complete-way incidence only.

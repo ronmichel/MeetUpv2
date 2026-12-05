@@ -7,7 +7,8 @@ without it. No arbitrary pruning of short traffic intervals.
 """
 from array import array
 from collections import defaultdict
-from dataclasses import dataclass,replace
+from dataclasses import dataclass,replace,field
+from weakref import ref as weakref
 from heapq import heappop,heappush
 from itertools import combinations
 from math import floor,inf,isfinite,sqrt
@@ -51,6 +52,7 @@ class Result:
     parkings:tuple=()
     parked_nodes:tuple=()
     group_lower:float|None=None
+    forward:tuple=field(default=(),repr=False,compare=False)
     @property
     def seconds(self):return max(r.seconds for r in self.routes)
     @property
@@ -175,11 +177,57 @@ def _grid(overlay,labels,sources,U,*,cell=250.,budget=60000,cancel=None):
     return meters,len(cells)
 
 
-def first_exit_lower(network,index,sources,target,U,*,max_visits=None,cancel=None,per_source=False,exit_scores=None,two_sided=False):
+def _meeting_exit(sources,caps,i,t,p):
+    v=caps[i]
+    return max(t,max(((v*t+max(0.,distance(p,s.point)-s.free_radius)*(1-1e-9))/(v+caps[j])
+                      for j,s in enumerate(sources) if i!=j),default=0.))
+
+
+def _forward_exits(network,overlay,labels,sources,views,index,U,cancel):
+    """Reuse complete useful free-meeting prefixes, not tentative cutoffs.
+
+    For any prefix of a route improving U, the main solver's geometric
+    priority is <= U (stable roots and physical speed caps). Such a prefix
+    was explored. Walking and static strict Car therefore need no second
+    forward traversal. Taxi's finite transfers/grid and fixed-target
+    parking/reverse potentials require the separate relaxed proof.
+    """
+    caps=speed_caps(sources);opened=set(index.car);out=[]
+    for i,(src,lab,view) in enumerate(zip(sources,labels,views)):
+        if src.mode=='walking':
+            arrivals=((network.walk.point(n),lab.times[lab.state(ACCESS,n)]) for n in index.walk)
+        elif src.mode=='car' and view is None and not network.car.unrestricted and not network.issues:
+            def car_arrivals():
+                for j,state in enumerate(lab.prev):
+                    if cancel and j%256==0:cancel()
+                    n=overlay.arc(state)[2]
+                    if n in opened:yield network.car.point(n),lab.times[state]
+                for a in src.roots:
+                    n=overlay.node(a)
+                    if n in opened:yield a.point,a.seconds
+            arrivals=car_arrivals()
+        else:out.append(None);continue
+        if not (index.walk if src.mode=='walking' else index.car):
+            out.append(inf);continue
+        best=U
+        for j,(p,t) in enumerate(arrivals):
+            if cancel and j%256==0:cancel()
+            if t<best:best=min(best,_meeting_exit(sources,caps,i,t,p))
+        out.append(best)
+    return weakref(network),tuple(sources),index,U,tuple(out)
+
+
+def first_exit_lower(network,index,sources,target,U,*,max_visits=None,cancel=None,per_source=False,exit_scores=None,two_sided=False,forward=()):
     """Conditional first-incidence bound; optional cell scores are ranking only."""
     from .csr_graph import UNRESTRICTED,row
     from .tile_grid import point_tile
     if not index.walk and not index.car:return (inf,)*len(sources) if per_source else inf
+    reused=()
+    if forward and target is None and not two_sided and exit_scores is None:
+        owner,old_sources,old_index,horizon,values=forward
+        if owner() is network and old_sources==tuple(sources) and old_index==index and U<=horizon+EPS:
+            reused=tuple(None if t is None else min(t,U) if isfinite(t) else inf for t in values)
+            if all(t is not None for t in reused):return reused if per_source else min(reused,default=inf)
     overlay=TransferOverlay(network,tuple(a for s in sources for a in s.roots)+(target.attachments if target else ()))
     w,c=network.walk,network.car;nw=overlay.node_count('walk');size=nw+overlay.node_count('car')
     if max_visits is None:max_visits=max(400000,size)
@@ -190,6 +238,7 @@ def first_exit_lower(network,index,sources,target,U,*,max_visits=None,cancel=Non
     air=array('d',[-1.])*size if target is not None else None
     caps=speed_caps(sources);results=[];reverse={}
     for i,src in enumerate(sources):
+        if reused and reused[i] is not None:results.append(reused[i]);continue
         allow_walk=src.mode!='car' or target is not None
         allow_car=src.mode!='walking'
         if not (allow_walk and index.walk or allow_car and index.car):
@@ -214,9 +263,8 @@ def first_exit_lower(network,index,sources,target,U,*,max_visits=None,cancel=Non
             if cancel and visits%128==0:cancel()
             kind,n=('walk',k) if k<nw else ('car',k-nw)
             if opened[k]:
-                p=overlay.point(kind,n);v=caps[i]
-                if target is None:
-                    f=max(t,max(((v*t+max(0.,distance(p,s.point)-s.free_radius)*(1-1e-9))/(v+caps[j]) for j,s in enumerate(sources) if i!=j),default=0.))
+                p=overlay.point(kind,n)
+                if target is None:f=_meeting_exit(sources,caps,i,t,p)
                 best=min(best,f)
                 if two_sided and target is not None:first.append((p,t))
                 if exit_scores is not None:
@@ -347,7 +395,7 @@ def _group_route(network,leader,member,route,view):
     return None
 
 
-def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=True,geometric=True,use_potential=None,_prepared=None,coverage=None,parking_reference=None,_weights=None,group_tolerance=0.,_overlay=None):
+def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=True,geometric=True,use_potential=None,_prepared=None,coverage=None,parking_reference=None,_weights=None,group_tolerance=0.,_overlay=None,proof_index=None):
     """Exact on the compiled finite transfer topology; no geographic claim."""
     if not sources:raise ValueError('no mobile sources')
     if cancel:cancel()
@@ -677,7 +725,8 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     if reusable and best is not None and sum(len(l.prev) for l in labels)<=250000:
         network._walk_resume=(sources,geometric,len(network.walk.osm_id),len(network.walk.edge_len),overlay.splits['walk'],labels,best)
     routes=tuple(Route(t,lab.trace(ref)) for lab,(t,ref) in zip(labels,rows))
-    return Result(point,routes,settled[0],settled[1],cells,tuple(parkings),tuple(parked_nodes))
+    forward=_forward_exits(network,overlay,labels,sources,views,proof_index,U,cancel) if not fixed and proof_index is not None else ()
+    return Result(point,routes,settled[0],settled[1],cells,tuple(parkings),tuple(parked_nodes),forward=forward)
 
 
 def fixed_car_batch(network,sources,target,view=None,cancel=None):

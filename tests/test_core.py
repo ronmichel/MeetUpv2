@@ -394,3 +394,21 @@ def test_closed_walk_domain_bounds_continuous_meeting_and_open_fallback():
     result=solve(n,starts)
     assert result is not None and lower<=result.seconds+1e-7
     assert closed_walk_lower(n,replace(index,walk=(0,)),starts,coverage,free)==0.
+
+
+@pytest.mark.parametrize('mode',['walking','car'])
+def test_free_forward_labels_reused_for_map_exit(mode):
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.solver import first_exit_lower
+    points=[xy(0),xy(100),xy(200)]
+    n=compile_network(osm(points,[((1,2,3),{})]))
+    starts=tuple(src(n,p,mode,1.) for p in (xy(40),xy(160)))
+    index=OpenIndex((0,2),(0,2))
+    result=solve(n,starts,proof_index=index)
+    assert result and all(v is not None for v in result.forward[-1])
+    cold=first_exit_lower(n,index,starts,None,result.seconds)
+    reused=first_exit_lower(n,index,starts,None,result.seconds,max_visits=0,forward=result.forward)
+    assert reused==pytest.approx(cold,abs=1e-7)
+    # A different graph generation or open set cannot use the snapshot.
+    other=OpenIndex((1,),(1,))
+    assert first_exit_lower(n,other,starts,None,result.seconds,max_visits=0,forward=result.forward)==first_exit_lower(n,other,starts,None,result.seconds,max_visits=0)
