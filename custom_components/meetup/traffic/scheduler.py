@@ -7,6 +7,7 @@ from ..overpass import FetchDeferred
 from ..solver import solve,continuous_relaxation
 from ..csr_graph import STOP
 from ..slowlog import mark
+from ..tile_grid import distance
 
 
 @dataclass(frozen=True)
@@ -69,7 +70,10 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
     # A new refresh pins fresh tile payloads. Reuse an exact solve only
     # after rematching its entire previously observed arc set.
     memo_key=(tuple(sources),target,tuple(flags),static,tolerance,matcher.strategy,matcher.zoom)
-    previous=getattr(network,'_traffic_solve_memo',None) if target is None else None
+    previous=getattr(network,'_traffic_solve_memo',None)
+    if previous is not None:
+        key=previous[0]
+        if key[1:3]!=memo_key[1:3] or key[-2:]!=memo_key[-2:] or len(key[0])!=len(sources) or any(a.mode!=b.mode or distance(a.point,b.point)>100. for a,b in zip(key[0],sources)):previous=None
     memo=previous[1] if previous is not None and previous[0]==memo_key else None
     witnesses={}
     def route(costs,**kwargs):
@@ -102,7 +106,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         # Car parking selection additionally requires an unchanged domain.
         monotone=static.group_lower is None and all(v is None or not v.faster for v in lv)
         if strict_fixed:
-            monotone=monotone and all(v is None or all(isfinite(x) for x in v.costs) and all(isfinite(rate) for rows in v.pieces.values() for _,_,rate in rows) for v in nv)
+            monotone=monotone and all(v is None or all(isfinite(v.costs[a]) for a in v.states) and all(isfinite(rate) for rows in v.pieces.values() for _,_,rate in rows) for v in nv)
         lo=static if static.group_lower is None and static_usable(lv) else None
         if lo is None and not monotone:
             lo=route(lv)
@@ -203,7 +207,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         if warm:warm_failure=acquire(warm)
     # Rematch previous observations against this run's pinned snapshot;
     # expired/missing/new evidence changes the memo key by value.
-    if memo is not None:observe(memo[0])
+    if previous is not None:observe(previous[1][0])
     # Evaluate observations lazily only for actual lower/nominal witnesses.
     while True:
         if cancel:cancel()
@@ -250,7 +254,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
             nominal=upper;incomplete=False;reason='local_within_tolerance'
     if reason=='local_within_tolerance' and (not nominal or not upper or not lower or incomplete or upper.seconds-lower.seconds>tolerance+1e-8):
         reason='unobserved_or_ambiguous_path'
-    if target is None and memo is not None and len(memo[0])<=20000:
+    if memo is not None and len(memo[0])<=20000:
         network._traffic_solve_memo=(memo_key,memo)
     return TrafficResult(nominal,lower,upper,observations,nominal_views,incomplete,reason,run.requests,alternative_gap)
 
