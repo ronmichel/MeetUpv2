@@ -67,12 +67,12 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
             for v,u,r in zip(nominal,pessimistic,result.routes))
     memo=None;witnesses={}
     def route(costs,**kwargs):
-        # A previous exact optimum survives a monotone cost increase
-        # outside its own route. Do not apply to strict parking changes
-        # or free-meeting models whose stop domains depend on evidence.
+        # A previous exact optimum survives a finite monotone cost
+        # increase outside its own route, provided the split and stopping
+        # domains are unchanged. Strict parking is a separate objective.
         role=next((v.kind for v in costs if v is not None),None)
         prior=witnesses.get(role)
-        if target is not None and not strict_fixed and not kwargs.get('parking_reference') and prior:
+        if not strict_fixed and not kwargs.get('parking_reference') and prior:
             old,result=prior
             if result is not None and result.group_lower is None:
                 valid=True
@@ -82,7 +82,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
                              if a.costs[k]!=b.costs[k] or a.pieces.get(k)!=b.pieces.get(k)}
                     if changed.intersection(r.arcs) or any(not isfinite(b.costs[k]) or b.costs[k]<a.costs[k] or a.pieces.get(k)!=b.pieces.get(k) for k in changed):
                         valid=False;break
-                if valid:return result
+                if valid and result.seconds<=kwargs.get('max_seconds',inf)+1e-8:return result
         result=solve(network,sources,target,cost_views=costs,cancel=cancel,coverage=coverage,**kwargs)
         witnesses[role]=(costs,result)
         return result

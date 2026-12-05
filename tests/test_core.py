@@ -660,3 +660,17 @@ def test_free_car_node_dominance_preserves_restricted_arrival_and_stop():
     result=solve(n,sources)
     assert result and distance(result.point,pts[4])<1e-5
     assert result.seconds==pytest.approx((distance(pts[0],pts[3])+distance(pts[3],pts[1])+distance(pts[1],pts[2])+distance(pts[2],pts[4]))/10,abs=1e-5)
+
+
+def test_warm_free_witness_after_small_gps_movement_is_only_an_upper():
+    points=[xy(0),xy(1000),xy(1000,1000),xy(0,1000)]
+    data=osm(points,[((1,2,3,4,1),{'maxspeed':'36'}),((1,3),{'maxspeed':'30'})])
+    for mode in ('walking','car','taxi'):
+        n=compile_network(data)
+        starts=[src(n,points[0],mode,1.),src(n,points[2],mode,1.)]
+        assert solve(n,starts)
+        moved=[src(n,interpolate(points[0],points[1],.035),mode,1.),starts[1]]
+        actual=solve(n,moved)
+        fresh=compile_network(data)
+        reference=solve(fresh,moved,geometric=False,use_grid=False)
+        assert actual and reference and actual.seconds==pytest.approx(reference.seconds,abs=1e-6)

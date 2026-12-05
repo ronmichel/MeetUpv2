@@ -740,6 +740,21 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     cache=getattr(network,'_routing_cache',{})
     memo=cache.get(role) if cacheable else None
     prior_result=None;resume_egress=[]
+    warm_static=not fixed and not dynamic and cacheable and geometric and use_grid
+    previous=getattr(network,'_free_witness',None) if warm_static else None
+    if previous is not None:
+        old_sources,old_result=previous
+        if len(old_sources)==len(sources) and all((a.mode,a.walking_mps)==(b.mode,b.walking_mps) for a,b in zip(old_sources,sources)):
+            # Use only legal real route extensions on the same initial
+            # road, never carry a proof or a guessed time across GPS moves.
+            rows=[]
+            for a,b,route in zip(old_sources,sources,old_result.routes):
+                if a.mode=='taxi' and a.roots!=b.roots and any(root.graph=='car' for root in a.roots):
+                    rows.append(None)
+                else:rows.append(_group_route(network,a,b,route,None))
+            if all(row is not None for row in rows):
+                prior_result=replace(old_result,routes=tuple(rows),forward=(),group_lower=None)
+                U=prior_result.seconds
     if memo is not None and memo[0]==resume_key:
         _,counts,old_splits,old_labels,incumbent,piece_count,old_views=memo
         ow,oc,oe,oa=counts;w,c=network.walk,network.car
@@ -753,7 +768,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                 for e,cuts in old_splits[kind].items())
             for kind in ('walk','car')
         ) and overlay.arc_count-len(c.arc_edge)==piece_count:
-            if incumbent is not None:prior_result=incumbent;U=prior_result.seconds
+            if incumbent is not None and (prior_result is None or incumbent.seconds<=U):prior_result=incumbent;U=prior_result.seconds
             changed_walk={n for e in range(oe,len(w.edge_len)) for n in w.endpoints(e)}
             changed_car=set()
             if has_ride:
@@ -911,6 +926,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     routes=prior_result.routes if rows is None else tuple(Route(t,lab.trace(ref)) for lab,(t,ref) in zip(labels,rows))
     forward=_forward_exits(network,overlay,labels,sources,views,proof_index,max(r.seconds for r in routes),cancel,target=target,routes=routes,potential=bool(potentials)) if proof_index is not None and (proof_index.walk or proof_index.car) else ()
     result=Result(point,routes,settled[0],settled[1],cells,tuple(parkings),tuple(parked_nodes),forward=forward)
+    if warm_static:network._free_witness=(sources,replace(result,forward=()))
     if cacheable:
         cap=400000 if dynamic else 2000000
         if sum(len(l.prev) for l in labels)<=cap//8 and sum(len(l.times) for l in labels)<=cap:
