@@ -479,15 +479,19 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     labels=[Labels(overlay.node_count('walk'),overlay.arc_count,s.mode) for s in sources]
     caps=speed_caps(sources)
     potentials={}
-    if fixed and geometric and len(network.car.arc_edge)>=1000 and (use_potential is True or use_potential is None and max(distance(s.point,target.point) for s in sources)>=1500.):
+    span=max(distance(s.point,target.point) for s in sources) if fixed else 0.
+    if fixed and geometric and len(network.car.arc_edge)>=1000 and (use_potential is True or use_potential is None and span>=1500.):
+        # A truncated reverse Dijkstra remains admissible; avoid settling
+        # an entire regional graph for a short journey.
+        potential_budget=min(250000,max(2048,int(span*8)))
         for src in sources:
             if (src.mode=='car' or src.mode=='taxi' and use_potential is True) and src.walking_mps not in potentials:
-                key=(target,src.walking_mps)
+                key=(target,src.walking_mps,potential_budget)
                 cache=getattr(network,'_potentials',None)
                 if cache is None:cache={};network._potentials=cache
                 if key not in cache:
                     if len(cache)>=4:cache.pop(next(iter(cache)))
-                    cache[key]=fixed_potential(TransferOverlay(network,target.attachments),target,src.walking_mps,cancel=cancel)
+                    cache[key]=fixed_potential(TransferOverlay(network,target.attachments),target,src.walking_mps,limit=potential_budget,cancel=cancel)
                 potentials[src.walking_mps]=cache[key]
     air={kind:array('d',[-1.])*overlay.node_count(kind) for kind in ('walk','car')} if fixed and geometric and any(s.mode!='walking' for s in sources) else {}
     balls=[]
