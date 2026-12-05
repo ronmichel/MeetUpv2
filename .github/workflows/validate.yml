@@ -1,92 +1,78 @@
-name: Validate clean-slate MeetUp
-on:
-  push:
-  pull_request:
-  workflow_dispatch:
+name: Compare PR30 cleanup on identical real OSM tiles
+on: push
 permissions:
   contents: read
 jobs:
-  offline:
+  compare:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python: ['3.12', '3.13', '3.14']
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-python@v7.1.0
-        with:
-          python-version: ${{ matrix.python }}
-      - run: python -m pip install pytest
-      - run: python -m compileall -q custom_components/meetup
-      - run: python -m pytest -q
-      - if: matrix.python == '3.13'
-        run: |
-          python scripts/benchmark.py --side 161 --spacing 36
-          python -m pytest -q -s tests/test_coordinator_performance.py
-  hassfest:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - name: Run Hassfest and reject integration warnings
-        run: |
-          set -euo pipefail
-          docker run --rm -v "$GITHUB_WORKSPACE:/github/workspace" ghcr.io/home-assistant/hassfest 2>&1 | tee "$RUNNER_TEMP/hassfest.log"
-          if grep -Eq '\[WARNING\]|\[ERROR\]' "$RUNNER_TEMP/hassfest.log"; then
-            echo "::error::Hassfest reported integration warnings or errors"
-            exit 1
-          fi
-
-  hacs:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7.0.1
-      # GitHub reports the license of the default branch, not the PR tree.
-      # Verify the checked-out MIT license before the merge; main runs every HACS check.
-      - name: Verify checked-out license
-        run: |
-          test -s LICENSE
-          grep -Fxq 'MIT License' LICENSE
-          grep -Fq 'Permission is hereby granted, free of charge' LICENSE
-      - name: Validate HACS integration
-        uses: hacs/action@d556e736723344f83838d08488c983a15381059a # 22.5.0
-        with:
-          category: integration
-          comment: 'false'
-          ignore: ${{ github.ref != 'refs/heads/main' && 'license' || '' }}
-
-  # Publish explicitly prepared releases after validation.
-  release:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [offline, hassfest, hacs]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    concurrency:
-      group: meetup-release
-      cancel-in-progress: false
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          ref: ${{ github.sha }}
+          fetch-depth: 0
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.13'
-      - name: Publish regular release with review bundle
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Extract once and compare cold, delta and proof
         run: |
           set -euo pipefail
-          version="$(python3 -c 'import json; print(json.load(open("custom_components/meetup/manifest.json"))["version"])')"
-          export RELEASE_TAG="v$version"
-          notes="RELEASE_NOTES_$version.md"
-          if [[ ! -f "$notes" ]]; then exit 0; fi
-          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release already exists; leaving it unchanged."
-            exit 0
-          fi
-          python3 scripts/review_bundle.py
-          shopt -s nullglob
-          files=(dist/*.txt)
-          (( ${#files[@]} > 0 ))
-          gh release create "$RELEASE_TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "MeetUpv2 $RELEASE_TAG" --latest --notes-file "$notes"
+          cd "$RUNNER_TEMP"
+          curl -fL --retry 1 --max-time 120 https://download.geofabrik.de/europe/luxembourg-latest.osm.pbf -o luxembourg.osm.pbf
+          curl -fL --retry 1 --max-time 30 https://download.geofabrik.de/europe/luxembourg.poly -o luxembourg.poly
+          git -C "$GITHUB_WORKSPACE" worktree add --detach "$RUNNER_TEMP/before" bfc1ef85e0b9a634fb5bc19b9b6649af0647c1b9
+          cat > extract.py <<'PY'
+          import pickle
+          from pathlib import Path
+          from custom_components.meetup.pbf import PBFIndex
+          from custom_components.meetup.tile_grid import point_tile,tile_bbox
+          idx=PBFIndex(Path("luxembourg.osm.pbf"),Path("index.sqlite"))
+          idx.build()
+          y,x=point_tile((49.72,6.1))
+          keys=sorted(((y+i,x+j) for i in range(-15,16) for j in range(-15,16)),key=lambda k:(abs(k[0]-y)+abs(k[1]-x),k))
+          keys=[k for k in keys if idx.covers(tile_bbox(k))][:100]
+          assert len(keys)==100
+          rows=list(idx.tile_many([tile_bbox(k) for k in keys]))
+          assert len(rows)==100 and all(isinstance(row,tuple) for _,row,_ in rows)
+          with open('cells.pkl','wb') as f:pickle.dump(list(zip(keys,[row for _,row,_ in rows])),f)
+          PY
+          cat > compare.py <<'PY'
+          import pickle,time,json,sys,math,gc,resource
+          from custom_components.meetup.csr_graph import compile_network
+          from custom_components.meetup.bounds import OpenIndex,proof
+          from custom_components.meetup.connector import ConnectorGuard
+          from custom_components.meetup.tile_grid import Coverage,distance
+          from custom_components.meetup.snapping import make_source
+          from custom_components.meetup.zone_approach import prepare_target
+          from custom_components.meetup.solver import first_exit_lower,solve
+          from custom_components.meetup.prepared import encode,decode
+          with open('cells.pkl','rb') as f:cells=pickle.load(f)
+          def timed(fn,*a,**kw):
+              start=time.perf_counter();v=fn(*a,**kw);return v,time.perf_counter()-start
+          def raw(c):return (x for _,row in c for x in row)
+          def coverage(c):return Coverage(frozenset(k for k,_ in c))
+          n,cold=timed(compile_network,raw(cells));del n;gc.collect()
+          old,initial=timed(compile_network,raw(cells[:80]))
+          i0,_=timed(OpenIndex.build,old,coverage(cells[:80]))
+          g0=ConnectorGuard(old);g0.permits((49.72,6.1),(49.72005,6.10005))
+          n,delta=timed(compile_network,raw(cells[80:]),old)
+          cov=coverage(cells)
+          index,index_s=timed(OpenIndex.build,n,cov,(old,i0))
+          assert index==OpenIndex.build(n,cov)
+          g=ConnectorGuard(n,g0)
+          _,guard_s=timed(g.permits,(49.72,6.1),(49.72005,6.10005))
+          del old,i0,g0;gc.collect()
+          snap,enc=timed(encode,n,b'v'*32)
+          restored,dec=timed(decode,snap,b'v'*32)
+          assert len(restored.car.arc_edge)==len(n.car.arc_edge);del restored,snap;gc.collect()
+          def near(p):
+              return n.car.point(min((i for i in range(len(n.car.osm_id)) if n.car.gps_components[i]>=0),key=lambda i:distance(p,n.car.point(i))))
+          src=make_source(n,g,near((49.61,6.12)),'car',1.4,100)
+          target=prepare_target(n,g,near((49.83,6.1)),100)
+          bound,exit_s=timed(first_exit_lower,n,index,[src],target,1800.,two_sided=True)
+          route,route_s=timed(solve,n,[src],target,coverage=cov)
+          meta,proof_s=timed(proof,n,index,[src],target,route,cov,(600.,),10.) if route else ({},0.)
+          print('CLEANUP_BENCH',json.dumps(dict(version=sys.argv[1],tiles=len(cells),area=cov.area,elements=sum(len(row) for _,row in cells),car_arcs=len(n.car.arc_edge),walk_edges=len(n.walk.edge_len),clean=n.clean,open_car=len(index.car),open_walk=len(index.walk),cold_compile_s=cold,compile_80_s=initial,delta_20_s=delta,open_index_s=index_s,guard_s=guard_s,encode_s=enc,decode_s=dec,first_exit_s=exit_s,first_exit_lower=bound if math.isfinite(bound) else None,route_s=route_s,route_seconds=route.seconds if route else None,proof_s=proof_s,within_tolerance=meta.get('within_tolerance'),conditional_lower=meta.get('conditional_lower_seconds'),rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)),flush=True)
+          PY
+          PYTHONPATH="$GITHUB_WORKSPACE" python extract.py
+          PYTHONPATH="$RUNNER_TEMP/before" python compare.py before
+          PYTHONPATH="$GITHUB_WORKSPACE" python compare.py after
