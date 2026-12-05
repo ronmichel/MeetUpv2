@@ -19,6 +19,7 @@ class TrafficResult:
     incomplete:bool
     reason:str
     requests:int
+    alternative_gap:float=0.
 
 
 @dataclass
@@ -221,13 +222,15 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
     # A verified alternative within the requested gap is preferable to a
     # slightly shorter nominal route whose traffic is still unknown.
     # Require identical nominal/upper costs on its entire real witness.
+    alternative_gap=0.
     if incomplete and target is not None and upper is not None and lower is not None and upper.seconds-lower.seconds<=tolerance+1e-8:
         uv=views('upper')
         if verified_route(upper,nominal_views,uv):
+            alternative_gap=max(0.,upper.seconds-lower.seconds)
             nominal=upper;incomplete=False;reason='local_within_tolerance'
     if reason=='local_within_tolerance' and (not nominal or not upper or not lower or incomplete or upper.seconds-lower.seconds>tolerance+1e-8):
         reason='unobserved_or_ambiguous_path'
-    return TrafficResult(nominal,lower,upper,observations,nominal_views,incomplete,reason,run.requests)
+    return TrafficResult(nominal,lower,upper,observations,nominal_views,incomplete,reason,run.requests,alternative_gap)
 
 
 def _start_evidence(network,root,matcher,run,probe=None):

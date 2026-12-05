@@ -33,7 +33,7 @@ def exact_target(network,guard,p,cancel=None):
     return Target(p,0.,walk,car,meeting_only=True)
 
 
-def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_recovery,cost_views=None,cancel=None,time_budget=.5,clock=monotonic,target_accuracy=0.):
+def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_recovery,cost_views=None,cancel=None,time_budget=.5,clock=monotonic,target_accuracy=0.,center_slack=0.):
     if len(accuracy)!=len(sources) or any(a is None or not isfinite(a) or a<0 for a in tuple(accuracy)+((target_accuracy,) if target is not None else ())):return unavailable('accuracy_unknown')
     deadline=clock()+time_budget;calls=0
     def check():
@@ -89,7 +89,7 @@ def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_
                 return memo
             memo=batch(target,roots)
             center=max(memo[i,p] for i,p in enumerate(points))
-            if result.group_lower is None and abs(center-result.seconds)>1e-5:return unavailable('nominal_mismatch')
+            if result.group_lower is None and not result.seconds-center_slack-1e-5<=center<=result.seconds+1e-5:return unavailable('nominal_mismatch')
             shifted={}
             if moving_target:
                 needed={}

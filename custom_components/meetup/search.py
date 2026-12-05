@@ -391,6 +391,7 @@ class SearchEngine:
         data['grouped_route_approximation']=result.group_lower is not None
         data['grouped_route_gap_seconds']=max(0.,result.seconds-result.group_lower) if result.group_lower is not None else 0.
         data['held_previous_point']=held
+        data['traffic_verified_alternative_gap_seconds']=getattr(traffic,'alternative_gap',0.)
         data['traffic_gps_recovery_assumed']=bool(recovered_traffic)
         data['position_assumption_uncertain']=bool(recovered_traffic)
         data['target_air_fallback']=bool(target and target.air_fallback)
@@ -406,5 +407,5 @@ class SearchEngine:
         mark('sensitivity')
         if recovered_traffic:data.update(unavailable('position_assumption_uncertain'))
         elif pending or not meta.get('snap_covered') or not self.network.clean:data.update(unavailable('map_incomplete'))
-        else:data.update(estimate(self.network,self.guard,coverage,sources,tuple(positions[i].accuracy for i in mobile),target,result,radius=radius,car_recovery=car_recovery,cost_views=views,cancel=cancel,target_accuracy=positions[anchor].accuracy if anchor is not None else 0.))
+        else:data.update(estimate(self.network,self.guard,coverage,sources,tuple(positions[i].accuracy for i in mobile),target,result,radius=radius,car_recovery=car_recovery,cost_views=views,cancel=cancel,target_accuracy=positions[anchor].accuracy if anchor is not None else 0.,center_slack=getattr(traffic,'alternative_gap',0.)))
         return data

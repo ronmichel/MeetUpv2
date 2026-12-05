@@ -622,3 +622,14 @@ def test_fixed_car_reverse_field_reused_for_fractional_moved_starts():
         field=n._car_reverse_fields[0][-1]
         if x==10:previous=field
         else:assert field is previous
+
+
+def test_fixed_taxi_guided_batch_agrees_with_shared_reverse():
+    from custom_components.meetup.solver import fixed_taxi_batch
+    p=[xy(i*100,j*100) for i in range(24) for j in range(24)]
+    ways=[((i+1,i+2),{}) for i in range(576) if i%24<23]+[((i+1,i+25),{}) for i in range(552)]
+    n=compile_network(osm(p,ways));goal=prepare_target(n,ConnectorGuard(n),p[-1],20.,taxi=True)
+    starts=tuple(src(n,p[k],'taxi') for k in (0,1,24))
+    expected=fixed_taxi_batch(n,starts,goal)
+    assert solve(n,starts[:1],goal)
+    assert fixed_taxi_batch(n,starts,goal)==pytest.approx(expected,abs=1e-6)

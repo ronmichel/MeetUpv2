@@ -945,8 +945,9 @@ class _CarReverse:
             if t!=self.values[a]:continue
             self.done[a]=1;required.discard(a);settled+=1
             cost=self.overlay.arc_cost(a,self.view)
+            nd=t+cost
             for b in self.overlay.reverse_turns(a):
-                if isfinite(self.overlay.arc_cost(b,self.view)):self.offer(b,t+cost)
+                if nd<self.values[b] and (self.view is None or isfinite(self.overlay.arc_cost(b,self.view))):self.offer(b,nd)
         return tuple(min((root.seconds+min(direct,min((cost+self.values[a] for a,cost in choices),default=inf))
                           for root,direct,choices in group),default=inf) for group in roots)
 
@@ -1000,7 +1001,18 @@ def fixed_taxi_batch(network,sources,target,view=None,cancel=None):
     speed=sources[0].walking_mps
     if any(s.mode!='taxi' or s.walking_mps!=speed for s in sources):raise ValueError('incompatible Taxi batch')
     o=make_overlay(network,sources,target,(view,)*len(sources))
-    field=TargetSnap(o,target,cancel);w=o.node_count('walk');c=o.node_count('car');a=o.arc_count
+    field=TargetSnap(o,target,cancel)
+    # A regional reverse sweep may visit far more states than a few exact
+    # guided queries. Reuse the already computed reverse lower field in
+    # that case; all queries still share the same finite transfer overlay.
+    if len(network.car.arc_edge)>=1000 and (target,speed) in getattr(network,'_potentials',{}) and (view is None or not view.faster):
+        out=[]
+        for src in sources:
+            if cancel:cancel()
+            result=solve(network,(src,),target,cost_views=(view,),cancel=cancel,use_potential=True,_prepared=(o,field))
+            out.append(result.seconds if result else inf)
+        return tuple(out)
+    w=o.node_count('walk');c=o.node_count('car');a=o.arc_count
     # ACCESS, EGRESS, arrival arc, legal stopped car position.
     E=w;RIDE0=2*w;STOP0=RIDE0+a
     values=array('d',[inf])*(STOP0+c);heap=[];visits=0
