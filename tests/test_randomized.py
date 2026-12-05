@@ -67,3 +67,24 @@ def test_dense_independent_source_fields_match_arc_solver(seed):
                 assert all(distance(a[2],b[1])<1e-5 for a,b in zip(route.steps,route.steps[1:]))
         a,b=rng.choice(ways)[0]
         sources=(make_source(n,g,interpolate(points[a-1],points[b-1],.37),modes[0],1.4,1.,0.),*sources[1:])
+
+
+def test_regional_dense_fields_are_reused_only_for_unchanged_sources():
+    from custom_components.meetup.solver import _simple_free_eligible
+    from custom_components.meetup.traffic.matching import TrafficCostView,Observation
+    from custom_components.meetup.tile_grid import interpolate
+    side=53;points=[xy(j*100,i*100) for i in range(side) for j in range(side)]
+    ways=[((i*side+j+1,b),{'maxspeed':'36'}) for i in range(side) for j in range(side)
+          for b in ([i*side+j+2] if j+1<side else [])+([i*side+j+side+1] if i+1<side else [])]
+    n=compile_network(osm(points,ways));g=ConnectorGuard(n)
+    sources=tuple(make_source(n,g,points[i],'car',1.,1.,0.) for i in (0,side-1,side*(side-1),side*side-1))
+    assert _simple_free_eligible(n,sources,(None,)*4)
+    first=solve(n,sources);assert first and first.settled_phase1>=len(n.car.osm_id)*4
+    moved=(make_source(n,g,interpolate(points[0],points[1],.35),'car',1.,1.,0.),*sources[1:])
+    second=solve(n,moved)
+    assert second and second.settled_phase1<=len(n.car.osm_id)
+    reference=solve(n,moved,use_grid=False,geometric=False,reuse=False)
+    assert reference and second.seconds==pytest.approx(reference.seconds,abs=1e-6)
+    # A true partial interval must fall back to directed arc-state search.
+    view=TrafficCostView(n.car,{0:Observation('vector',1.,1.,1.,((.2,.7,2.,2.,2.),))})
+    assert not _simple_free_eligible(n,moved,(view,)*4)

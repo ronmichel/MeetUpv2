@@ -55,7 +55,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
     def static_usable(vs):
         v=next((v for v in vs if v is not None),None)
         if v is None:return True
-        if v.faster or v.kind=='upper' and zero_stop(static):return False
+        if v.faster or v.kind=='upper' and (zero_stop(static) or any(f and r.arcs and not network.car.arc_flags[r.arcs[-1]]&STOP for f,r in zip(flags,static.routes))):return False
         if strict_fixed and (not all(isfinite(v.costs[a]) for a in v.states) or not all(isfinite(rate) for rows in v.pieces.values() for _,_,rate in rows)):return False
         return all(v.cost(a)==network.car.arc_base_time[a] and not v.pieces.get(a) for a in static_arcs)
     def verified_route(result,nominal,pessimistic):

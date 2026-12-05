@@ -379,6 +379,7 @@ def _group_route(network,leader,member,route,view):
     """Reuse a real route only via the member's legal, paid initial root."""
     from .csr_graph import FWD,BWD
     if leader==member:return route
+    if not route.steps and len(leader.roots)!=1:return None
     for root in leader.roots:
         steps=route.steps
         mode='gps' if leader.mode=='car' else 'walk'
@@ -448,6 +449,10 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse):
         for a,e in enumerate(car.arc_edge):(fwd if car.arc_flags[a]&FWD else bwd)[e]=a
         directions=car._free_directions=(fwd,bwd)
     fwd,bwd=directions
+    # Distances and predecessors are dense: cap by retained node count,
+    # not just the number of sources on a regional graph.
+    capacity=min(8,400000//max(1,len(g.osm_id)))
+    reuse=reuse and capacity>0
     cache=getattr(network,'_free_fields',[]) if reuse else []
     fields=[];settled=0
     def rates(src,costs,e):
@@ -469,7 +474,8 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse):
             costs=cost_vectors[id(view)]
         key=(src.mode,src.point,src.walking_mps,src.roots)
         hit=next((x for x in cache if x[0]==key and (x[1] is costs or x[1]==costs)),None)
-        if hit is not None:fields.append(hit);continue
+        if hit is not None:
+            cache.remove(hit);cache.append(hit);fields.append(hit);continue
         d=array('d',[inf])*len(g.osm_id);pred=array('i',[-1])*len(d);seeds={};roots=defaultdict(list);heap=[]
         def seed(n,t,k,arc,f):
             if t<d[n]:d[n]=t;seeds[n]=(k,arc,f);heappush(heap,(t,n))
@@ -495,7 +501,7 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse):
                     v=car.arc_v[a];nd=t+costs[a]
                     if nd<d[v]:d[v]=nd;pred[v]=a;heappush(heap,(nd,v))
         hit=(key,costs,d,pred,seeds,roots);fields.append(hit)
-        if reuse:cache.append(hit);del cache[:-8]
+        if reuse:cache.append(hit);del cache[:-capacity]
     if reuse:network._free_fields=cache
     best=None;U=inf;where=None
     def accept(times,p,location):
