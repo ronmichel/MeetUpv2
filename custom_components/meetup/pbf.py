@@ -268,7 +268,7 @@ class PBFIndex:
         if signature!=self._coverage_stat:
             digest=sha256(self.coverage.read_bytes()).hexdigest()
             shapes=polygons(self.coverage)
-            self.shapes=shapes;self._coverage_digest=digest;self._coverage_stat=signature
+            self.shapes=shapes;self._coverage_digest=digest;self._coverage_stat=signature;self._coverage_cache={}
     def close(self):self._cancel.set()
     def _check(self):
         if self._cancel.is_set():raise InterruptedError('PBF indexing cancelled')
@@ -292,9 +292,17 @@ class PBFIndex:
     @property
     def version(self):
         self._refresh_coverage();st=self.pbf.stat()
-        return sha256(canonical([self.SCHEMA,str(self.pbf.resolve()),st.st_size,st.st_mtime_ns,self._coverage_digest])).hexdigest()
+        identity=(self.SCHEMA,str(self.pbf.resolve()),st.st_size,st.st_mtime_ns,self._coverage_digest)
+        cached=getattr(self,'_version_cache',None)
+        if cached is None or cached[0]!=identity:
+            cached=(identity,sha256(canonical(identity)).hexdigest());self._version_cache=cached
+        return cached[1]
     def covers(self,bbox):
-        self._refresh_coverage();return covered(bbox,self.shapes)
+        self._refresh_coverage();cache=self._coverage_cache
+        if bbox not in cache:
+            if len(cache)>=4096:cache.clear()
+            cache[bbox]=covered(bbox,self.shapes)
+        return cache[bbox]
     def status(self):
         with self._lock:
             if str(self.index.resolve()) in self._building:return 'building'
