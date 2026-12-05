@@ -534,3 +534,16 @@ def test_free_uncertainty_batches_all_fixed_point_scenarios(monkeypatch):
     assert partial['uncertainty_status']=='fixed_point_estimated'
     assert partial['time_uncertainty_seconds']==out['time_uncertainty_seconds']
     assert partial['optimal_time_uncertainty_seconds'] is None and partial['meeting_accuracy_m'] is None
+
+def test_regional_car_reverse_traffic_reuses_directed_field():
+    points=[xy(i*100,j*100) for i in range(24) for j in range(24)]
+    ways=[((i+1,i+2),{}) for i in range(576) if i%24<23]+[((i+1,i+25),{}) for i in range(552)]
+    n=compile_network(osm(points,ways));goal=prepare_target(n,ConnectorGuard(n),points[-1],20.)
+    view=TrafficCostView(n.car,{0:Observation('vector',2,2,2)})
+    for k in (0,25):
+        starts=tuple(src(n,points[k+i],'car') for i in (0,1,24))
+        expected=tuple(solve(n,[s],goal,cost_views=[view],reuse=False).seconds for s in starts)
+        assert fixed_car_batch(n,starts,goal,view)==pytest.approx(expected,abs=1e-6)
+        field=n._car_reverse_fields[0][-1]
+        if k==0:first=field
+        else:assert field is first

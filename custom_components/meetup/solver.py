@@ -9,7 +9,7 @@ from array import array
 from collections import defaultdict
 from dataclasses import dataclass,replace,field
 from weakref import ref as weakref
-from heapq import heappop,heappush
+from heapq import heappop,heappush,heapify
 from itertools import combinations,chain
 from math import floor,inf,isfinite,sqrt
 from .tile_grid import CAR_CAP,R,distance,interpolate,vector,cross,dot,unit,point_tile
@@ -1260,14 +1260,14 @@ class _CarReverse:
     def __init__(self,overlay,target,speed,view,nodes,cancel):
         self.overlay=overlay;self.view=view;self.nodes=nodes;self.speed=speed
         self.approach=TargetSnap(overlay,target,cancel)
-        self.values=array('d',[inf])*overlay.arc_count;self.done=bytearray(overlay.arc_count);self.heap=[]
+        self.values=array('d',[inf])*overlay.arc_count;self.done=bytearray(overlay.arc_count);self.heap=[];self.rank=None
         for n in nodes:
             t=self.approach.car_time(n,speed)
             for a in overlay.car_in(n):
                 if overlay.stop(a) and isfinite(overlay.arc_cost(a,view)):self.offer(a,t)
 
     def offer(self,a,t):
-        if t<self.values[a]:self.values[a]=t;heappush(self.heap,(t,a))
+        if t<self.values[a]:self.values[a]=t;heappush(self.heap,(t+(self.rank(a) if self.rank else 0.),t,a))
 
     def root(self,root):
         o=self.overlay;c=o.network.car;f=root.fraction
@@ -1292,10 +1292,22 @@ class _CarReverse:
     def query(self,sources,cancel):
         roots=[[(root,*self.root(root)) for root in s.roots] for s in sources]
         required={a for group in roots for _,_,choices in group for a,cost in choices if isfinite(cost) and not self.done[a]}
+        if required and self.rank is None and len(self.overlay.network.car.arc_edge)>=1000:
+            # Keep one consistent potential for the lifetime of this resumable field.
+            o=self.overlay;c=o.network.car;points=[a.point for s in sources for a in s.roots];center=points[0]
+            radius=max(distance(center,p) for p in points);cap=getattr(c,'_loaded_speed',None)
+            if cap is None:cap=c._loaded_speed=max((d/t for d,t in zip(c.arc_len,c.arc_base_time)),default=CAR_CAP)
+            if self.view is not None and self.view.faster:cap/=.75
+            h={}
+            def rank(a):
+                n=o.arc_end(a)
+                if n not in h:h[n]=max(0.,distance(center,o.point('car',n))-radius)*(1-1e-9)/cap
+                return h[n]
+            self.rank=rank;self.heap=[(t+rank(a),t,a) for _,t,a in self.heap];heapify(self.heap)
         settled=0
         while self.heap and required:
             if cancel and settled%128==0:cancel()
-            t,a=heappop(self.heap)
+            _,t,a=heappop(self.heap)
             if t!=self.values[a]:continue
             self.done[a]=1;required.discard(a);settled+=1
             cost=self.overlay.arc_cost(a,self.view)
@@ -1324,9 +1336,6 @@ def fixed_car_batch(network,sources,target,view=None,cancel=None):
     if any(s.mode!='car' or s.walking_mps!=speed for s in sources):raise ValueError('incompatible Car batch')
     overlay=make_overlay(network,sources,target,(view,)*len(sources))
     approach=TargetSnap(overlay,target,cancel)
-    if view is not None:
-        guided=_guided_fixed_batch(network,sources,target,view,overlay,approach,cancel)
-        if guided is not None:return guided
     groups={}
     for i,src in enumerate(sources):
         parking=approach.select(src,view)
