@@ -141,6 +141,16 @@ def modern(data,people):
                                         routing_seconds=elapsed-timing.get('sensitivity',0.),sensitivity_seconds=timing.get('sensitivity',0.),phases=dict(timing)))
                     except Exception as exc:
                         rows.append(dict(modes=modes,traffic=traffic,phase=phase,error=repr(exc)))
+                if not traffic and modes[-1]=='stationary' and len(set(modes[:-1]))==1 and modes[0] in ('car','walking'):
+                    import cProfile,pstats,io
+                    from custom_components.meetup.tile_grid import Coverage
+                    engine.static_memo=None
+                    coverage=Coverage(frozenset(engine.records))
+                    profiler=cProfile.Profile()
+                    profiler.runcall(engine._static,positions,tuple(range(people-1)),people-1,20.,500.,500.,coverage,None,(),TOLERANCE)
+                    stream=io.StringIO()
+                    pstats.Stats(profiler,stream=stream).sort_stats('cumulative').print_stats(18)
+                    print('PROFILE',people,modes[0],stream.getvalue(),flush=True)
     return rows
 
 
