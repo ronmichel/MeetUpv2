@@ -506,3 +506,18 @@ def test_physical_certificate_skips_all_optional_boundary_work(monkeypatch):
     monkeypatch.setattr(bounds,'geographic_frontier',forbidden)
     monkeypatch.setattr(bounds,'open_interior_lower',forbidden)
     assert bounds.proof(n,index,starts,None,r,coverage,(1.,1.),1.)['within_tolerance']
+
+
+def test_nearest_projection_matches_exhaustive_radius():
+    from custom_components.meetup.snapping import safe_walk,strict_car
+    from custom_components.meetup.csr_graph import GPS
+    p=[xy(i*12,j*12) for i in range(10) for j in range(10)]
+    ways=[((i+1,i+2),{}) for i in range(100) if i%10<9]+[((i+1,i+11),{}) for i in range(90)]
+    n=compile_network(osm(p,ways));g=ConnectorGuard(n)
+    for q in (xy(7,8),xy(35,51),xy(85,90),xy(-2,-3)):
+        assert safe_walk(n,g,q,20.,nearest_only=True)==safe_walk(n,g,q,20.)[:1]
+        rows=[x for x in n.car_index.radius(q,520.) if any(n.car.arc_flags[a]&GPS for a in n.car.arcs(x[0]))]
+        for prev in (None,p[23]):
+            key=lambda x:(round(x[3],2),distance(x[2],prev),x[3],x[0],x[1]) if prev is not None else (x[3],x[0],x[1])
+            e,f,r,d=min(rows,key=key);a=strict_car(n,q,20.,520.,previous=prev).roots[0]
+            assert (a.edge,a.fraction,a.point,a.meters)==(e,f,r,d)

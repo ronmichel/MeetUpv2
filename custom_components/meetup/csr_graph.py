@@ -224,6 +224,28 @@ class SpatialIndex:
             if sum(max(0.,self.lo[j+i]-x,x-self.hi[j+i])**2 for i,x in enumerate(v))>r2:continue
             if self.left[node]>=0:stack.extend((self.left[node],self.right[node]));continue
             yield from self.edges[self.offset[node]:self.offset[node]+self.count[node]]
+    def nearest(self,p,r,accept,cancel=None,*,rank=None,tie=0.):
+        """Best exact projection, pruning only by conservative chord bounds."""
+        from heapq import heappop,heappush
+        if self.root<0:return None
+        v=vector(p);best=None;key=None;limit=r;heap=[];visits=0
+        def push(n):
+            j=3*n;bound=sum(max(0.,self.lo[j+i]-x,x-self.hi[j+i])**2 for i,x in enumerate(v))
+            if bound<=(limit/R+1e-12)**2:heappush(heap,(bound,n))
+        push(self.root)
+        while heap:
+            bound,n=heappop(heap)
+            if bound>(limit/R+1e-12)**2:break
+            visits+=1
+            if cancel and visits%64==0:cancel()
+            if self.left[n]>=0:push(self.left[n]);push(self.right[n]);continue
+            for e in self.edges[self.offset[n]:self.offset[n]+self.count[n]]:
+                u,w=self.graph.endpoints(e);f,q,d=project(p,self.graph.point(u),self.graph.point(w))
+                if d>min(r,limit)+1e-7 or not accept(e,q):continue
+                k=rank(e,f,q,d) if rank else (d,e,f)
+                if key is None or k<key:
+                    best=(e,f,q,d);key=k;limit=min(r,d+tie)
+        return best
     def radius(self,p,r,cancel=None):
         for e in self.candidates(p,r,cancel):
             u,w=self.graph.endpoints(e);f,q,d=project(p,self.graph.point(u),self.graph.point(w))
