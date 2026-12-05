@@ -240,15 +240,16 @@ class SpatialIndex:
             if cancel and visits%64==0:cancel()
             if self.left[n]>=0:push(self.left[n]);push(self.right[n]);continue
             for e in self.edges[self.offset[n]:self.offset[n]+self.count[n]]:
-                u,w=self.graph.endpoints(e);f,q,d=project(p,self.graph.point(u),self.graph.point(w))
+                u,w=self.graph.endpoints(e);f,q,d=project(p,self.graph.point(u),self.graph.point(w),length=self.graph.edge_len[e],pv=v)
                 if d>min(r,limit)+1e-7 or not accept(e,q):continue
                 k=rank(e,f,q,d) if rank else (d,e,f)
                 if key is None or k<key:
                     best=(e,f,q,d);key=k;limit=min(r,d+tie)
         return best
     def radius(self,p,r,cancel=None):
+        pv=vector(p)
         for e in self.candidates(p,r,cancel):
-            u,w=self.graph.endpoints(e);f,q,d=project(p,self.graph.point(u),self.graph.point(w))
+            u,w=self.graph.endpoints(e);f,q,d=project(p,self.graph.point(u),self.graph.point(w),length=self.graph.edge_len[e],pv=pv)
             if d<=r+1e-7:yield e,f,q,d
 
 

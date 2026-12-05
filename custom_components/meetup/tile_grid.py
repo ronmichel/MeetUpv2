@@ -13,11 +13,11 @@ def vector(p):
     a,b=map(radians,p)
     return cos(a)*cos(b),cos(a)*sin(b),sin(a)
 
-def dot(a,b):return sum(x*y for x,y in zip(a,b))
+def dot(a,b):return a[0]*b[0]+a[1]*b[1]+a[2]*b[2]
 def cross(a,b):return a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]
 def unit(a):
     n=sqrt(dot(a,a))
-    return tuple(x/n for x in a) if n else a
+    return (a[0]/n,a[1]/n,a[2]/n) if n else a
 
 def coord(v):return degrees(atan2(v[2],hypot(v[0],v[1]))),degrees(atan2(v[1],v[0]))
 
@@ -34,17 +34,20 @@ def interpolate(p,q,f):
     if abs(sin(angle))<1e-14:raise ValueError('Antipodal road segment')
     return coord(tuple((sin((1-f)*angle)*x+sin(f*angle)*y)/sin(angle) for x,y in zip(a,b)))
 
-def project(p,a,b):
-    length=distance(a,b)
+def project(p,a,b,*,length=None,pv=None):
+    if length is None:length=distance(a,b)
     if length<=1e-8:return 0.,a,distance(p,a)
-    av,bv,pv=vector(a),vector(b),vector(p);n=unit(cross(av,bv))
-    v=unit(tuple(x-dot(pv,n)*y for x,y in zip(pv,n)))
-    candidates=[(0.,a,distance(p,a)),(1.,b,distance(p,b))]
-    for w in (v,tuple(-x for x in v)):
+    av,bv=vector(a),vector(b);pv=vector(p) if pv is None else pv
+    n=unit(cross(av,bv));k=dot(pv,n)
+    v=unit((pv[0]-k*n[0],pv[1]-k*n[1],pv[2]-k*n[2]))
+    da,db=distance(p,a),distance(p,b)
+    best=(0.,a,da) if da<=db else (1.,b,db)
+    for w in (v,(-v[0],-v[1],-v[2])):
         t=atan2(dot(cross(av,w),n),dot(av,w))
         if 0<t<length/R:
-            q=coord(w);candidates.append((t*R/length,q,distance(p,q)))
-    return min(candidates,key=lambda x:(x[2],x[0]))
+            q=coord(w);d=distance(p,q)
+            if d<best[2] or d==best[2] and t*R/length<best[0]:best=(t*R/length,q,d)
+    return best
 
 def destination(p,bearing,meters):
     a,b=map(radians,p);t=radians(bearing);d=meters/R

@@ -423,3 +423,11 @@ def test_exact_tile_clearance_is_conservative_at_seams_and_high_latitude():
         assert min(samples)-clear<10.
         s,w,n,e=tile_bbox(key)
         assert coverage.clearance(((s+n)/2,w))<1e-4
+
+
+def test_projection_precomputed_geometry_matches_default():
+    from custom_components.meetup.tile_grid import project,vector,distance
+    for a,b,p in (((48.1,11.3),(48.1,11.301),(48.1001,11.3005)),
+                  ((80.,179.99),(80.,-179.99),(80.001,180.)),
+                  ((48.1,11.3),(48.1,11.301),(48.1,11.3))):
+        assert project(p,a,b)==project(p,a,b,length=distance(a,b),pv=vector(p))
