@@ -630,7 +630,16 @@ def preferred_free(network,sources,target,views,cancel=None):
     elif 'car' in modes:target=replace(target,walk=())
     else:target=replace(target,parking_cuts=())
     if not target.attachments:return None
-    return _simple_free(network,sources,views,None,cancel,True,preferred=target)
+    result=_simple_free(network,sources,views,None,cancel,True,preferred=target)
+    if result is None:return None
+    # Keep the published point exactly, and charge the tiny projection
+    # discrepancy as a connector (never an unaccounted change of target).
+    d=distance(result.point,target.point)
+    from .zone_approach import EXACT_METERS
+    if d>EXACT_METERS:return None
+    if d==0:return result
+    routes=tuple(Route(r.seconds+d/src.walking_mps,r.steps+(('walk',result.point,target.point,d,None),)) for src,r in zip(sources,result.routes))
+    return replace(result,point=target.point,routes=routes)
 
 
 def _simple_free_eligible(network,sources,views):

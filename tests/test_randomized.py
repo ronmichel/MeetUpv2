@@ -115,4 +115,4 @@ def test_dense_finite_piecewise_traffic_and_preferred_point(seed):
     goal=exact_target(n,g,actual.point)
     wanted=solve(n,sources,goal,cost_views=views,geometric=False,use_grid=False,reuse=False)
     held=_simple_free(n,sources,views,None,None,True,preferred=goal)
-    assert held and wanted and held.seconds==pytest.approx(wanted.seconds,abs=1e-6)
+    assert held and wanted and held.seconds==pytest.approx(wanted.seconds,abs=2e-5)

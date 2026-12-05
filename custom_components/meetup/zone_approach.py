@@ -8,6 +8,7 @@ from .snapping import safe_walk,safe_stops,SnapError
 from .csr_graph import FWD,BWD
 
 TIE_METERS=.5
+EXACT_METERS=1e-5
 
 
 @dataclass(frozen=True)
@@ -148,7 +149,11 @@ class TargetSnap:
             if a.meters>0:yield ('walk',a.point,self.target.point,a.meters,None)
 
     def car_path(self,node):
-        w=self.overlay.other('car',node);direct=self.direct.get(node,inf)
+        direct=self.direct.get(node,inf)
+        if self.target.meeting_only:
+            if 0<direct<inf:yield ('walk',self.overlay.point('car',node),self.target.point,direct,None)
+            return
+        w=self.overlay.other('car',node)
         if w>=0 and self.car_meters(node)==self.meters[w] and w in self.done:
             yield from self.walk_path(w)
         elif isfinite(direct) and direct>0:
@@ -197,7 +202,7 @@ class TargetSnap:
         main=any(c.gps_components[c.edge_u[a.edge]]==c.main_component_id for a in source.roots if a.graph=='car')
         direct=sorted((d,n) for n,d in self.direct.items())
         if self.target.meeting_only:
-            return Parking(tuple(sorted(n for n,d in self.direct.items() if d<=1e-6)),())
+            return Parking(tuple(sorted(n for n,d in self.direct.items() if d<=EXACT_METERS)),())
         if not departures:
             # Zero-drive egress: a blocked vehicle can leave on foot from
             # its actual snapped position, even on a non-stoppable arc.

@@ -5,7 +5,7 @@ from math import ceil,isfinite
 from time import monotonic
 from .tile_grid import destination,distance,SAFETY
 from .snapping import make_source,SnapError,safe_walk,safe_stops
-from .zone_approach import Target,prepare_target,walking_field
+from .zone_approach import Target,prepare_target,walking_field,EXACT_METERS
 from .solver import solve,fixed_car_batch,fixed_taxi_batch
 
 
@@ -27,8 +27,8 @@ def unavailable(reason):return dict(uncertainty_status=reason,time_uncertainty_s
 
 def exact_target(network,guard,p,cancel=None):
     # The published meeting must remain on the same legal terminal domain.
-    walk=tuple(a for a in safe_walk(network,guard,p,1e-5,cancel) if a.meters<=1e-5)
-    car=tuple(a for a in safe_stops(network,guard,p,1e-5,cancel) if a.meters<=1e-5)
+    walk=tuple(a for a in safe_walk(network,guard,p,EXACT_METERS,cancel) if a.meters<=EXACT_METERS)
+    car=tuple(a for a in safe_stops(network,guard,p,EXACT_METERS,cancel) if a.meters<=EXACT_METERS)
     if not walk and not car:raise SnapError('meeting_not_exactly_on_graph')
     return Target(p,0.,walk,car,meeting_only=True)
 
