@@ -9,7 +9,7 @@ from array import array
 from collections import defaultdict
 from dataclasses import dataclass,replace,field
 from weakref import ref as weakref
-from heapq import heappop,heappush,heapify
+from heapq import heappop,heappush
 from itertools import combinations,chain
 from math import floor,inf,isfinite,sqrt
 from .tile_grid import CAR_CAP,R,distance,interpolate,vector,cross,dot,unit,point_tile
@@ -465,7 +465,7 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,field_cache=No
                 (costs[bwd[e]],bwd[e]) if bwd[e]>=0 else (inf,None))
     # Full arc distances are integrated once. Only genuinely nonuniform
     # finite intervals require extra breakpoints for continuous meetings.
-    cost_vectors={};changes={}
+    cost_vectors={}
     for src,view in zip(sources,views):
         if cancel:cancel()
         costs=None;pieces={}
@@ -501,48 +501,9 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,field_cache=No
                 (a,af),(b,ab)=rates(src,costs,e)
                 if isfinite(a):seed(v,root.seconds+partial(pieces,af,f,1.,a),k,af,1.)
                 if isfinite(b):seed(u,root.seconds+partial(pieces,ab,1-f,1.,b),k,ab,0.)
-        # A previous shortest-path tree remains a collection of real
-        # paths. Repair increased tree arcs and changed root seeds; then
-        # propagate decreases, including exact changes to GPS root seeds.
-        prior=next((x for x in reversed(cache) if x[0]==key),None) if not pessimistic else None
-        if prior is None and not pessimistic:
-            prior=next((x for x in reversed(cache) if x[0][0]==src.mode and x[0][2]==src.walking_mps and distance(x[0][1],src.point)<=100.),None)
-        changed=()
-        if prior is not None and costs is not None and prior[1] is not costs:
-            pair=(id(prior[1]),id(costs))
-            if pair not in changes:
-                changes[pair]=(prior[1],costs,tuple(a for a,(old,new) in enumerate(zip(prior[1],costs)) if old!=new))
-            changed=changes[pair][2]
-            if len(changed)>len(costs)//10:prior=None
-        if prior is None:
-            d=array('d',[inf])*len(g.osm_id);pred=array('i',[-1])*len(d)
-        else:
-            d=array('d',prior[2]);pred=array('i',prior[3]);seeds=dict(prior[4])
-            invalid={car.arc_v[a] for a in changed if costs[a]>prior[1][a] and pred[car.arc_v[a]]==a}
-            invalid.update(n for n in seeds if pred[n]<0 and d[n]<initial.get(n,(inf,))[0])
-            stack=list(invalid);work=0
-            while stack:
-                n=stack.pop();work+=1
-                if cancel and work%256==0:cancel()
-                children=((v,e) for v,e,_ in walk.outgoing(n)) if costs is None else ((car.arc_v[a],a) for a in car.outgoing(n))
-                for v,a in children:
-                    if pred[v]==a and v not in invalid:invalid.add(v);stack.append(v)
-            for n in invalid:d[n]=inf;pred[n]=-1;seeds.pop(n,None)
-            for n in invalid:
-                incoming=((u,e,length/src.walking_mps) for u,e,length in walk.outgoing(n,True)) if costs is None else ((car.arc_u[a],a,costs[a]) for a in row(car.node_in_offsets,car.node_in_arcs,n))
-                for u,a,cost in incoming:
-                    if u in invalid:continue
-                    nd=d[u]+cost
-                    if nd<d[n]:d[n]=nd;pred[n]=a
-                if isfinite(d[n]):heappush(heap,(d[n],n))
-            for a in changed:
-                if costs[a]>=prior[1][a]:continue
-                v=car.arc_v[a];nd=d[car.arc_u[a]]+costs[a]
-                if nd<d[v]:d[v]=nd;pred[v]=a;heappush(heap,(nd,v))
+        d=array('d',[inf])*len(g.osm_id);pred=array('i',[-1])*len(d)
         for n,(t,k,arc,f) in initial.items():
-            if t<d[n]:
-                d[n]=t;pred[n]=-1;seeds[n]=(k,arc,f);heappush(heap,(t,n))
-            elif t==d[n] and pred[n]<0:seeds[n]=(k,arc,f)
+            d[n]=t;seeds[n]=(k,arc,f);heappush(heap,(t,n))
         while heap:
             t,n=heappop(heap)
             if t!=d[n]:continue
@@ -986,16 +947,8 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             orig,_,_,l,r,_,_=overlay.arc(a);piece(i,'car',network.car.arc_edge[orig],l,r,t,cost,ref,step[1],step[2],step[3],orig)
         offer(i,RIDE,a,t+cost,Ref(ref.state,ref.tail+(step,)),f)
 
-    # One bounded cache: static labels and at most three traffic roles.
-    has_ride=any(s.mode!='walking' for s in sources)
-    dynamic=any(v is not None for v in views)
-    cacheable=reuse and not isfinite(max_seconds) and (not fixed or has_ride) and not _proof_boarding and _weights is None and _prepared is None and _overlay is None and (has_ride if dynamic else parking_reference is None)
-    resume_key=(tuple((s.mode,s.point,s.walking_mps,s.roots,s.group,s.free_radius) for s in sources),target,geometric)
-    role=tuple((v.kind,v.enabled) if v is not None else None for v in views) if dynamic else None
-    cache=getattr(network,'_routing_cache',{})
-    memo=cache.get(role) if cacheable else None
-    prior_result=None;resume_egress=[]
-    warm_static=not fixed and not dynamic and cacheable and geometric and use_grid
+    prior_result=None
+    warm_static=not fixed and reuse and not any(v is not None for v in views) and not isfinite(max_seconds) and not _proof_boarding and _weights is None and _overlay is None and geometric and use_grid
     previous=getattr(network,'_free_witness',None) if warm_static else None
     if previous is not None:
         old_sources,old_result=previous
@@ -1010,76 +963,6 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             if all(row is not None for row in rows):
                 prior_result=replace(old_result,routes=tuple(rows),forward=(),group_lower=None)
                 U=prior_result.seconds
-    if memo is not None and memo[0][1:]==resume_key[1:] and len(memo[0][0])==len(sources):
-        _,counts,old_splits,old_labels,incumbent,piece_count,old_views=memo
-        same=tuple(a==b for a,b in zip(memo[0][0],resume_key[0]));unchanged=all(same)
-        ow,oc,oe,oa=counts;w,c=network.walk,network.car
-        dw,dc,da=len(w.osm_id)-ow,len(c.osm_id)-oc,len(c.arc_edge)-oa
-        def map_node(kind,n):
-            base,delta=(ow,dw) if kind=='walk' else (oc,dc)
-            return n+delta if n>=base else n
-        if any(same) and min(dw,dc,da)>=0 and all(
-            len(overlay.splits[kind])==len(old_splits[kind]) and all(
-                overlay.splits[kind].get(e)==tuple((f,map_node(kind,n)) for f,n in cuts)
-                for e,cuts in old_splits[kind].items())
-            for kind in ('walk','car')
-        ) and overlay.arc_count-len(c.arc_edge)==piece_count:
-            if unchanged and incumbent is not None and (prior_result is None or incumbent.seconds<=U):prior_result=incumbent;U=prior_result.seconds
-            changed_walk={n for e in range(oe,len(w.edge_len)) for n in w.endpoints(e)}
-            changed_car=set()
-            if has_ride:
-                changed_car.update(c.arc_u[oa:])
-                # New shared OSM nodes are new transfer/terminal possibilities.
-                changed_car.update(n for n in range(oc) if network.car_to_walk_node[n]>=ow)
-                changed_walk.update(n for n in range(ow) if network.walk_to_car_node[n]>=oc or network.walk_to_car_node[n] in changed_car)
-            for i,(lab,prior) in enumerate(zip(labels,old_labels)):
-                if not same[i]:continue
-                def map_state(state):
-                    layer,n=prior.decode(state)
-                    n=n+da if layer==RIDE and n>=oa else n if layer==RIDE else map_node('walk',n)
-                    return lab.state(layer,n)
-                def map_ref(r):return Ref(map_state(r.state),r.tail) if r.state>=0 else r
-                invalid=set()
-                if views[i] is not None:
-                    old,new=old_views[i],views[i]
-                    # Unknown defaults are unchanged within a cost role.
-                    # Invalidate every dependency of an affected ride arc,
-                    # including closures, speedups and partial intervals.
-                    changed={a for a in old.states.keys()|new.states.keys()
-                             if a<len(old.costs) and (old.costs[a]!=new.costs[a] or old.pieces.get(a)!=new.pieces.get(a))}
-                    if changed:
-                        # A legal exit can depend on an unused outgoing stop arc.
-                        exit_changed=sources[i].mode=='taxi' and any(isfinite(old.costs[a])!=isfinite(new.costs[a]) or old.pieces.get(a)!=new.pieces.get(a) for a in changed)
-                        children=defaultdict(list)
-                        for state,r in prior.prev.items():
-                            if r.state>=0:children[r.state].append(state)
-                            if exit_changed and prior.decode(state)[0]==EGRESS or any(step[4] in changed for step in r.tail):invalid.add(state)
-                        stack=list(invalid)
-                        while stack:
-                            for child in children.get(stack.pop(),()):
-                                if child not in invalid:invalid.add(child);stack.append(child)
-                for state,r in prior.prev.items():
-                    if state in invalid:continue
-                    new=map_state(state);lab.times[new]=prior.times[state];lab.prev[new]=map_ref(r)
-                if not fixed and not dynamic and unchanged:
-                    for (kind,n),(t,r) in prior.terminal.items():
-                        key=overlay.terminal(kind,map_node(kind,n))
-                        lab.record(key,t,map_ref(r))
-                    lab.pieces.update((k,[replace(l,ref=map_ref(l.ref)) for l in ls]) for k,ls in prior.pieces.items())
-                    lab.alight={map_node('walk',n):(t,map_ref(r)) for n,(t,r) in prior.alight.items()}
-                    lab.access_settled={map_node('walk',n) for n in prior.access_settled}
-                for count,(state,r) in enumerate(lab.prev.items()):
-                    if cancel and count%256==0:cancel()
-                    layer,n=lab.decode(state);t=lab.times[state]
-                    if not fixed and layer==EGRESS:
-                        # The new grid can make previously pruned egress
-                        # useful. Re-open all real egress seeds in phase 2.
-                        resume_egress.append((i,state));continue
-                    changed=overlay.arc(n)[2] in changed_car if layer==RIDE else n in changed_walk
-                    if fixed or dynamic or changed or not unchanged:
-                        f=priority(i,layer,n,t)
-                        if f<=horizon(i)+EPS and isfinite(f):heappush(heap,(f,i,state,t))
-
     for i,src in enumerate(sources):
         for a in src.roots:
             n=overlay.node(a);connector=('gps' if src.mode=='car' else 'walk',src.point,a.point,a.meters,None)
@@ -1150,10 +1033,6 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     if allow_probe:
         if use_grid:box_distance,cells=_grid(overlay,labels,sources,U,cancel=cancel)
         heap.clear()
-        for i,state in resume_egress:
-            lab=labels[i];layer,n=lab.decode(state);t=lab.times[state]
-            f=priority(i,layer,n,t)
-            if isfinite(f) and f<=U+EPS and t<lab.times[lab.state(ACCESS,n)]:heappush(heap,(f,i,state,t))
         for i,lab in enumerate(labels):
             if sources[i].mode!='taxi':continue
             for n,(t,ref) in lab.alight.items():
@@ -1186,20 +1065,6 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     forward=_forward_exits(network,overlay,labels,sources,views,proof_index,max(r.seconds for r in routes),cancel,target=target,routes=routes,potential=bool(potentials)) if proof_index is not None and (proof_index.walk or proof_index.car) else ()
     result=Result(point,routes,settled[0],settled[1],cells,tuple(parkings),tuple(parked_nodes),forward=forward)
     if warm_static:network._free_witness=(sources,replace(result,forward=()))
-    if cacheable:
-        cap=400000 if dynamic else 2000000
-        if sum(len(l.prev) for l in labels)<=cap//8 and sum(len(l.times) for l in labels)<=cap:
-            counts=(len(network.walk.osm_id),len(network.car.osm_id),len(network.walk.edge_len),len(network.car.arc_edge))
-            incumbent=replace(result,forward=()) if not fixed and not dynamic else None
-            if dynamic:
-                # Traffic snapshots regenerate terminals from surviving labels.
-                for lab in labels:
-                    lab.terminal.clear();lab.pieces.clear();lab.alight.clear();lab.access_settled.clear()
-                roles=[k for k in cache if k is not None]
-                if len(roles)>=3 and role not in cache:cache.pop(roles[0])
-            cache[role]=(resume_key,counts,overlay.splits,labels,incumbent,len(overlay.c_pieces),views)
-            network._routing_cache=cache
-        else:cache.pop(role,None)
     return result if result.seconds<=limit+EPS else None
 
 
@@ -1239,14 +1104,14 @@ class _CarReverse:
     def __init__(self,overlay,target,speed,view,nodes,cancel):
         self.overlay=overlay;self.view=view;self.nodes=nodes;self.speed=speed
         self.approach=TargetSnap(overlay,target,cancel)
-        self.values=array('d',[inf])*overlay.arc_count;self.done=bytearray(overlay.arc_count);self.heap=[];self.rank=None
+        self.values=array('d',[inf])*overlay.arc_count;self.done=bytearray(overlay.arc_count);self.heap=[]
         for n in nodes:
             t=self.approach.car_time(n,speed)
             for a in overlay.car_in(n):
                 if overlay.stop(a) and isfinite(overlay.arc_cost(a,view)):self.offer(a,t)
 
     def offer(self,a,t):
-        if t<self.values[a]:self.values[a]=t;heappush(self.heap,(t+(self.rank(a) if self.rank else 0.),t,a))
+        if t<self.values[a]:self.values[a]=t;heappush(self.heap,(t,a))
 
     def root(self,root):
         o=self.overlay;c=o.network.car;f=root.fraction
@@ -1271,21 +1136,10 @@ class _CarReverse:
     def query(self,sources,cancel):
         roots=[[(root,*self.root(root)) for root in s.roots] for s in sources]
         required={a for group in roots for _,_,choices in group for a,cost in choices if isfinite(cost) and not self.done[a]}
-        if required and self.rank is None and len(self.overlay.network.car.arc_edge)>=1000:
-            # Keep one consistent potential for the lifetime of this resumable field.
-            o=self.overlay;c=o.network.car;points=[a.point for s in sources for a in s.roots];center=points[0]
-            radius=max(distance(center,p) for p in points);cap=c.max_speed
-            if self.view is not None and self.view.faster:cap/=.75
-            h={}
-            def rank(a):
-                n=o.arc_end(a)
-                if n not in h:h[n]=max(0.,distance(center,o.point('car',n))-radius)*(1-1e-9)/cap
-                return h[n]
-            self.rank=rank;self.heap=[(t+rank(a),t,a) for _,t,a in self.heap];heapify(self.heap)
         settled=0
         while self.heap and required:
             if cancel and settled%128==0:cancel()
-            _,t,a=heappop(self.heap)
+            t,a=heappop(self.heap)
             if t!=self.values[a]:continue
             self.done[a]=1;required.discard(a);settled+=1
             cost=self.overlay.arc_cost(a,self.view)

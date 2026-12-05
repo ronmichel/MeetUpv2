@@ -278,7 +278,7 @@ def test_directional_access_and_locked_barrier():
     assert n.walk.edge_v[0]!=n.walk.edge_u[1]
 
 
-def test_incremental_csr_and_walk_labels_match_cold():
+def test_incremental_csr_and_walk_routes_match_cold():
     from custom_components.meetup.prepared import encode,decode
     from custom_components.meetup.bounds import OpenIndex
     points=[xy(0),xy(100,100),xy(200),xy(100)]
@@ -286,10 +286,9 @@ def test_incremental_csr_and_walk_labels_match_cold():
     base=raw[:3]+[raw[4]]
     n=compile_network(base)
     starts=[src(n,xy(40,40),'walking',1.),src(n,xy(160,40),'walking',1.)]
-    before=solve(n,starts);assert before and n._routing_cache[None] is not None
+    before=solve(n,starts);assert before
     # Stable old identities and a new connection between the old endpoints.
     extended=compile_network([raw[3],raw[5]],n)
-    assert extended._routing_cache[None] is n._routing_cache[None]
     cold=compile_network(raw)
     assert extended.walk.osm_id[:len(n.walk.osm_id)]==n.walk.osm_id
     assert extended.car.arc_base_time[:len(n.car.arc_base_time)]==n.car.arc_base_time
@@ -297,7 +296,6 @@ def test_incremental_csr_and_walk_labels_match_cold():
         assert sorted((e,round(d,6)) for e,_,_,d in extended.walk_index.radius(p,1000))==sorted((e,round(d,6)) for e,_,_,d in cold.walk_index.radius(p,1000))
     resumed=solve(extended,starts);fresh=solve(cold,starts)
     assert resumed.seconds==pytest.approx(fresh.seconds,abs=1e-7)
-    assert resumed.settled_phase1<=fresh.settled_phase1
     restored=decode(encode(extended,b'v'*32),b'v'*32)
     assert solve(restored,starts).seconds==pytest.approx(fresh.seconds,abs=1e-7)
     coverage=Coverage(frozenset({point_tile(points[0])}))
@@ -417,22 +415,24 @@ def test_free_forward_labels_reused_for_map_exit(mode):
 
 @pytest.mark.parametrize('mode',['car','taxi'])
 @pytest.mark.parametrize('fixed',[False,True])
-def test_incremental_ride_labels_match_cold_after_shortcut(mode,fixed):
+def test_incremental_ride_routes_match_cold_after_shortcut(mode,fixed):
     points=[xy(0),xy(50),xy(100,180),xy(150),xy(200)]
     raw=osm(points,[((1,2,3,4,5),{}),((2,4),{})])
     base=compile_network(raw[:-1]);starts=tuple(src(base,p,mode,1.) for p in (points[:1] if fixed else (points[0],points[-1])))
     goal=prepare_target(base,ConnectorGuard(base),points[-1],1.,taxi=mode=='taxi') if fixed else None
-    before=solve(base,starts,goal);assert before and base._routing_cache[None] is not None
+    before=solve(base,starts,goal);assert before
     extended=compile_network(raw[-1:],base);cold=compile_network(raw)
-    assert extended._routing_cache[None] is base._routing_cache[None]
     resumed=solve(extended,starts,goal);fresh=solve(cold,starts,goal)
     assert resumed and fresh
     assert resumed.seconds==pytest.approx(fresh.seconds,abs=1e-7)
     assert resumed.seconds<before.seconds
     assert resumed.individual_seconds==pytest.approx(fresh.individual_seconds,abs=1e-7)
-    # Any newly imported restriction invalidates the ride memo.
+    # A newly imported restriction must change legal routing identically to a full rebuild.
     rel={'type':'relation','id':7,'tags':{'type':'restriction','restriction':'no_left_turn'},'members':[{'type':'way','role':'from','ref':100},{'type':'node','role':'via','ref':2},{'type':'way','role':'to','ref':101}]}
-    assert None not in getattr(compile_network([rel],extended),'_routing_cache',{})
+    updated=compile_network([rel],extended);reference=compile_network([*raw,rel])
+    a=solve(updated,starts,goal);b=solve(reference,starts,goal)
+    assert (a is None)==(b is None)
+    if a:assert a.seconds==pytest.approx(b.seconds,abs=1e-7)
 
 
 def test_continuous_taxi_junction_limit_is_lower_only():
@@ -686,7 +686,7 @@ def test_unrestricted_turn_csr_is_exact_direct_node_adjacency():
         assert tuple(c.reverse_turns(a))==tuple(row(c.node_in_offsets,c.node_in_arcs,c.arc_u[a]))
 
 @pytest.mark.parametrize('mode',['walking','car'])
-def test_dense_repair_moved_root_matches_fresh_directed_fields(mode):
+def test_dense_moved_root_matches_fresh_directed_fields(mode):
     p=[xy(i*50,j*50) for i in range(14) for j in range(14)]
     ways=[((i+1,i+2),{'oneway':'yes'} if i%7==3 else {}) for i in range(196) if i%14<13]+[((i+1,i+15),{}) for i in range(182)]
     n=compile_network(osm(p,ways))
@@ -700,7 +700,7 @@ def test_dense_repair_moved_root_matches_fresh_directed_fields(mode):
             assert warm and cold and warm.individual_seconds==pytest.approx(cold.individual_seconds,abs=1e-6)
             assert distance(warm.point,cold.point)<1e-4
 
-def test_taxi_reuses_unchanged_source_with_stable_splits():
+def test_taxi_moved_source_matches_fresh_with_stable_splits():
     points=[xy(0),xy(500),xy(1000)]
     n=compile_network(osm(points,[((1,2,3),{'maxspeed':'36'})]))
     b=src(n,points[-1],'taxi',10.)

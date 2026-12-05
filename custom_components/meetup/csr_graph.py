@@ -490,11 +490,7 @@ def compile_network(elements,previous=None,*,profile='both'):
     ci=SpatialIndex(car,previous.car_index) if previous is not None and not shared_index else None
     network=CSRNetwork(walk,car,w2c,c2w,c2e,same,not any(i.startswith('conflicting_') or i=='missing_node' for i in issues),tuple(sorted(issues)),tuple(obstacles),wi,ci,profile)
     network._raw_tables=tables
-    if previous is not None:
-        # A rebuilt restriction table can invalidate old ride witnesses.
-        if previous.clean and network.clean:
-            network._routing_cache={k:m for k,m in getattr(previous,'_routing_cache',{}).items()
-                                    if turn_base is not None or k is None and all(s[0]=='walking' for s in m[0][0])}
-            cached=getattr(previous,'_traffic_matcher',None)
-            if cached is not None:network._traffic_matcher=(cached[0],cached[1].for_append(network))
+    if previous is not None and previous.clean and network.clean:
+        cached=getattr(previous,'_traffic_matcher',None)
+        if cached is not None:network._traffic_matcher=(cached[0],cached[1].for_append(network))
     return network

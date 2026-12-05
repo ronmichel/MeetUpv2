@@ -80,12 +80,8 @@ def disable(root,group):
     elif group=='dense':
         edit('solver.py','    if not fixed and not _proof_boarding and _weights is None and _overlay is None and geometric and use_grid and _simple_free_eligible(network,sources,views):','    if False:')
         edit('uncertainty.py','dense=_simple_free_eligible(network,sources,views)','dense=False')
-    elif group=='dense-repair':
-        edit('solver.py','        changed=()\n        if prior is not None and costs is not None','        prior=None\n        changed=()\n        if prior is not None and costs is not None')
     elif group=='dense-cache':
         edit('solver.py','reuse=reuse and capacity>0','reuse=False')
-    elif group=='resume':
-        edit('solver.py','memo=cache.get(role) if cacheable else None','memo=None')
     elif group=='warm-witness':
         edit('solver.py',"previous=getattr(network,'_free_witness',None) if warm_static else None",'previous=None')
     elif group=='fixed-walk':
@@ -106,8 +102,6 @@ def disable(root,group):
                  for r in (solve(network,(src,),target,cost_views=(view,),cancel=cancel),))
 """+''.join(lines[n.end_lineno:])
         p.write_text(s)
-    elif group=='reverse-rank':
-        edit('solver.py','if required and self.rank is None and len(self.overlay.network.car.arc_edge)>=1000:','if False:')
     elif group=='forward-proof':
         edit('bounds.py','forward=result.forward if static_proof else ()','forward=()')
     elif group=='bound-shortcuts':
@@ -153,9 +147,9 @@ GROUPS={
     'graph-build':('csr_graph.py',), 'prepared':('prepared.py',), 'connector':('connector.py',),
     'overlay':('csr_overlay.py',), 'open-index':('bounds.py',), 'snap-cache':('search.py','snapping.py','csr_graph.py'),
     'geo-cache':('bounds.py','search.py','tile_grid.py'), 'projection':('tile_grid.py',),
-    'dense':('solver.py','uncertainty.py'), 'dense-repair':('solver.py',), 'dense-cache':('solver.py',),
-    'resume':('solver.py',), 'warm-witness':('solver.py',), 'fixed-walk':('solver.py','zone_approach.py'),
-    'node-dominance':('solver.py',), 'walk-domain':('bounds.py',), 'reverse':('solver.py','zone_approach.py','uncertainty.py'), 'reverse-rank':('solver.py',),
+    'dense':('solver.py','uncertainty.py'), 'dense-cache':('solver.py',),
+    'warm-witness':('solver.py',), 'fixed-walk':('solver.py','zone_approach.py'),
+    'node-dominance':('solver.py',), 'walk-domain':('bounds.py',), 'reverse':('solver.py','zone_approach.py','uncertainty.py'),
     'forward-proof':('bounds.py','solver.py'), 'bound-shortcuts':('bounds.py',),
     'traffic-memo':('traffic/scheduler.py',), 'traffic-witness':('traffic/scheduler.py','search.py'),
     'matcher':('traffic/matching.py','csr_graph.py'), 'pbf-cache':('pbf.py',), 'disk-batch':('tiles.py',),

@@ -488,13 +488,13 @@ def test_vector_match_append_reuses_only_unchanged_dependencies():
 
 @pytest.mark.parametrize('mode',['car','taxi'])
 @pytest.mark.parametrize('fixed',[False,True])
-def test_traffic_resume_invalidates_changed_path_dependencies(mode,fixed):
+def test_traffic_changes_match_fresh_routes(mode,fixed):
     p=[xy(0),xy(50),xy(100),xy(50,50)]
     raw=osm(p,[((1,2,3),{'maxspeed':'36'}),((1,4,3),{'maxspeed':'36'})])
     n=compile_network(raw);s=tuple(src(n,q,mode,1.) for q in (p[:1] if fixed else (p[0],p[2])))
     target=prepare_target(n,ConnectorGuard(n),p[2],1.,taxi=mode=='taxi') if fixed else None
     base=solve(n,s,target,cost_views=(TrafficCostView(n.car,{},'nominal'),)*len(s))
-    assert base and any(k is not None for k in n._routing_cache)
+    assert base
     a=base.routes[0].arcs[0]
     for observations in ({a:Observation('vector',3.,3.,3.)},{a:Observation('closed')},{}):
         view=TrafficCostView(n.car,observations,'nominal')
@@ -695,7 +695,7 @@ def test_paid_zero_drive_taxi_access_requires_stop_evidence():
     assert result.observations and result.upper is None
     assert result.reason!='local_within_tolerance'
 
-def test_taxi_resume_invalidates_egress_when_unused_stop_arc_closes(monkeypatch):
+def test_taxi_egress_changes_when_unused_stop_arc_closes(monkeypatch):
     from custom_components.meetup.csr_graph import STOP
     points=[xy(0),xy(100),xy(1000),xy(1100),xy(1000,100)]
     raw=osm(points,[((1,2),{'oneway':'yes','maxspeed':'36'}),
