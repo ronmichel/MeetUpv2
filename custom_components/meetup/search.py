@@ -200,6 +200,10 @@ class SearchEngine:
                 if self.proof_memo is None or self.proof_memo[0]!=proof_key:
                     self.proof_memo=(proof_key,proof(self.network,self.open_index,sources,target,result,coverage,proof_key[1],tolerance,cancel))
                 meta=dict(self.proof_memo[1])
+            elif sources:
+                from .bounds import sealed_unreachable
+                if sealed_unreachable(self.network,self.open_index,sources,target,coverage,tuple(domains[i] for i in mobile),cancel):
+                    pending=False;reason='sealed_unreachable_conditional';break
             candidates=[];competing={c for s in sources for c in s.competitor_components}
             component_points=[self.network.car.point(n) for n in self.open_index.car if self.network.car.gps_components[n] in competing]+list(meta.get('target_frontier',()))
             if result is None:

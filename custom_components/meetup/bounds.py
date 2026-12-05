@@ -194,6 +194,24 @@ def closed_walk_lower(network,index,sources,coverage,free,cancel=None,limit=1200
     return lower
 
 
+def sealed_unreachable(network,index,sources,target,coverage,radii,cancel=None):
+    """Conditional failure proof: no participant can leave the loaded graph.
+
+    A relaxed prefix admits every legal mode/transfer and ignores turns.
+    Infinity is useful only after complete traversal, not after a work cap.
+    """
+    if not sources or target is not None and target.air_fallback or not snap_covered(network,index,sources,target,coverage,radii):return False
+    opened={'walk':set(index.walk),'car':set(index.car)}
+    for src in sources:
+        if not src.roots:return False
+        for a in src.roots:
+            g=network.walk if a.graph=='walk' else network.car
+            if all(n in opened[a.graph] for n in g.endpoints(a.edge)):return False
+    from .solver import first_exit_lower
+    exits=first_exit_lower(network,index,sources,target,inf,per_source=True,max_visits=50000,cancel=cancel)
+    return all(not isfinite(t) for t in exits)
+
+
 def outside_for_result(meta,result):
     """Fixed targets have independent source paths; free meetings do not."""
     values=meta.get('outside_source_lower_seconds')
