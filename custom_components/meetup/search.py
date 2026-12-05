@@ -41,7 +41,7 @@ class SearchEngine:
         self.provider=provider;self.prepared=prepared;self.client=traffic_client
         self.records={};self._invalidate_graph_memos();self.last_together=False;self.previous_point=None;self.previous_modes=None;self.previous_vehicle={};self.map_span=None;self.near_groups=();self.group_sources=();self.witness_tiles=set();self._optional_probe=None
     def _invalidate_graph_memos(self):
-        self.key=None;self.network=None;self.guard=None;self.open_index=None;self.static_memo=None;self.target_memo=None;self.proof_memo=None;self._prepared_dirty=False;self._compiled_records={}
+        self.key=None;self.network=None;self.guard=None;self.open_index=None;self.static_memo=None;self.target_memo=None;self.source_memo={};self.proof_memo=None;self._prepared_dirty=False;self._compiled_records={}
     def clear(self):
         self.records.clear();self.provider.disk.protect(());self._invalidate_graph_memos();self.previous_point=None;self.previous_modes=None;self.previous_vehicle.clear();self.map_span=None;self.near_groups=();self._optional_probe=None;self.witness_tiles.clear();self.provider.disk.clear();self.provider.repair_after.clear();self.prepared.clear()
     def activate(self,cancel=None,*,profile='both'):
@@ -77,9 +77,16 @@ class SearchEngine:
     def _static(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.):
         key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous,self.near_groups,tolerance)
         if self.static_memo and self.static_memo[0]==key:return self.static_memo[1]
-        pp=[positions[i] for i in mobile]
-        sources=tuple(make_source(self.network,self.guard,p.point,p.mode,p.walking_mps,radius,recovery,cancel=cancel,previous=previous[j] if previous else None) for j,p in enumerate(pp))
-        sources=tuple(replace(s,group=self.near_groups[i]) for i,s in zip(mobile,sources))
+        sources=[]
+        for j,i in enumerate(mobile):
+            p=positions[i];prev=previous[j] if previous and p.mode=='car' else None
+            source_key=(p.point,p.mode,p.walking_mps,radius,recovery,prev)
+            memo=self.source_memo.get(i)
+            if memo and memo[0][:-1]==source_key[:-1] and (prev==memo[0][-1] or p.mode=='car' and prev==memo[1].roots[0].point):
+                source=memo[1]
+            else:source=make_source(self.network,self.guard,p.point,p.mode,p.walking_mps,radius,recovery,cancel=cancel,previous=prev)
+            self.source_memo[i]=(source_key,source);sources.append(replace(source,group=self.near_groups[i]))
+        sources=tuple(sources)
         target=None
         if anchor is not None:
             p=positions[anchor];taxi=any(s.mode=='taxi' for s in sources)

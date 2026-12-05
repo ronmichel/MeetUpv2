@@ -163,16 +163,26 @@ class TargetSnap:
 
     def _reachable(self,arrivals,departures,view,coverage,trapped,limit=500):
         """True / False / unknown; exhaustion is a proof only in a sealed pocket."""
-        from collections import deque
-        o=self.overlay;seen=set();stack=deque(arrivals);frontier=set()
-        while stack:
-            a=stack.popleft()
-            if a in seen or a in trapped:continue
+        o=self.overlay;seen=set();queued=set(trapped);heap=[];frontier=set()
+        if not departures:return False,()
+        roots=tuple({o.point('car',o.arc(a)[1]) for a in departures})
+        ranks={}
+        def push(a):
+            if a in queued:return
+            queued.add(a);n=o.arc(a)[1]
+            if n not in ranks:
+                y,x=o.point('car',n)
+                ranks[n]=min((y-p[0])**2+(x-p[1])**2 for p in roots)
+            heappush(heap,(ranks[n],a))
+        for a in arrivals:push(a)
+        while heap:
+            _,a=heappop(heap)
             if a in departures:return True,()
             if len(seen)>=limit:return None,()
             seen.add(a)
             if self.cancel and len(seen)%128==0:self.cancel()
-            stack.extend(b for b in o.reverse_turns(a) if b not in seen and isfinite(o.arc_cost(b,view)))
+            for b in o.reverse_turns(a):
+                if b not in queued and (view is None or isfinite(o.arc_cost(b,view))):push(b)
         # A successful reachability check needs no boundary diagnostics.
         for a in seen:
             for n in o.arc(a)[1:3]:

@@ -88,13 +88,20 @@ class TransferOverlay:
         if a<len(c.arc_edge):
             f=bool(c.arc_flags[a]&FWD);return a,c.arc_u[a],c.arc_v[a],0. if f else 1.,1. if f else 0.,0.,1.
         return self.c_pieces[a-len(c.arc_edge)]
+    def arc_end(self,a):
+        c=self.network.car
+        return c.arc_v[a] if a<len(c.arc_edge) else self.c_pieces[a-len(c.arc_edge)][2]
     def arc_cost(self,a,view=None):
-        orig,_,_,_,_,l,r=self.arc(a)
-        return (r-l)*self.network.car.arc_base_time[orig] if view is None else view.cost(orig,l,r)
+        c=self.network.car
+        if a<len(c.arc_edge):return c.arc_base_time[a] if view is None else view.cost(a)
+        orig,_,_,_,_,l,r=self.c_pieces[a-len(c.arc_edge)]
+        return (r-l)*c.arc_base_time[orig] if view is None else view.cost(orig,l,r)
     def optimistic_arc_cost(self,a):
         orig=self.arc(a)[0]
         return self.arc_cost(a)*(.75 if self.network.car.arc_flags[orig]&UNRESTRICTED else 1.)
-    def stop(self,a):return bool(self.network.car.arc_flags[self.arc(a)[0]]&STOP)
+    def stop(self,a):
+        c=self.network.car
+        return bool(c.arc_flags[a if a<len(c.arc_edge) else self.c_pieces[a-len(c.arc_edge)][0]]&STOP)
     def car_out(self,n):
         c=self.network.car
         if n<len(c.osm_id):
@@ -108,11 +115,11 @@ class TransferOverlay:
         else:yield from self.c_virtual_in.get(n,())
     def reverse_turns(self,a):
         if a in self.piece_prev:yield self.piece_prev[a];return
-        orig=self.arc(a)[0]
+        orig=a if a<len(self.network.car.arc_edge) else self.c_pieces[a-len(self.network.car.arc_edge)][0]
         for b in self.network.car.reverse_turns(orig):yield self.arc_pieces[b][-1] if b in self.arc_pieces else b
     def turns(self,a):
         if a in self.piece_next:yield self.piece_next[a];return
-        orig=self.arc(a)[0]
+        orig=a if a<len(self.network.car.arc_edge) else self.c_pieces[a-len(self.network.car.arc_edge)][0]
         for b in self.network.car.turns(orig):yield self.arc_pieces[b][0] if b in self.arc_pieces else b
     def piece_key(self,kind,e,l,r):
         if kind=='car':

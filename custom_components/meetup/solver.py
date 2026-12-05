@@ -547,7 +547,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         if not geometric:return t
         v=sources[i].walking_mps if layer==EGRESS else caps[i]
         if fixed:
-            kind,node=('car',overlay.arc(n)[2]) if layer==RIDE else ('walk',n)
+            kind,node=('car',overlay.arc_end(n)) if layer==RIDE else ('walk',n)
             values=air[kind]
             if values[node]<0:values[node]=distance(overlay.point(kind,node),target.point)*(1-1e-9)
             h=values[node]/v;potential=potentials.get(sources[i].walking_mps)
@@ -666,15 +666,16 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     def drive(i,a,t,ref,has_driven=False):
         adapter=adapters[i];cost=adapter.cost(a)
         if not isfinite(cost):return
-        orig,u,_,l,r,_,_=overlay.arc(a);stoppable=overlay.stop(a)
-        if stoppable and has_driven and (not fixed or sources[i].mode!='car'):stop(i,u,t,ref)
+        strict_fixed=fixed and sources[i].mode=='car'
+        if not strict_fixed and overlay.stop(a) and has_driven:stop(i,overlay.arc(a)[1],t,ref)
         f=None
         if fixed:
             if t+cost>=labels[i].times[labels[i].state(RIDE,a)] or t+cost>horizon(i)+EPS:return
             f=priority(i,RIDE,a,t+cost)
             if f>horizon(i)+EPS:return
         step=adapter.leg(a)
-        if stoppable and not fixed:piece(i,'car',network.car.arc_edge[orig],l,r,t,cost,ref,step[1],step[2],step[3],orig)
+        if not fixed and overlay.stop(a):
+            orig,_,_,l,r,_,_=overlay.arc(a);piece(i,'car',network.car.arc_edge[orig],l,r,t,cost,ref,step[1],step[2],step[3],orig)
         offer(i,RIDE,a,t+cost,Ref(ref.state,ref.tail+(step,)),f)
 
     # One static label cache for all modes. Fixed walking already uses
@@ -781,7 +782,8 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             settled[phase]+=1
             if cancel and settled[phase]%128==0:cancel()
             if layer==RIDE:
-                if overlay.stop(n):stop(i,overlay.arc(n)[2],t,ref)
+                end=overlay.arc_end(n)
+                if (not fixed or src.mode!='car' or end in parkings[i].nodes) and overlay.stop(n):stop(i,end,t,ref)
                 for a in overlay.turns(n):drive(i,a,t,ref,True)
             else:
                 if layer==ACCESS:lab.access_settled.add(n)

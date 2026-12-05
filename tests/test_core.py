@@ -569,3 +569,14 @@ def test_loaded_fixed_car_speed_heuristic_matches_physical_search():
     assert fast and plain
     assert fast.seconds==pytest.approx(plain.seconds,abs=1e-6)
     assert fast.settled_phase1<plain.settled_phase1
+
+
+def test_overlay_arc_fast_paths_keep_split_costs_and_turns():
+    n=compile_network(osm([xy(0),xy(100),xy(200)],[((1,2,3),{})]))
+    sources=(src(n,xy(40),'car'),);o=TransferOverlay(n,sources[0].roots)
+    for a in range(o.arc_count):
+        orig,u,v,l,r,lo,hi=o.arc(a)
+        assert o.arc_end(a)==v
+        assert o.arc_cost(a)==pytest.approx(n.car.arc_base_time[orig]*(hi-lo))
+        view=TrafficCostView(n.car,{orig:Observation('vector',2,2,2)},'nominal')
+        assert o.arc_cost(a,view)==pytest.approx(view.cost(orig,lo,hi))
