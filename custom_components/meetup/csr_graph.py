@@ -265,7 +265,7 @@ class CSRNetwork:
     obstacles:tuple
     walk_index:SpatialIndex|None=None
     car_index:SpatialIndex|None=None
-    car_only:bool=False
+    profile:str='both'
     def __post_init__(self):
         self.car.unrestricted=tuple(i for i,f in enumerate(self.car.arc_flags) if f&UNRESTRICTED)
         if self.walk_index is None:self.walk_index=SpatialIndex(self.walk)
@@ -301,9 +301,10 @@ def routing_element(x):
     return x
 
 
-def compile_network(elements,previous=None,*,car_only=False):
+def compile_network(elements,previous=None,*,profile='both'):
     """Compile complete OSM ways; unsupported restrictions fail closed locally."""
-    if previous is not None and previous.car_only!=car_only:raise ValueError('graph_mode_changed')
+    if profile not in ('both','car','walk'):raise ValueError('invalid graph profile')
+    if previous is not None and previous.profile!=profile:raise ValueError('graph_mode_changed')
     tables={k:dict(v) for k,v in previous._raw_tables.items()} if previous is not None else {k:{} for k in ('node','way','relation')}
     nodes,ways,relations=(tables[k] for k in ('node','way','relation'));issues=set(previous.issues) if previous is not None else set();new_ways=set();obstacles=list(previous.obstacles) if previous is not None else []
     for x in elements:
@@ -334,7 +335,7 @@ def compile_network(elements,previous=None,*,car_only=False):
             if closed:synthetic-=1
             else:lookup[n]=j
             return j
-        for wid in (() if mode=='walk' and car_only else new_ways):
+        for wid in (new_ways if profile in ('both',mode) else ()):
             w=ways[wid]
             t=w.get('tags',{});road=t.get('highway');ns=w.get('nodes',[])
             if road not in (FOOT if mode=='walk' else ROADS) or t.get('indoor')=='yes' or t.get('barrier') in BARRIERS:continue
@@ -384,7 +385,7 @@ def compile_network(elements,previous=None,*,car_only=False):
     io,ia=extend(len(ci),[(av[a],a) for a in added],old_car,('node_in_offsets','node_in_arcs'))
     eo,ea=extend(len(cu),[(ae[a],a) for a in added],old_car,('edge_arc_offsets','edge_arcs'))
     rules={};blocked=set()
-    for rel in relations.values():
+    for rel in (() if profile=='walk' else relations.values()):
         t=rel.get('tags',{});kind=t.get('restriction:motorcar',t.get('restriction:motor_vehicle',t.get('restriction:vehicle',t.get('restriction',''))))
         if not car_restriction(t):continue
         members=rel.get('members',[]);fr=[m['ref'] for m in members if m.get('role')=='from' and m.get('type')=='way'];to=[m['ref'] for m in members if m.get('role')=='to' and m.get('type')=='way'];via=[m for m in members if m.get('role')=='via']
@@ -458,7 +459,7 @@ def compile_network(elements,previous=None,*,car_only=False):
     wi=SpatialIndex(walk,previous.walk_index) if previous is not None else None
     shared_index=len(c2e)==len(wu) and all(e==w for e,w in enumerate(c2e))
     ci=SpatialIndex(car,previous.car_index) if previous is not None and not shared_index else None
-    network=CSRNetwork(walk,car,w2c,c2w,c2e,same,not any(i.startswith('conflicting_') or i=='missing_node' for i in issues),tuple(sorted(issues)),tuple(obstacles),wi,ci,car_only)
+    network=CSRNetwork(walk,car,w2c,c2w,c2e,same,not any(i.startswith('conflicting_') or i=='missing_node' for i in issues),tuple(sorted(issues)),tuple(obstacles),wi,ci,profile)
     network._raw_tables=tables
     if previous is not None:
         # A rebuilt restriction table can invalidate old ride witnesses.

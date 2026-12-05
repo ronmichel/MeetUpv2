@@ -545,7 +545,7 @@ def test_fixed_walk_target_field_reused_for_directed_fractional_starts():
     p=[xy(0),xy(100),xy(200),xy(100,50)]
     n=compile_network(osm(p,[((1,2,3),{'oneway:foot':'yes'}),((3,4,1),{})]))
     goal=prepare_target(n,ConnectorGuard(n),xy(75),2.)
-    for q in (xy(20),xy(90),xy(140),xy(100,30)):
+    for q in (xy(20),xy(90),xy(140),p[3]):
         starts=(src(n,q,'walking',2.),)
         result=solve(n,starts,goal)
         overlay=make_overlay(n,starts,goal,(None,))

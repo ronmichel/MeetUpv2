@@ -458,18 +458,39 @@ def test_car_only_map_defers_walking_and_materializes_on_mode_change(tmp_path):
     raw=osm([a,b,c],[((1,2),{}),((2,3),{'highway':'footway'})])
     disk=TileDisk(tmp_path);record=TileRecord(key,tuple(raw),time.time(),'test');disk.write(record)
     prepared=PreparedDisk(tmp_path);engine=SearchEngine(TileProvider(disk),prepared)
-    engine.records={key:record};engine.activate(car_only=True)
+    engine.records={key:record};engine.activate(profile='car')
     partial=engine.network
-    assert partial.car_only and not partial.walk.edge_len
+    assert partial.profile=='car' and not partial.walk.edge_len
     sources=tuple(src(partial,p,'car') for p in (a,b))
     car=solve(partial,sources);assert car
     prepared.save(engine.records,partial)
     restored=prepared.load(engine.records)
-    assert restored.car_only and not restored.walk.edge_len
+    assert restored.profile=='car' and not restored.walk.edge_len
     engine.activate()
-    assert not engine.network.car_only and len(engine.network.walk.edge_len)==2
+    assert engine.network.profile=='both' and len(engine.network.walk.edge_len)==2
     full=solve(engine.network,tuple(src(engine.network,p,'car') for p in (a,b)))
     assert full and full.seconds==pytest.approx(car.seconds)
     assert solve(engine.network,tuple(src(engine.network,p,'walking') for p in (a,c)))
-    engine.activate(car_only=True)
-    assert not engine.network.car_only
+    engine.activate(profile='car')
+    assert engine.network.profile=='both'
+
+
+def test_walk_only_map_promotes_for_car_and_taxi(tmp_path):
+    a,b,c=xy(0),xy(100),xy(100,50)
+    key=point_tile(a);raw=osm([a,b,c],[((1,2),{}),((2,3),{'highway':'footway'})])
+    disk=TileDisk(tmp_path);record=TileRecord(key,tuple(raw),time.time(),'test');disk.write(record)
+    prepared=PreparedDisk(tmp_path);engine=SearchEngine(TileProvider(disk),prepared)
+    engine.records={key:record};engine.activate(profile='walk')
+    partial=engine.network
+    assert partial.profile=='walk' and not partial.car.arc_edge
+    target=prepare_target(partial,ConnectorGuard(partial),c,5.)
+    walk=solve(partial,(src(partial,a,'walking'),),target);assert walk
+    prepared.save(engine.records,partial)
+    assert prepared.load(engine.records).profile=='walk'
+    engine.activate(profile='car')
+    full=engine.network
+    assert full.profile=='both' and full.car.arc_edge
+    target=prepare_target(full,ConnectorGuard(full),c,5.)
+    assert solve(full,(src(full,a,'walking'),),target).seconds==pytest.approx(walk.seconds)
+    assert solve(full,(src(full,a,'car'),),target)
+    engine.activate(profile='walk');assert engine.network is full
