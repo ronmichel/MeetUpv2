@@ -668,11 +668,31 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             rows=tuple(x.terminal[key] for x in labels);better(max(x[0] for x in rows),rows,overlay.point(*key))
         coarse_probe(i,key,t)
 
+    # On a real junction with a complete turn row, the incoming arc is
+    # irrelevant to future driving. Keep separate stopping capability;
+    # restricted turns and virtual traffic/snap cuts retain arc identity.
+    car=network.car;base_arcs=len(car.arc_edge);base_nodes=len(car.osm_id)
+    node_best=[(array('d',[inf])*base_nodes,array('d',[inf])*base_nodes)
+               if not fixed and src.mode!='walking' else None for src in sources]
+    expanded=[array('d',[inf])*base_nodes if not fixed and src.mode!='walking' else None for src in sources]
+    def unrestricted_end(a):
+        n=overlay.arc_end(a)
+        if n>=base_nodes:return -1
+        orig=a if a<base_arcs else overlay.c_pieces[a-base_arcs][0]
+        return n if car.turn_offsets[orig+1]-car.turn_offsets[orig]==car.node_out_offsets[n+1]-car.node_out_offsets[n] else -1
+
     def offer(i,layer,n,t,ref,f=None):
         lab=labels[i];state=lab.state(layer,n)
         if not isfinite(t) or t>horizon(i)+EPS or t>=lab.times[state]:return
+        end=unrestricted_end(n) if layer==RIDE and node_best[i] is not None else -1
+        if end>=0:
+            general,stoppable=node_best[i];can_stop=overlay.stop(n)
+            if t>=(stoppable[end] if can_stop else general[end]):return
         if f is None:f=priority(i,layer,n,t)
         if not isfinite(f) or f>horizon(i)+EPS:return
+        if end>=0:
+            general[end]=min(general[end],t)
+            if can_stop:stoppable[end]=t
         lab.times[state]=t;lab.prev[state]=ref;heappush(heap,(f,i,state,t))
 
     def piece(i,kind,e,l,r,t,cost,ref,p,q,length,arc=None):
@@ -815,6 +835,9 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             if layer==RIDE:
                 end=overlay.arc_end(n)
                 if (not fixed or src.mode!='car' or end in parkings[i].nodes) and overlay.stop(n):stop(i,end,t,ref)
+                if expanded[i] is not None and unrestricted_end(n)>=0:
+                    if t>=expanded[i][end]:continue
+                    expanded[i][end]=t
                 for a in overlay.turns(n):drive(i,a,t,ref,True)
             else:
                 if layer==ACCESS:lab.access_settled.add(n)
@@ -838,7 +861,9 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             for f in minimax_fractions(lines):
                 chosen=[min(group,key=lambda l:l.at(f)) for group in lines]
                 times=[l.at(f) for l in chosen];t=max(times)
-                if t<=U+EPS:better(t,tuple((x,l.witness(f)) for x,l in zip(times,chosen)),overlay.point_on(key,f))
+                if t>U+EPS:continue
+                if best is not None and abs(t-U)<=EPS and sum(x*w for x,w in zip(times,weights))>best[0][1]:continue
+                better(t,tuple((x,l.witness(f)) for x,l in zip(times,chosen)),overlay.point_on(key,f))
 
     search(0);continuous();cells=None
     if allow_probe and not isfinite(U):

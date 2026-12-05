@@ -645,3 +645,18 @@ def test_bounded_route_horizon_is_exact_when_feasible(mode):
         assert exact and solve(n,sources,goal,max_seconds=exact.seconds-.01) is None
         bounded=solve(n,sources,goal,max_seconds=exact.seconds+.01)
         assert bounded and bounded.seconds==pytest.approx(exact.seconds,abs=1e-6)
+
+
+def test_free_car_node_dominance_preserves_restricted_arrival_and_stop():
+    # A shorter incoming arc is not equivalent to an arrival with a legal
+    # continuation. The road restriction forces a detour via node 4.
+    pts=[xy(0),xy(100),xy(200),xy(100,50),xy(300)]
+    rel={'type':'relation','id':1,'tags':{'type':'restriction','restriction':'no_straight_on'},
+         'members':[{'type':'way','role':'from','ref':100},{'type':'node','role':'via','ref':2},{'type':'way','role':'to','ref':101}]}
+    n=compile_network(osm(pts,[((1,2),{'maxspeed':'36','oneway':'yes'}),
+        ((2,3),{'maxspeed':'36','oneway':'yes'}),((1,4,2),{'maxspeed':'36','oneway':'yes'}),
+        ((3,5),{'maxspeed':'36','oneway':'yes'})],[rel]))
+    sources=[src(n,pts[0],'car',1.),src(n,pts[4],'car',1.)]
+    result=solve(n,sources)
+    assert result and distance(result.point,pts[4])<1e-5
+    assert result.seconds==pytest.approx((distance(pts[0],pts[3])+distance(pts[3],pts[1])+distance(pts[1],pts[2])+distance(pts[2],pts[4]))/10,abs=1e-5)
