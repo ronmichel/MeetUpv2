@@ -299,6 +299,11 @@ def raster_candidate(network,arc):
     return len(tuple(network.car.arcs(network.car.arc_edge[arc])))==1
 
 
+def _competing_road(network,arc,p,radius):
+    c=network.car;ends={c.arc_u[arc],c.arc_v[arc]}
+    return any(e!=c.arc_edge[arc] and not ends.intersection(c.endpoints(e)) for e,_,_,_ in network.car_index.radius(p,radius))
+
+
 def green_observation(network,arc,run,zoom=13):
     from math import ceil,cos,radians,floor
     from ..tile_grid import point_tile,interpolate
@@ -316,8 +321,7 @@ def green_observation(network,arc,run,zoom=13):
         if entry is None:return None
         size,data=entry;u,v=map(floor,_pixel(p,tile,size));core=False
         # Any nearby competing physical road makes raster attribution unsafe.
-        for e,_,_,d in network.car_index.radius(p,max(5.,pixel_m*3)):
-            if e!=c.arc_edge[arc] and not set(c.endpoints(e))&{c.arc_u[arc],c.arc_v[arc]}:return None
+        if _competing_road(network,arc,p,max(5.,pixel_m*3)):return None
         for du in (-1,0,1):
             for dv in (-1,0,1):
                 tx,ty=u+du,v+dv;key=(zoom,(x+tx//size)%N,y+ty//size);other=run.get('raster',key)
@@ -343,7 +347,7 @@ def raster_estimate(network,arc,run,zoom=13):
         tile=run.get('raster',key)
         if tile is None:return Observation('raster_unknown')
         # A nearby independent road makes this color assignment unreliable.
-        if any(e!=c.arc_edge[arc] and not set(c.endpoints(e))&{c.arc_u[arc],c.arc_v[arc]} for e,_,_,_ in network.car_index.radius(p,12.)):return Observation('raster_unknown')
+        if _competing_road(network,arc,p,12.):return Observation('raster_unknown')
         size,data=tile;u,v=map(floor,_pixel(p,key,size));colors=set()
         for tx in range(max(0,u-1),min(size,u+2)):
             for ty in range(max(0,v-1),min(size,v+2)):

@@ -156,7 +156,7 @@ class TargetSnap:
 
     def _reachable(self,arrivals,departures,view,coverage,trapped,limit=500):
         """True / False / unknown; exhaustion is a proof only in a sealed pocket."""
-        o=self.overlay;seen=set();queued=set(trapped);heap=[];frontier=set()
+        o=self.overlay;seen=set();queued=set(trapped);heap=[]
         if not departures:return False,()
         roots=tuple({o.point('car',o.arc(a)[1]) for a in departures})
         ranks={}
@@ -176,13 +176,13 @@ class TargetSnap:
             if self.cancel and len(seen)%128==0:self.cancel()
             for b in o.reverse_turns(a):
                 if b not in queued and (view is None or isfinite(o.arc_cost(b,view))):push(b)
-        # A successful reachability check needs no boundary diagnostics.
-        for a in seen:
-            for n in o.arc(a)[1:3]:
-                p=o.point('car',n)
-                if coverage is None or not strictly_covered(p,coverage.keys):frontier.add(p)
         trapped.update(seen)
-        return False,tuple(sorted(frontier))
+        return False,tuple(sorted(self._frontier(seen,coverage)))
+
+    def _frontier(self,arcs,coverage):
+        o=self.overlay
+        points={o.point('car',n) for a in arcs for n in o.arc(a)[1:3]}
+        return {p for p in points if coverage is None or not strictly_covered(p,coverage.keys)}
 
     def select(self,source,view=None,coverage=None,*,reachable=None):
         """Nearest legal reachable stop, lexicographic in remaining walk.
@@ -240,11 +240,7 @@ class TargetSnap:
                 j+=1;w=witem[1];checked.append(o.point('walk',w))
                 n=o.other('walk',w)
                 if n>=0:consider(d,n)
-        if reachable is not None:
-            for a in reachable:
-                for n in o.arc(a)[1:3]:
-                    q=o.point('car',n)
-                    if coverage is None or not strictly_covered(q,coverage.keys):frontier.add(q)
+        if reachable is not None:frontier.update(self._frontier(reachable,coverage))
         return Parking(tuple(sorted(nodes)),tuple(checked),tuple(sorted(frontier)),best)
 
     @staticmethod

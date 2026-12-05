@@ -106,12 +106,11 @@ def attachment_pair_lower(first,last,cap,horizon,cancel=None):
     return best
 
 
-def _edge_balls(graph,edge):
-    """Cover the entire continuous edge, not just its sample points."""
-    u,v=graph.endpoints(edge);a,b=graph.point(u),graph.point(v)
-    length=graph.edge_len[edge];parts=min(8,max(1,ceil(length/100.)))
-    radius=length/(2*parts)+SAFETY
-    for i in range(parts):yield interpolate(a,b,(i+.5)/parts),radius
+def _edge_balls(a,b,length,fraction=1.):
+    """Cover a continuous edge prefix, not just its sample points."""
+    reach=length*fraction;parts=min(8,max(1,ceil(reach/100.)))
+    radius=reach/(2*parts)+SAFETY
+    for i in range(parts):yield interpolate(a,b,(i+.5)/parts*fraction),radius
 
 
 def open_interior_lower(network,index,sources,target,free,per_source,cancel=None):
@@ -129,7 +128,7 @@ def open_interior_lower(network,index,sources,target,free,per_source,cancel=None
                 if kind=='car':
                     j=network.car_to_walk_edge[e]
                     if j>=0 and all(n in walk_open for n in network.walk.endpoints(j)):continue
-                for p,radius in _edge_balls(g,e):
+                for p,radius in _edge_balls(g.point(u),g.point(v),g.edge_len[e]):
                     best=_merge_lower(best,via_lower(sources,caps,free,target,p,radius,per_source=per_source),per_source)
     return best
 
@@ -197,11 +196,9 @@ def closed_walk_lower(network,index,sources,coverage,free,cancel=None,limit=1200
             for v,e,d,_,_ in overlay.walk_edges(n):
                 u,w=g.endpoints(e)
                 if u in opened and w in opened:closed=False;break
-                reach=min(d,max(0.,horizon-t)*src.walking_mps)
-                parts=min(8,max(1,ceil(reach/100.)))
-                q=point(v);cover(p,interpolate(p,q,reach/d))
-                for j in range(parts):
-                    ball(interpolate(p,q,(j+.5)/parts*reach/d),reach/(2*parts)+SAFETY,t)
+                fraction=min(1.,max(0.,horizon-t)*src.walking_mps/d)
+                q=point(v);cover(p,interpolate(p,q,fraction))
+                for center,radius in _edge_balls(p,q,d,fraction):ball(center,radius,t)
                 offer(v,t+d/src.walking_mps)
         if closed and isfinite(best):
             lower=max(lower,best)
@@ -264,16 +261,18 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
     exit_scores={k:[inf]*len(sources) for k in geo} if fixed else None
     geo_min=coarse if coarse_ready else tuple(min((v[i] for v in geo.values()),default=inf) for i in range(len(sources))) if fixed else min(geo.values(),default=inf)
     sufficient=(max(min(t,v) for t,v in zip(result.individual_seconds,geo_min)) if fixed else geo_min)>=U-tolerance-1e-8
-    if continuous is None and sealed and not physical_ready:
+    check_loaded=sealed and not physical_ready
+    if static_proof and check_loaded:
         from .solver import continuous_relaxation
         continuous=continuous_relaxation(network,sources,target,result,cancel=cancel,coverage=coverage)
     loaded=continuous.group_lower if continuous and continuous.group_lower is not None else continuous.seconds if continuous else 0.
     loaded_times=continuous.individual_seconds if continuous else (0.,)*len(sources)
-    interior=open_interior_lower(network,index,sources,target,free,fixed,cancel) if sealed and not physical_ready else zero
+    interior=open_interior_lower(network,index,sources,target,free,fixed,cancel) if check_loaded else zero
     from .solver import first_exit_lower
-    domains=[]
-    domain=closed_walk_lower(network,index,sources,coverage,free,cancel,horizon=U,domains=domains) if sealed and not fixed and not sufficient and not physical_ready else 0.
-    graph=first_exit_lower(network,index,sources,target,U,cancel=cancel,per_source=fixed,exit_scores=exit_scores,two_sided=fixed,forward=getattr(result,'forward',()) if static_proof else (),domains=domains) if sealed and not sufficient and not physical_ready else zero
+    domains=[];domain=0.;graph=zero
+    if check_loaded and not sufficient:
+        if not fixed:domain=closed_walk_lower(network,index,sources,coverage,free,cancel,horizon=U,domains=domains)
+        graph=first_exit_lower(network,index,sources,target,U,cancel=cancel,per_source=fixed,exit_scores=exit_scores,two_sided=fixed,forward=result.forward if static_proof else (),domains=domains)
     # Conditional stable attachments and complete-way incidence only.
     if fixed:
         outside_by_source=tuple(min(max(g,n),a) for g,n,a in zip(geo_min,graph,interior)) if sealed else zero

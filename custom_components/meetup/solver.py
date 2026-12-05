@@ -640,9 +640,8 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         coarse_probe(i,key,t)
 
     def offer(i,layer,n,t,ref,f=None):
-        if not isfinite(t) or t>horizon(i)+EPS:return
         lab=labels[i];state=lab.state(layer,n)
-        if t>=lab.times[state]:return
+        if not isfinite(t) or t>horizon(i)+EPS or t>=lab.times[state]:return
         if f is None:f=priority(i,layer,n,t)
         if not isfinite(f) or f>horizon(i)+EPS:return
         lab.times[state]=t;lab.prev[state]=ref;heappush(heap,(f,i,state,t))
@@ -753,7 +752,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                     changed=overlay.arc(n)[2] in changed_car if layer==RIDE else n in changed_walk
                     if fixed or traffic_reusable or changed:
                         f=priority(i,layer,n,t)
-                        if isfinite(f) and f<=horizon(i)+EPS:heappush(heap,(f,i,state,t))
+                        if f<=horizon(i)+EPS and isfinite(f):heappush(heap,(f,i,state,t))
 
     for i,src in enumerate(sources):
         for a in src.roots:
@@ -853,7 +852,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         elif best is not None:point=best[0][2];rows=best[1]
         else:return None
     routes=prior_result.routes if rows is None else tuple(Route(t,lab.trace(ref)) for lab,(t,ref) in zip(labels,rows))
-    forward=_forward_exits(network,overlay,labels,sources,views,proof_index,max(r.seconds for r in routes),cancel,target=target,routes=routes,potential=bool(potentials)) if proof_index is not None else ()
+    forward=_forward_exits(network,overlay,labels,sources,views,proof_index,max(r.seconds for r in routes),cancel,target=target,routes=routes,potential=bool(potentials)) if proof_index is not None and (proof_index.walk or proof_index.car) else ()
     result=Result(point,routes,settled[0],settled[1],cells,tuple(parkings),tuple(parked_nodes),forward=forward)
     if reusable or traffic_reusable:
         cap=400000 if traffic_reusable else 2000000
