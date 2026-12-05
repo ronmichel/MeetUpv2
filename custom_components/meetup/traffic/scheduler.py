@@ -62,16 +62,29 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         if memo is not None and memo[0]==observations:return memo[1]
         mark('traffic_solve')
         lv,nv,uv=views('lower'),views('nominal'),views('upper')
-        lo=static if static.group_lower is None and static_usable(lv) else solve(network,sources,target,cost_views=lv,cancel=cancel,coverage=coverage)
-        nom=lo if same_costs(lv,nv) else static if static_usable(nv) else solve(network,sources,target,cost_views=nv,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
+        # When costs only increase, a static lower remains valid. Strict
+        # Car parking selection additionally requires an unchanged domain.
+        monotone=static.group_lower is None and all(v is None or not v.faster for v in lv)
+        if strict_fixed:
+            monotone=monotone and all(v is None or all(isfinite(x) for x in v.costs) and all(isfinite(rate) for rows in v.pieces.values() for _,_,rate in rows) for v in nv)
+        lo=static if static.group_lower is None and static_usable(lv) else None
+        if lo is None and not monotone:
+            lo=solve(network,sources,target,cost_views=lv,cancel=cancel,coverage=coverage)
+        nom=lo if lo is not None and same_costs(lv,nv) else static if static_usable(nv) else solve(network,sources,target,cost_views=nv,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
         if strict_fixed:
             # Never move a strict-car park point merely because traffic is
             # unknown in the pessimistic view. Verify that same destination.
             reference=tuple(replace(p,nodes=(n,)) if p is not None else None for p,n in zip(nom.parkings,nom.parked_nodes)) if nom else None
             up=solve(network,sources,target,cost_views=uv,cancel=cancel,coverage=coverage,parking_reference=reference) if reference else None
-        else:up=lo if same_costs(lv,uv) and not zero_stop(lo) else nom if same_costs(nv,uv) and not zero_stop(nom) else static if static_usable(uv) else solve(network,sources,target,cost_views=uv,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
+        else:up=lo if lo is not None and same_costs(lv,uv) and not zero_stop(lo) else nom if same_costs(nv,uv) and not zero_stop(nom) else static if static_usable(uv) else solve(network,sources,target,cost_views=uv,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
         # A proof-only route is an optimistic traffic witness (and may
         # request evidence), but must never become nominal or upper.
+        if lo is None and monotone and up is not None and up.seconds<=static.seconds+tolerance+1e-8 and (not strict_fixed or nom.parked_nodes==static.parked_nodes and nom.parkings==static.parkings):
+            floor=continuous_relaxation(network,sources,target,static,cancel=cancel,coverage=coverage)
+            if floor is not None and up.seconds-floor.seconds<=tolerance+1e-8:
+                memo=(dict(observations),(floor,nom,up,nv));return memo[1]
+        if lo is None:
+            lo=solve(network,sources,target,cost_views=lv,cancel=cancel,coverage=coverage)
         lo=continuous_relaxation(network,sources,target,lo,cost_views=lv,cancel=cancel,coverage=coverage)
         memo=(dict(observations),(lo,nom,up,nv));return memo[1]
     strategy=getattr(client,'strategy','vector')
