@@ -72,8 +72,8 @@ def regional_fixture(side,spacing,people):
                       'maxspeed':'80' if line%20==0 else '50' if line%10==0 else '30'}
                 if line%20 not in (0,10) and (line%11==3):tags['oneway']='yes' if line%2 else '-1'
                 ways.append(((k,b),tags))
-                if horizontal and i==side//2//20*20 and abs(j-side//2)<8:
-                    features.append((points[k-1],points[b-1],tags['highway']))
+                if abs(i-side//10)<=2 and abs(j-side//10)<=2:
+                    features.append((points[k-1],points[b-1],tags['highway'],float(tags['maxspeed'])/2))
     data=raw(points,ways);nodes=data['elements'][:len(points)];keys=[point_tile(p) for p in points]
     for way in data['elements'][len(points):]:
         a,b=way['nodes'];y,x=keys[a-1];v,u=keys[b-1]
@@ -109,8 +109,8 @@ def legacy_worker(old,side,people,output,regional=False,spacing=140.,scenario=No
     if edge[0]!=start_node:feature=feature[::-1]
     if regional:
         feature_tiles={}
-        for a,b,road in meta['features']:
-            for k in {xyz(a),xyz(b)}:feature_tiles.setdefault(('vector',k),[]).extend((Feature((a,b),road,.5,20.,False,True),Feature((b,a),road,.5,20.,False,True)))
+        for a,b,road,speed in meta['features']:
+            for k in {xyz(a),xyz(b)}:feature_tiles.setdefault(('vector',k),[]).extend((Feature((a,b),road,.5,speed,False,True),Feature((b,a),road,.5,speed,False,True)))
     rows=[]
     async def run():
         for modes,traffic in cases(people,regional,scenario):
@@ -151,12 +151,13 @@ def legacy_worker(old,side,people,output,regional=False,spacing=140.,scenario=No
                 c.save_active=measured_save
                 for phase in PHASES:
                     if phase=='moved':points[:]=moved
+                    previous_requests=len(c.traffic_client.calls) if traffic else 0
                     timing.clear();before=time.perf_counter()
                     try:
                         result=await c._calculate()
                         elapsed=time.perf_counter()-before
                         rows.append(dict(row(modes,traffic,phase,elapsed,result,
-                                    len(c.traffic_client.calls) if traffic else 0,len(c.active_records)),
+                                    len(c.traffic_client.calls)-previous_requests if traffic else 0,len(c.active_records)),
                                     loaded_edges=len(c.graph.edges) if c.graph is not None else 0,map_requests=len(c.calls),
                                     routing_seconds=elapsed-timing.get('sensitivity_seconds',0.),**timing))
                     except Exception as exc:
@@ -191,13 +192,22 @@ def modern(data,people,scenario=None):
             if regional and traffic:
                 from custom_components.meetup.tile_grid import point_tile
                 feature_tiles={}
-                for a,b,road in region['features']:
+                for a,b,road,speed in region['features']:
                     a,b=tuple(a),tuple(b)
                     for y,x in {point_tile(a),point_tile(b)}:
-                        feature_tiles.setdefault((13,x,y),[]).extend((Feature((a,b),road,.5,20.,False),Feature((b,a),road,.5,20.,False)))
+                        feature_tiles.setdefault((13,x,y),[]).extend((Feature((a,b),road,.5,speed,False),Feature((b,a),road,.5,speed,False)))
+                # Match production: one request budget per refresh, with a
+                # shared, unexpired cache and a freshly pinned snapshot.
+                from test_traffic import FakeRun
+                def begin():
+                    old=client.run;client.run=FakeRun()
+                    client.run.snapshot.update(old.snapshot)
+                    return client.run
                 def fetch(run,kind,k,**kwargs):
-                    run.requests+=1;run.snapshot[kind,k]=tuple(feature_tiles.get(k,()));return run.snapshot[kind,k]
-                client.fetch=fetch
+                    if (kind,k) not in run.snapshot:
+                        run.requests+=1;run.snapshot[kind,k]=tuple(feature_tiles.get(k,()))
+                    return run.snapshot[kind,k]
+                client.begin=begin;client.fetch=fetch
             engine=SearchEngine(TileProvider(disk),PreparedDisk(td),client)
             with MonkeyPatch.context() as patch:
                 module=load_coordinator(patch);c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
@@ -227,12 +237,14 @@ def modern(data,people,scenario=None):
                     points=data['moved'] if phase=='moved' else data['starts']
                     positions=tuple(Position(tuple(p),mode,5/3.6,a) for p,mode,a in zip(points,modes,region.get('accuracy',[5.]*people)))
                     c.snapshot=lambda:(positions,flags)
+                    previous_run=client.run if client else None
+                    previous_requests=previous_run.requests if previous_run else 0
                     timing.clear();before=time.perf_counter()
                     try:
                         result=asyncio.run(c._async_update_data());c.data=result
                         elapsed=time.perf_counter()-before
                         rows.append(dict(row(modes,traffic,phase,elapsed,result,
-                                        client.run.requests if client else 0,result.get('loaded_tiles')),
+                                        (client.run.requests-(previous_requests if client.run is previous_run else 0)) if client else 0,result.get('loaded_tiles')),
                                         loaded_edges=len(engine.network.walk.edge_len) if engine.network is not None and engine.network.walk.edge_len else len(engine.network.car.edge_len) if engine.network is not None else 0,
                                         routing_seconds=elapsed-timing.get('sensitivity',0.),sensitivity_seconds=timing.get('sensitivity',0.),proof_ready_seconds=timing.get('proof_ready_seconds',elapsed),phases={k:v for k,v in timing.items() if k!='proof_ready_seconds'}))
                     except Exception as exc:
