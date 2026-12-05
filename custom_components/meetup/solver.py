@@ -17,7 +17,7 @@ from .csr_overlay import TransferOverlay
 from .csr_graph import FWD,BWD,STOP,UNRESTRICTED,row
 from .traffic.matching import interval_cost
 from .ride_adapter import CarTaxiAdapter
-from .zone_approach import TargetSnap,walking_field,EXACT_METERS
+from .zone_approach import TargetSnap,walking_field
 from .bounds import speed_caps,attachment_pair_lower,domain_distance
 
 EPS=1e-8
