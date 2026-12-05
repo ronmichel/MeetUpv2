@@ -27,6 +27,18 @@ class Observation:
     def known(self):return self.state in KNOWN or self.state=='closed' or self.state=='ambiguous' and isfinite(self.hi)
 
 
+def interval_cost(base,pieces,l,r):
+    if r<=l:return 0.
+    cursor=l;total=0.
+    for x,y,rate in pieces:
+        x=max(l,x);y=min(r,y)
+        if y<=x:continue
+        if x>cursor:total+=(x-cursor)*base
+        total+=(y-x)*rate;cursor=y
+    if cursor<r:total+=(r-cursor)*base
+    return total
+
+
 class TrafficCostView:
     """Dense full-arc costs plus sparse exact interval overrides."""
     def __init__(self,car,observations=None,kind='nominal',*,enabled=True):
@@ -53,17 +65,7 @@ class TrafficCostView:
                 self.pieces[a]=tuple((l,r,base*(lo,nom,hi)[pos]) for l,r,lo,nom,hi in o.pieces)
         self.faster=bool(faster)
     def cost(self,a,l=0.,r=1.):
-        if r<=l:return 0.
-        pieces=self.pieces.get(a)
-        if not pieces:return (r-l)*self.costs[a]
-        cursor=l;total=0.
-        for x,y,rate in pieces:
-            x=max(l,x);y=min(r,y)
-            if y<=x:continue
-            if x>cursor:total+=(x-cursor)*self.costs[a]
-            total+=(y-x)*rate;cursor=y
-        if cursor<r:total+=(r-cursor)*self.costs[a]
-        return total
+        return interval_cost(self.costs[a],self.pieces.get(a,()),l,r)
     def complete(self,arcs):
         return all(a in self.known for a in arcs) if self.enabled else True
 

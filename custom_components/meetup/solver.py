@@ -15,6 +15,7 @@ from math import floor,inf,isfinite,sqrt
 from .tile_grid import CAR_CAP,R,distance,interpolate,vector,cross,dot,unit
 from .csr_overlay import TransferOverlay
 from .csr_graph import STOP
+from .traffic.matching import interval_cost
 from .ride_adapter import CarTaxiAdapter
 from .zone_approach import TargetSnap,walking_field
 from .bounds import speed_caps,attachment_pair_lower,domain_distance
@@ -85,14 +86,16 @@ class Line:
         return Ref(self.ref.state,self.ref.tail+(step,))
 
 
+def crossing_fractions(lines,l=0.,r=1.):
+    for (a,b),(c,d) in combinations(lines,2):
+        if b!=d:
+            f=(c-a)/(b-d)
+            if l<f<r:yield f
+
+
 def minimax_fractions(lines):
     """All lower-envelope changes and cross-source minimax breakpoints."""
-    all_lines=[x for group in lines for x in group];fs={0.,1.}
-    for a,b in combinations(all_lines,2):
-        if a.slope==b.slope:continue
-        f=(b.intercept-a.intercept)/(a.slope-b.slope)
-        if 0<f<1:fs.add(f)
-    return sorted(fs)
+    return sorted({0.,1.,*crossing_fractions((x.intercept,x.slope) for group in lines for x in group)})
 
 
 class Labels:
@@ -457,13 +460,8 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
     cache=(field_cache if field_cache is not None else getattr(network,'_free_fields',[])) if reuse else []
     fields=[];settled=0
     def partial(pieces,arc,l,r,total):
-        if arc not in pieces:return (r-l)*total
-        base,rows=pieces[arc];cursor=l;value=0.
-        for a,b,rate in rows:
-            a=max(a,l);b=min(b,r)
-            if b<=a:continue
-            value+=(a-cursor)*base+(b-a)*rate;cursor=b
-        return value+(r-cursor)*base
+        base,rows=pieces.get(arc,(total,()))
+        return interval_cost(base,rows,l,r)
     def rates(src,costs,e):
         if src.mode=='walking':
             d=walk.edge_len[e]/src.walking_mps;flags=walk.edge_flags[e]
@@ -615,10 +613,7 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
                 groups.append(rows)
             if len(groups)!=len(sources):continue
             fractions={l,r} if preferred_edges is None else preferred_edges[e]&{l,r}
-            for a,b in combinations([x for rows in groups for x in rows],2) if preferred_edges is None else ():
-                if a[1]==b[1]:continue
-                f=(b[0]-a[0])/(a[1]-b[1])
-                if l<f<r:fractions.add(f)
+            if preferred_edges is None:fractions.update(crossing_fractions((x[:2] for rows in groups for x in rows),l,r))
             for f in fractions:
                 chosen=tuple(min(rows,key=lambda x:x[0]+x[1]*f) for rows in groups)
                 times=tuple(x[0]+x[1]*f for x in chosen)
