@@ -191,13 +191,20 @@ def outside_for_result(meta,result):
     return inf if meta.get('outside_infinite') else meta.get('outside_lower_seconds') or 0.
 
 
-def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=None):
+def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=None,*,continuous=None):
     fixed=target is not None
     free=tuple(r if s.mode=='car' else 0. for s,r in zip(sources,radii))
     air=physical_lower(sources,target,free);sealed=snap_covered(network,index,sources,target,coverage,radii)
     geo=geographic_frontier(sources,target,coverage,free,per_source=fixed)
     zero=(0.,)*len(sources) if fixed else 0.
     U=result.seconds
+    # The finite route is an upper witness. Arbitrary continuous transfer
+    # positions need their own loaded-model lower, including junction limits.
+    if continuous is None and sealed:
+        from .solver import continuous_relaxation
+        continuous=continuous_relaxation(network,sources,target,result,cancel=cancel,coverage=coverage)
+    loaded=continuous.group_lower if continuous and continuous.group_lower is not None else continuous.seconds if continuous else 0.
+    loaded_times=continuous.individual_seconds if continuous else (0.,)*len(sources)
     exit_scores={k:[inf]*len(sources) for k in geo} if fixed else None
     geo_min=tuple(min((v[i] for v in geo.values()),default=inf) for i in range(len(sources))) if fixed else min(geo.values(),default=inf)
     sufficient=(max(min(t,v) for t,v in zip(result.individual_seconds,geo_min)) if fixed else geo_min)>=U-tolerance-1e-8
@@ -221,7 +228,7 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
     if fixed:
         outside_by_source=tuple(min(max(g,n),a) for g,n,a in zip(geo_min,graph,interior)) if sealed else zero
         outside=min(outside_by_source)
-        conditional=min(U,max(air,max(min(t,o) for t,o in zip(result.individual_seconds,outside_by_source)))) if sealed else min(U,air)
+        conditional=min(U,max(air,max(min(t,o) for t,o in zip(loaded_times,outside_by_source)))) if sealed else min(U,air)
         critical=[i for i,t in enumerate(result.individual_seconds) if t>=U-tolerance-1e-8]
         scores={k:min(v[i] for i in critical) for k,v in geo.items()}
         hints={k:max(scores[k],min(v[i] for i in critical)) for k,v in exit_scores.items() if any(isfinite(v[i]) for i in critical)}
@@ -229,15 +236,17 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
     else:
         outside_by_source=None
         outside=max(domain,min(max(geo_min,graph),interior)) if sealed else 0.
-        conditional=min(U,max(air,outside)) if sealed else min(U,air)
+        conditional=min(U,max(air,min(loaded,outside))) if sealed else min(U,air)
         scores=geo;hints={};graph_value=graph
     if result.group_lower is not None:
         # The representative's optimum is a conditional bound, not an
         # exact per-source optimum after grouping.
         conditional=min(conditional,max(air,min(result.group_lower,outside))) if sealed else min(U,air)
+    if continuous and continuous.group_lower is not None:conditional=min(conditional,max(air,min(loaded,outside)))
     certified=sealed and complete and air<=U+1e-7 and U-conditional<=tolerance+1e-8
     return dict(lower_bound_seconds=min(U,air),optimality_gap_seconds=max(0.,U-air),
                 conditional_lower_seconds=conditional,conditional_gap_seconds=max(0.,U-conditional),
+                continuous_loaded_lower_seconds=loaded if continuous else None,
                 closed_walk_lower_seconds=domain,
                 graph_outside_lower_seconds=graph_value if isfinite(graph_value) else None,graph_outside_complete=complete,
                 outside_lower_seconds=outside if isfinite(outside) else None,outside_infinite=not isfinite(outside),

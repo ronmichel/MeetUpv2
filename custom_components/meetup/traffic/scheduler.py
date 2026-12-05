@@ -4,7 +4,7 @@ from math import inf,isfinite
 from time import monotonic
 from .matching import Matcher,TrafficCostView,raster_candidate
 from ..overpass import FetchDeferred
-from ..solver import solve
+from ..solver import solve,continuous_relaxation
 from ..slowlog import mark
 
 
@@ -70,6 +70,9 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
             reference=tuple(replace(p,nodes=(n,)) if p is not None else None for p,n in zip(nom.parkings,nom.parked_nodes)) if nom else None
             up=solve(network,sources,target,cost_views=uv,cancel=cancel,coverage=coverage,parking_reference=reference) if reference else None
         else:up=lo if same_costs(lv,uv) and not zero_stop(lo) else nom if same_costs(nv,uv) and not zero_stop(nom) else static if static_usable(uv) else solve(network,sources,target,cost_views=uv,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
+        # A proof-only route is an optimistic traffic witness (and may
+        # request evidence), but must never become nominal or upper.
+        lo=continuous_relaxation(network,sources,target,lo,cost_views=lv,cancel=cancel,coverage=coverage)
         memo=(dict(observations),(lo,nom,up,nv));return memo[1]
     strategy=getattr(client,'strategy','vector')
     from ..csr_graph import ROADS

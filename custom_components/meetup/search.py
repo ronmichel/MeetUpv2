@@ -264,7 +264,7 @@ class SearchEngine:
                 # Re-evaluate the optimistic outside horizon against the
                 # actual traffic witness (including unrestricted motorways).
                 if witness:
-                    dynamic=proof(self.network,self.open_index,sources,target,witness,coverage,tuple(domains[i] for i in mobile),tolerance,cancel)
+                    dynamic=proof(self.network,self.open_index,sources,target,witness,coverage,tuple(domains[i] for i in mobile),tolerance,cancel,continuous=traffic.lower or False)
                     meta.update(dynamic)
                     outside=outside_for_result(meta,witness)
                     outside_ok=meta.get('snap_covered') and meta.get('graph_outside_complete') and outside>=witness.seconds-tolerance-1e-8

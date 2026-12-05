@@ -395,7 +395,21 @@ def _group_route(network,leader,member,route,view):
     return None
 
 
-def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=True,geometric=True,use_potential=None,_prepared=None,coverage=None,parking_reference=None,_weights=None,group_tolerance=0.,_overlay=None,proof_index=None):
+def _boarding_exceptions(network):
+    """Limit of boarding just before a vertex on a shared stoppable arc."""
+    from .csr_graph import STOP
+    cached=getattr(network,'_boarding_exceptions',None)
+    if cached is not None:return cached
+    c=network.car;out=defaultdict(list)
+    for b,f in enumerate(c.arc_flags):
+        if f&STOP:continue
+        if any(c.arc_flags[a]&STOP and network.car_to_walk_edge[c.arc_edge[a]]>=0 for a in c.reverse_turns(b)):
+            out[c.arc_u[b]].append(b)
+    network._boarding_exceptions=dict(out)
+    return network._boarding_exceptions
+
+
+def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=True,geometric=True,use_potential=None,_prepared=None,coverage=None,parking_reference=None,_weights=None,group_tolerance=0.,_overlay=None,proof_index=None,_proof_boarding=False):
     """Exact on the compiled finite transfer topology; no geographic claim."""
     if not sources:raise ValueError('no mobile sources')
     if cancel:cancel()
@@ -420,7 +434,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             mapping.append(keys[key])
         if len(unique)<len(sources) and (fixed or len(unique)>1):
             full_overlay=_prepared[0] if _prepared is not None else make_overlay(network,sources,target,views)
-            r=solve(network,[sources[i] for i in unique],target,cost_views=[views[i] for i in unique],cancel=cancel,use_grid=use_grid,geometric=geometric,use_potential=use_potential,_prepared=_prepared,coverage=coverage,parking_reference=tuple(parking_reference[i] for i in unique) if parking_reference is not None else None,_weights=tuple(mapping.count(i) for i in range(len(unique))),_overlay=full_overlay)
+            r=solve(network,[sources[i] for i in unique],target,cost_views=[views[i] for i in unique],cancel=cancel,use_grid=use_grid,geometric=geometric,use_potential=use_potential,_prepared=_prepared,coverage=coverage,parking_reference=tuple(parking_reference[i] for i in unique) if parking_reference is not None else None,_weights=tuple(mapping.count(i) for i in range(len(unique))),_overlay=full_overlay,_proof_boarding=_proof_boarding)
             if r is not None:
                 routes=tuple(_group_route(network,sources[unique[j]],s,r.routes[j],views[i]) for i,(s,j) in enumerate(zip(sources,mapping)))
                 if all(x is not None for x in routes):
@@ -456,6 +470,12 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     parkings=[(parking_reference[i] if parking_reference is not None else approach.select(src,views[i],coverage)) if fixed and src.mode=='car' else None for i,src in enumerate(sources)]
     parked_nodes=[None]*len(sources)
     adapters=[CarTaxiAdapter(overlay,v) for v in views]
+    extra_board=_boarding_exceptions(network) if _proof_boarding else {}
+    def depart(i,n,strict=False):
+        yield from adapters[i].depart(n,strict)
+        if sources[i].mode=='taxi' and n<len(network.car.osm_id):
+            for a in extra_board.get(n,()):
+                yield overlay.arc_pieces[a][0] if a in overlay.arc_pieces else a
     labels=[Labels(overlay.node_count('walk'),overlay.arc_count,s.mode) for s in sources]
     caps=speed_caps(sources)
     potentials={}
@@ -609,7 +629,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
 
     # Reuse legal static ride/access/egress labels only after an append
     # preserving old turns, root identity and every virtual split.
-    ride_reusable=_weights is None and _prepared is None and _overlay is None and parking_reference is None and all(v is None for v in views) and any(s.mode!='walking' for s in sources)
+    ride_reusable=not _proof_boarding and _weights is None and _prepared is None and _overlay is None and parking_reference is None and all(v is None for v in views) and any(s.mode!='walking' for s in sources)
     ride_key=(tuple((s.mode,s.point,s.walking_mps,s.roots,s.group,s.free_radius) for s in sources),target,geometric)
     ride_memo=getattr(network,'_ride_resume',None) if ride_reusable else None
     prior_result=None;resume_egress=[]
@@ -697,7 +717,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                 # terminal. It is not a zero-distance ride state.
                 if any(network.car.arc_flags[x]&4 for x in network.car.arcs(a.edge)) or fixed and strict and n in parkings[i].nodes:
                     stop(i,n,a.seconds,ref)
-                for arc in adapters[i].depart(n,strict):drive(i,arc,a.seconds,ref)
+                for arc in depart(i,n,strict):drive(i,arc,a.seconds,ref)
 
     def search(phase):
         while heap:
@@ -723,7 +743,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                 if layer==ACCESS and src.mode=='taxi':
                     c=overlay.other('walk',n)
                     if c>=0:
-                        for a in adapters[i].depart(c):drive(i,a,t,ref)
+                        for a in depart(i,c):drive(i,a,t,ref)
 
     def continuous():
         if fixed:return
@@ -791,6 +811,37 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             network._ride_resume=(ride_key,counts,overlay.splits,labels,(replace(result,forward=()),len(overlay.c_pieces)))
         else:network._ride_resume=None
     return result
+
+
+def continuous_relaxation(network,sources,target,result,*,cost_views=None,cancel=None,coverage=None):
+    """Lower witness for arbitrary on-edge Taxi transfers, never a nominal route.
+
+    On each split segment walking and directed ride cost are affine. For
+    a fixed meeting position, the feasible ordered transfer fractions form
+    a polytope whose vertices use segment endpoints, the meeting position
+    or coincident transfers (delete a zero/loop ride). At a collapsed
+    first ride piece a non-stoppable successor may retain the incoming
+    arc's legal turn; the proof-only boarding exceptions include that
+    limit. Alighting at a collapsed last piece is already represented by
+    stop-at-start of a legal outgoing stoppable piece. Thus the relaxed
+    finite solve is no greater than any continuous on-topology solution.
+    """
+    if result is None or not any(s.mode=='taxi' for s in sources):return result
+    exceptions=_boarding_exceptions(network)
+    if not exceptions:return result
+    caps=speed_caps(sources);possible=False
+    for i,src in enumerate(sources):
+        if src.mode!='taxi':continue
+        horizon=result.individual_seconds[i] if target is not None else result.seconds
+        for j,n in enumerate(exceptions):
+            if cancel and j%128==0:cancel()
+            p=network.car.point(n);t=distance(src.point,p)*(1-1e-9)/src.walking_mps
+            bound=t+distance(p,target.point)*(1-1e-9)/caps[i] if target is not None else _meeting_exit(sources,caps,i,t,p)
+            if bound<=horizon+EPS:possible=True;break
+        if possible:break
+    if not possible:return result
+    independent=tuple(replace(s,group=None) for s in sources)
+    return solve(network,independent,target,cost_views=cost_views,cancel=cancel,coverage=coverage,_proof_boarding=True)
 
 
 def fixed_car_batch(network,sources,target,view=None,cancel=None):

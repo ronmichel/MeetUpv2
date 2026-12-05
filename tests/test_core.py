@@ -432,3 +432,29 @@ def test_incremental_ride_labels_match_cold_after_shortcut(mode,fixed):
     # Any newly imported restriction invalidates the ride memo.
     rel={'type':'relation','id':7,'tags':{'type':'restriction','restriction':'no_left_turn'},'members':[{'type':'way','role':'from','ref':100},{'type':'node','role':'via','ref':2},{'type':'way','role':'to','ref':101}]}
     assert getattr(compile_network([rel],extended),'_ride_resume',None) is None
+
+
+def test_continuous_taxi_junction_limit_is_lower_only():
+    from custom_components.meetup.solver import continuous_relaxation
+    from custom_components.meetup.bounds import OpenIndex,proof
+    p=[xy(-100),xy(0),xy(1000),xy(1100)]
+    n=compile_network(osm(p,[((1,2),{'oneway':'yes'}),((2,3),{'highway':'motorway','oneway':'yes'}),((3,4),{'oneway':'yes'})]))
+    starts=(src(n,p[1],'taxi',1.),);goal=prepare_target(n,ConnectorGuard(n),p[3],1.,taxi=True)
+    finite=solve(n,starts,goal);assert finite
+    lower=continuous_relaxation(n,starts,goal,finite)
+    assert lower and lower.seconds<finite.seconds-10.
+    assert solve(n,starts,goal).seconds==pytest.approx(finite.seconds)
+    keys=frozenset(point_tile(x) for x in p)
+    coverage=Coverage(frozenset((y+i,x+j) for y,x in keys for i in (-1,0,1) for j in (-1,0,1)))
+    meta=proof(n,OpenIndex.build(n,coverage),starts,goal,finite,coverage,(1.,),1.)
+    assert meta['continuous_loaded_lower_seconds']==pytest.approx(lower.seconds)
+    assert meta['conditional_lower_seconds']<=lower.seconds+1e-7
+    assert not meta['within_tolerance']
+
+
+def test_continuous_taxi_regular_edges_need_no_second_solve():
+    from custom_components.meetup.solver import continuous_relaxation
+    a,b=xy(0),xy(100)
+    n=compile_network(osm([a,b],[((1,2),{})]))
+    starts=(src(n,a,'taxi'),src(n,b,'taxi'));r=solve(n,starts)
+    assert r and continuous_relaxation(n,starts,None,r) is r
