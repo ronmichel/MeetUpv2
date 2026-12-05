@@ -10,6 +10,9 @@ from ..slowlog import mark
 from ..tile_grid import distance
 
 
+class TrafficTimeLimit(RuntimeError):pass
+
+
 @dataclass(frozen=True)
 class TrafficResult:
     nominal:object
@@ -34,13 +37,18 @@ class TrafficSession:
     started:float|None=None
     failure:str|None=None
 
+    def check(self,cancel=None,time_budget=15.):
+        if cancel:cancel()
+        if self.started is not None and monotonic()-self.started>=time_budget:raise TrafficTimeLimit
+
 
 def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_only=False,cancel=None,max_requests=20,time_budget=15.,session=None,coverage=None):
     if len(flags)!=len(sources):raise ValueError('traffic/source dimension')
     session=session or TrafficSession(client.begin())
     run=session.run
     if session.started is None:session.started=monotonic()
-    start=session.started
+    start=session.started;timed_out=False;partial=None
+    def check():session.check(cancel,time_budget)
     # Arc IDs are generation-local. Rematch the pinned tile payloads after
     # an OSM expansion; never carry old arc observations onto a new CSR.
     matcher=Matcher.shared(network,client);observations={};reason='optimality_unproven';lower=nominal=upper=None
@@ -94,14 +102,17 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
                     if changed.intersection(r.arcs) or any(not isfinite(b.costs[k]) or b.costs[k]<a.costs[k] or a.pieces.get(k)!=b.pieces.get(k) for k in changed):
                         valid=False;break
                 if valid and result.seconds<=kwargs.get('max_seconds',inf)+1e-8:return result
-        result=solve(network,sources,target,cost_views=costs,cancel=cancel,coverage=coverage,**kwargs)
+        check()
+        result=solve(network,sources,target,cost_views=costs,cancel=check,coverage=coverage,**kwargs)
         witnesses[role]=(costs,result,kwargs.get('max_seconds',inf))
         return result
-    def solve_views():
-        nonlocal memo
+    def solve_current():
+        nonlocal memo,partial
         if memo is not None and memo[0]==observations:return memo[1]
         mark('traffic_solve')
         lv,nv,uv=views('lower'),views('nominal'),views('upper')
+        static_nominal=static if static_usable(nv) else None
+        partial=(None,static_nominal,None,nv)
         # When costs only increase, a static lower remains valid. Strict
         # Car parking selection additionally requires an unchanged domain.
         monotone=static.group_lower is None and all(v is None or not v.faster for v in lv)
@@ -110,7 +121,8 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         lo=static if static.group_lower is None and static_usable(lv) else None
         if lo is None and not monotone:
             lo=route(lv)
-        nom=lo if lo is not None and same_costs(lv,nv) else static if static_usable(nv) else route(nv,group_tolerance=tolerance)
+        nom=lo if lo is not None and same_costs(lv,nv) else static_nominal or route(nv,group_tolerance=tolerance)
+        partial=(None,nom,None,nv)
         if lo is None and nom is not None and nom.group_lower is None and same_costs(lv,nv):lo=nom
         if strict_fixed:
             # Never move a strict-car park point merely because traffic is
@@ -133,16 +145,23 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
                 # certificate of global unreachability.
                 up=route(uv,max_seconds=nom.seconds+tolerance,group_tolerance=tolerance) if nom is not None else None
             else:up=route(uv,group_tolerance=tolerance)
+        partial=(None,nom,up,nv)
         # A proof-only route is an optimistic traffic witness (and may
         # request evidence), but must never become nominal or upper.
         if lo is None and monotone and up is not None and up.seconds<=static.seconds+tolerance+1e-8 and (not strict_fixed or nom.parked_nodes==static.parked_nodes and nom.parkings==static.parkings):
-            floor=continuous_relaxation(network,sources,target,static,cancel=cancel,coverage=coverage)
+            floor=continuous_relaxation(network,sources,target,static,cancel=check,coverage=coverage)
             if floor is not None and up.seconds-floor.seconds<=tolerance+1e-8:
                 memo=(dict(observations),(floor,nom,up,nv));return memo[1]
         if lo is None:
             lo=route(lv)
-        lo=continuous_relaxation(network,sources,target,lo,cost_views=lv,cancel=cancel,coverage=coverage)
+        lo=continuous_relaxation(network,sources,target,lo,cost_views=lv,cancel=check,coverage=coverage)
         memo=(dict(observations),(lo,nom,up,nv));return memo[1]
+    def solve_views():
+        nonlocal timed_out
+        try:return solve_current()
+        except TrafficTimeLimit:
+            # Never cache an interrupted proof, or reuse a route from older evidence.
+            timed_out=True;return partial
     strategy=getattr(client,'strategy','vector')
     from ..csr_graph import ROADS
     def evidence(src,route):
@@ -211,9 +230,10 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
     # Evaluate observations lazily only for actual lower/nominal witnesses.
     while True:
         if cancel:cancel()
-        if lower is not None and monotonic()-start>=time_budget:reason='refresh_limit';break
+        if lower is not None and monotonic()-start>=time_budget:reason='time_limit';break
         observe(arcs_of(lower or static)-observations.keys())
         lower,nominal,upper,nominal_views=solve_views()
+        if timed_out:break
         if lower is None:reason='traffic_no_route';break
         mark('traffic_witness')
         new_arcs=arcs_of(lower,nominal)-observations.keys()
@@ -225,23 +245,27 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
                 for k,v in needs(witness).items():needed[k]=max(needed.get(k,0.),v)
         if not needed:reason=session.failure or 'unobserved_or_ambiguous_path';break
         if warm_failure and (warm_failure!='request_budget' or strategy not in ('hybrid','raster_first')):reason=warm_failure;break
-        if run.requests>=max_requests or monotonic()-start>=time_budget:reason='refresh_limit';break
+        if monotonic()-start>=time_budget:reason='time_limit';break
+        if run.requests>=max_requests:reason='refresh_limit';break
         reason=acquire(needed)
         if reason and (reason!='request_budget' or strategy not in ('hybrid','raster_first')):break
     # acquire() already rematched every affected observation, even if a
     # later fetch hit quota. Reuse an unchanged solve.
-    lower,nominal,upper,nominal_views=solve_views()
+    if not timed_out:lower,nominal,upper,nominal_views=solve_views()
     # Even at the fetch deadline, a returned route must have been checked
     # against all pinned evidence. Unknown tiles remain free-flow estimates;
     # do not accidentally ignore a pinned closure on a newly chosen arc.
     for _ in range(8):
+        if timed_out:break
         if cancel:cancel()
         unseen=arcs_of(nominal)-observations.keys()
         if not unseen:break
         observe(unseen)
         lower,nominal,upper,nominal_views=solve_views()
+    if cancel:cancel()
     if arcs_of(nominal)-observations.keys():
         nominal=None;reason='traffic_validation_limit'
+    if timed_out:reason='time_limit'
     incomplete=bool(nominal and any(f and not view.complete(evidence(src,r)) for f,src,view,r in zip(flags,sources,nominal_views,nominal.routes)))
     # A verified alternative within the requested gap is preferable to a
     # slightly shorter nominal route whose traffic is still unknown.
@@ -252,6 +276,8 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         if verified_route(upper,nominal_views,uv):
             alternative_gap=max(0.,upper.seconds-lower.seconds)
             nominal=upper;incomplete=False;reason='local_within_tolerance'
+    if reason=='time_limit' and nominal and lower and upper and not incomplete and lower.seconds-1e-8<=nominal.seconds<=upper.seconds+1e-8 and upper.seconds-lower.seconds<=tolerance+1e-8:
+        reason='local_within_tolerance'
     if reason=='local_within_tolerance' and (not nominal or not upper or not lower or incomplete or upper.seconds-lower.seconds>tolerance+1e-8):
         reason='unobserved_or_ambiguous_path'
     if memo is not None and len(memo[0])<=20000:

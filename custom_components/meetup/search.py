@@ -12,7 +12,7 @@ from .snapping import make_source,walking_component,recovery_walk_roots,SnapErro
 from .zone_approach import prepare_target
 from .solver import solve,preferred_free
 from .bounds import OpenIndex,proof,outside_for_result,sealed_unreachable
-from .traffic.scheduler import evaluate,TrafficSession,recover_blocked
+from .traffic.scheduler import evaluate,TrafficSession,TrafficTimeLimit,recover_blocked
 from .uncertainty import estimate,unavailable,exact_target
 from .traffic.matching import TrafficCostView,Matcher
 from .proximity import classify,nearby_groups
@@ -261,7 +261,7 @@ class SearchEngine:
                 mark('traffic_routing')
                 traffic=evaluate(self.network,sources,target,enabled,self.client,static=result,tolerance=tolerance,
                     session=session,cache_only=cache_only or traffic_cache_only,cancel=cancel,coverage=coverage)
-                if traffic.nominal is None or any(f and s.mode=='car' and not r.arcs for f,s,r in zip(enabled,sources,traffic.nominal.routes)):
+                if traffic.reason!='time_limit' and (traffic.nominal is None or any(f and s.mode=='car' and not r.arcs for f,s,r in zip(enabled,sources,traffic.nominal.routes))):
                     evidence_count=len(session.run.snapshot)
                     recovered,changed=recover_blocked(self.network,sources,target,enabled,tuple(positions[i].accuracy for i in mobile),car_recovery,traffic,session,self.client,previous,cancel,cache_only=cache_only or traffic_cache_only,near_radius=radius)
                     # No Cartesian recovery search. Compare the single
@@ -272,7 +272,10 @@ class SearchEngine:
                     trials=(changed,) if changed and traffic.nominal is None else tuple((i,) for i in changed)
                     for trial in trials:
                         candidate=tuple(recovered[i] if i in trial else src for i,src in enumerate(sources))
-                        alternative=solve(self.network,candidate,target,cancel=cancel,coverage=coverage)
+                        try:alternative=solve(self.network,candidate,target,cancel=lambda:session.check(cancel),coverage=coverage)
+                        except TrafficTimeLimit:
+                            if traffic.reason!='local_within_tolerance':traffic=replace(traffic,reason='time_limit')
+                            break
                         if alternative:
                             retry=evaluate(self.network,candidate,target,enabled,self.client,static=alternative,tolerance=tolerance,session=session,cache_only=cache_only or traffic_cache_only,cancel=cancel,coverage=coverage)
                             if retry.nominal and (traffic.nominal is None or (retry.nominal.seconds<traffic.nominal.seconds-1e-8 if target is None else all(retry.nominal.individual_seconds[i]<traffic.nominal.individual_seconds[i]-1e-8 for i in trial))):
@@ -304,6 +307,7 @@ class SearchEngine:
                 meta.update(conditional_map_within_tolerance=certified,within_tolerance=certified,optimality_gap_seconds=None,
                     proof_scope=('conditional_stable_snap_traffic_restriction_model' if self.network.issues else 'conditional_stable_snap_traffic') if certified else 'physical_lower_only')
                 if recovered_traffic:meta['proof_scope']='traffic_gps_recovery_assumed'
+                if traffic.reason=='time_limit':break
                 if result and not mandatory and outside_ok:
                     pending=False;reason='traffic_map_bound';break
                 if static_ready and result and meta.get('target_snap_sealed',True) and not traffic.incomplete and traffic.reason=='unobserved_or_ambiguous_path':
@@ -354,7 +358,7 @@ class SearchEngine:
         common=dict(map_cache_expired=any(r.source!='pbf' and not self.provider.current(r) for r in self.records.values()),search_pending=pending,search_area_km2=coverage.area,loaded_tiles=len(self.records),clean=self.network.clean,map_issues=self.network.issues,map_deferred=optional_stop,map_reason=reason,traffic_map_deferred=reason=='traffic_map_deferred')
         if result is None:
             if reason in ('request_budget','download_budget'):return dict(status='waiting_for_osm_budget',route_available=False,**common)
-            if traffic is not None:return dict(status='traffic_route_unavailable',traffic_reason=traffic.reason,route_available=False,**common)
+            if traffic is not None:return dict(status='waiting_for_traffic_limit' if traffic.reason=='time_limit' else 'traffic_route_unavailable',traffic_reason=traffic.reason,route_available=False,**common)
             return dict(status='search_area_exhausted' if optional_stop else 'no_common_path' if not pending else 'waiting_for_osm_tiles',route_available=False,**common)
         mark('finalize')
         held=False;optimum=result

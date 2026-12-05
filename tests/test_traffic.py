@@ -589,3 +589,64 @@ def test_verified_strict_car_upper_reuses_route_and_rematches_moved_gps(monkeypa
     for k in Matcher.shared(n,fast).tiles(0):fast.run.snapshot['vector',k]=fast.features
     refreshed=evaluate(n,starts,goal,[True],fast,static=solve(n,starts,goal),tolerance=.01)
     assert refreshed.nominal.seconds==pytest.approx(9.5,abs=1e-5)
+
+def test_traffic_deadline_keeps_only_completed_nominal_and_retries(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    a,b=xy(0),xy(100)
+    n=compile_network(osm([a,b],[((1,2),{'maxspeed':'36','oneway':'yes'})]))
+    starts=(src(n,a,'car'),);goal=prepare_target(n,ConnectorGuard(n),b,1.)
+    static=solve(n,starts,goal);client=FakeClient()
+    clock=[0.];monkeypatch.setattr(scheduler,'monotonic',lambda:clock[0])
+    monkeypatch.setattr(Matcher,'observe',lambda *args:Observation('unknown',1.,2.,inf))
+    original=scheduler.solve;calls=[]
+    def interrupted(*args,**kwargs):
+        role=kwargs['cost_views'][0].kind;calls.append(role)
+        if role=='upper':
+            clock[0]=16.;kwargs['cancel']()
+        return original(*args,**kwargs)
+    monkeypatch.setattr(scheduler,'solve',interrupted)
+    result=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01)
+    assert result.reason=='time_limit' and result.incomplete
+    assert result.nominal and result.nominal.seconds==pytest.approx(20.)
+    assert result.lower is None and result.upper is None
+    assert calls==['nominal','upper'] and not getattr(n,'_traffic_solve_memo',None)
+    clock[0]=0.;monkeypatch.setattr(scheduler,'solve',original)
+    monkeypatch.setattr(Matcher,'observe',lambda *args:Observation('unmonitored',1.,1.,1.))
+    retry=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01)
+    assert retry.reason=='local_within_tolerance' and retry.nominal.seconds==pytest.approx(10.)
+
+
+def test_traffic_deadline_never_reuses_previous_route_after_closure(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    a,b=xy(0),xy(100)
+    n=compile_network(osm([a,b],[((1,2),{'maxspeed':'36','oneway':'yes'})]))
+    starts=(src(n,a,'car'),);goal=prepare_target(n,ConnectorGuard(n),b,1.)
+    static=solve(n,starts,goal);client=FakeClient()
+    initial=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01)
+    assert initial.nominal and initial.reason=='local_within_tolerance'
+    clock=[0.];monkeypatch.setattr(scheduler,'monotonic',lambda:clock[0])
+    monkeypatch.setattr(Matcher,'observe',lambda *args:Observation('closed'))
+    def interrupted(*args,**kwargs):
+        clock[0]=16.;kwargs['cancel']()
+        pytest.fail('solver continued after deadline')
+    monkeypatch.setattr(scheduler,'solve',interrupted)
+    result=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01)
+    assert result.reason=='time_limit' and result.nominal is None
+    assert result.lower is None and result.upper is None
+
+
+def test_traffic_deadline_does_not_swallow_external_cancellation(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    a,b=xy(0),xy(100)
+    n=compile_network(osm([a,b],[((1,2),{'maxspeed':'36','oneway':'yes'})]))
+    starts=(src(n,a,'car'),);goal=prepare_target(n,ConnectorGuard(n),b,1.)
+    static=solve(n,starts,goal);clock=[0.];cancelled=[False]
+    monkeypatch.setattr(scheduler,'monotonic',lambda:clock[0])
+    monkeypatch.setattr(Matcher,'observe',lambda *args:Observation('unknown',1.,2.,inf))
+    def cancel():
+        if cancelled[0]:raise InterruptedError
+    def interrupted(*args,**kwargs):
+        cancelled[0]=True;clock[0]=16.;kwargs['cancel']()
+    monkeypatch.setattr(scheduler,'solve',interrupted)
+    with pytest.raises(InterruptedError):
+        evaluate(n,starts,goal,[True],FakeClient(),static=static,cancel=cancel)
