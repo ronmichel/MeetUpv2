@@ -116,6 +116,22 @@ class TargetSnap:
 
     def walk_time(self,node,speed):return self.ensure(node)/speed
 
+    def walk_attachment(self,a,speed):
+        """Exact access to a target-only field from any directed edge fraction."""
+        o=self.overlay;g=o.network.walk;e=a.edge
+        cuts=o.splits['walk'].get(e,((0.,g.edge_u[e]),(1.,g.edge_v[e])))
+        f=a.fraction
+        for j,(r,n) in enumerate(cuts):
+            if r==f:return a.seconds+self.walk_time(n,speed),n,0.
+            if r>f:
+                l,u=cuts[j-1];d=g.edge_len[e]
+                candidates=[]
+                from .csr_graph import FWD,BWD
+                if g.edge_flags[e]&FWD:candidates.append((n,(r-f)*d))
+                if g.edge_flags[e]&BWD:candidates.append((u,(f-l)*d))
+                return min(((a.seconds+length/speed+self.walk_time(v,speed),v,length) for v,length in candidates),default=(inf,-1,0.))
+        return inf,-1,0.
+
     def car_meters(self,node):
         d=self.direct.get(node,inf)
         w=self.overlay.other('car',node)
@@ -237,3 +253,14 @@ class TargetSnap:
                 and all(strictly_covered(p,coverage.keys) for p in parking.frontier))
 
 
+
+
+def walking_field(network,target,cancel=None,*,cache=True):
+    """Reuse the directed target field independently of moving start cuts."""
+    field=getattr(network,'_walking_target_field',None)
+    if field is None or field.target!=target:
+        from .csr_overlay import TransferOverlay
+        field=TargetSnap(TransferOverlay(network,target.attachments),target,cancel)
+        if cache:network._walking_target_field=field
+    field.cancel=cancel
+    return field

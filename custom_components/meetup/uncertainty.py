@@ -5,7 +5,7 @@ from math import ceil,isfinite
 from time import monotonic
 from .tile_grid import destination,distance,SAFETY
 from .snapping import make_source,SnapError,safe_walk,safe_stops
-from .zone_approach import Target,TargetSnap,prepare_target
+from .zone_approach import Target,TargetSnap,prepare_target,walking_field
 from .solver import solve,fixed_car_batch,make_overlay
 
 
@@ -72,11 +72,9 @@ def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_
                 # sparse union of their perturbed start cuts.
                 walkers=[(k,s) for k,s in items.items() if s.mode=='walking']
                 if walkers:
-                    from .csr_overlay import TransferOverlay
-                    overlay=TransferOverlay(network,goal.attachments+tuple(a for _,s in walkers for a in s.roots))
-                    field=TargetSnap(overlay,goal,check);calls+=1
+                    field=walking_field(network,goal,check,cache=False);calls+=1
                     for k,s in walkers:
-                        t=min(a.seconds+field.walk_time(overlay.node(a),s.walking_mps) for a in s.roots)
+                        t=min(field.walk_attachment(a,s.walking_mps)[0] for a in s.roots)
                         if not isfinite(t):raise SnapError('incomplete_scenarios')
                         memo[k]=t
                 groups={}

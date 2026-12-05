@@ -15,7 +15,7 @@ from math import floor,inf,isfinite,sqrt
 from .tile_grid import CAR_CAP,R,distance,interpolate,vector,cross,dot,unit
 from .csr_overlay import TransferOverlay
 from .ride_adapter import CarTaxiAdapter
-from .zone_approach import TargetSnap
+from .zone_approach import TargetSnap,walking_field
 from .bounds import speed_caps,attachment_pair_lower,domain_distance
 
 EPS=1e-8
@@ -478,6 +478,17 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                         return replace(r,routes=routes,parkings=tuple(parkings),parked_nodes=tuple(r.parked_nodes[j] for j in mapping),group_lower=None if exact else r.seconds)
             # Distinct components, blocked prefixes, excessive detours, or
             # no representative solution: use the original independent states.
+    if fixed and all(s.mode=='walking' for s in sources) and _prepared is None and _overlay is None:
+        field=walking_field(network,target,cancel);routes=[]
+        for src in sources:
+            t,n,d,a=min(((*field.walk_attachment(a,src.walking_mps),a) for a in src.roots),key=lambda row:row[0])
+            if not isfinite(t):return None
+            steps=[]
+            if a.meters>0:steps.append(('walk',src.point,a.point,a.meters,None))
+            if d>0:steps.append(('walk',a.point,field.overlay.point('walk',n),d,None))
+            steps.extend(field.walk_path(n));routes.append(Route(t,tuple(steps)))
+        empty=(None,)*len(sources)
+        return Result(target.point,tuple(routes),0,0,None,empty,empty)
     weights=_weights or (1,)*len(sources)
     if _prepared is not None:
         if not fixed:raise ValueError('prepared approach requires fixed target')

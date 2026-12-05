@@ -537,3 +537,22 @@ def test_fixed_clearance_shortcut_keeps_conditional_proof(monkeypatch):
     monkeypatch.setattr(bounds,'geographic_frontier',forbidden)
     meta=bounds.proof(network,index,starts,target,result,coverage,(20.,),1.)
     assert meta['within_tolerance'] and meta['outside_source_lower_seconds'][0]>result.seconds
+
+
+def test_fixed_walk_target_field_reused_for_directed_fractional_starts():
+    from custom_components.meetup.solver import make_overlay
+    from custom_components.meetup.zone_approach import TargetSnap
+    p=[xy(0),xy(100),xy(200),xy(100,50)]
+    n=compile_network(osm(p,[((1,2,3),{'oneway:foot':'yes'}),((3,4,1),{})]))
+    goal=prepare_target(n,ConnectorGuard(n),xy(75),2.)
+    for q in (xy(20),xy(90),xy(140),xy(100,30)):
+        starts=(src(n,q,'walking',2.),)
+        result=solve(n,starts,goal)
+        overlay=make_overlay(n,starts,goal,(None,))
+        reference=solve(n,starts,goal,_prepared=(overlay,TargetSnap(overlay,goal)))
+        assert result and reference
+        assert result.seconds==pytest.approx(reference.seconds,abs=1e-6)
+        assert result.routes[0].meters==pytest.approx(reference.routes[0].meters,abs=1e-6)
+        assert n._walking_target_field.target==goal
+        if q==xy(20):field=n._walking_target_field
+        else:assert n._walking_target_field is field
