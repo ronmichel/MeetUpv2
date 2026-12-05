@@ -608,3 +608,17 @@ def test_long_fixed_taxi_reuses_target_potential_after_movement():
         field=n._potentials[goal,starts[0].walking_mps]
         if k==0:previous=field
         else:assert field is previous
+
+
+def test_fixed_car_reverse_field_reused_for_fractional_moved_starts():
+    from custom_components.meetup.solver import fixed_car_batch
+    p=[xy(0),xy(100),xy(200),xy(300)]
+    n=compile_network(osm(p,[((1,2,3,4),{'maxspeed':'36'})]))
+    goal=prepare_target(n,ConnectorGuard(n),p[-1],20.)
+    for x in (10,30,70):
+        starts=(src(n,xy(x),'car'),)
+        expected=solve(n,starts,goal).seconds
+        assert fixed_car_batch(n,starts,goal)==pytest.approx((expected,),abs=1e-6)
+        field=n._car_reverse_fields[0][-1]
+        if x==10:previous=field
+        else:assert field is previous

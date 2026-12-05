@@ -900,8 +900,59 @@ def continuous_relaxation(network,sources,target,result,*,cost_views=None,cancel
     return solve(network,independent,target,cost_views=cost_views,cancel=cancel,coverage=coverage,_proof_boarding=True)
 
 
+class _CarReverse:
+    """Resumable exact arrival-arc suffix costs for one parking domain."""
+    def __init__(self,overlay,target,speed,view,nodes,cancel):
+        self.overlay=overlay;self.view=view;self.nodes=nodes;self.speed=speed
+        self.approach=TargetSnap(overlay,target,cancel)
+        self.values=array('d',[inf])*overlay.arc_count;self.done=bytearray(overlay.arc_count);self.heap=[]
+        for n in nodes:
+            t=self.approach.car_time(n,speed)
+            for a in overlay.car_in(n):
+                if overlay.stop(a) and isfinite(overlay.arc_cost(a,view)):self.offer(a,t)
+
+    def offer(self,a,t):
+        if t<self.values[a]:self.values[a]=t;heappush(self.heap,(t,a))
+
+    def root(self,root):
+        from .csr_graph import FWD
+        o=self.overlay;c=o.network.car;f=root.fraction
+        n=o.locations.get(('car',root.edge,f))
+        if f<=0:n=c.edge_u[root.edge]
+        elif f>=1:n=c.edge_v[root.edge]
+        if n is not None:
+            direct=self.approach.car_time(n,self.speed) if n in self.nodes else inf
+            return direct,tuple((a,o.arc_cost(a,self.view)) for a in o.car_out(n))
+        # Interior starts do not change legal turns or the fixed parking
+        # domain. Evaluate their exact directed partial first arc.
+        choices=[]
+        for orig in c.arcs(root.edge):
+            k=f if c.arc_flags[orig]&FWD else 1-f
+            for a in o.arc_pieces.get(orig,(orig,)):
+                _,_,_,_,_,l,r=o.arc(a)
+                if l<=k<r:
+                    t=self.view.cost(orig,k,r) if self.view is not None else (r-k)*c.arc_base_time[orig]
+                    choices.append((a,t));break
+        return inf,tuple(choices)
+
+    def query(self,sources,cancel):
+        roots=[[(root,*self.root(root)) for root in s.roots] for s in sources]
+        required={a for group in roots for _,_,choices in group for a,cost in choices if isfinite(cost) and not self.done[a]}
+        settled=0
+        while self.heap and required:
+            if cancel and settled%128==0:cancel()
+            t,a=heappop(self.heap)
+            if t!=self.values[a]:continue
+            self.done[a]=1;required.discard(a);settled+=1
+            cost=self.overlay.arc_cost(a,self.view)
+            for b in self.overlay.reverse_turns(a):
+                if isfinite(self.overlay.arc_cost(b,self.view)):self.offer(b,t+cost)
+        return tuple(min((root.seconds+min(direct,min((cost+self.values[a] for a,cost in choices),default=inf))
+                          for root,direct,choices in group),default=inf) for group in roots)
+
+
 def fixed_car_batch(network,sources,target,view=None,cancel=None):
-    """Reuse the lazy target field and reverse car costs for shared stops."""
+    """Reuse exact target-only Car suffixes when the selected stops agree."""
     if not sources:return ()
     speed=sources[0].walking_mps
     if any(s.mode!='car' or s.walking_mps!=speed for s in sources):raise ValueError('incompatible Car batch')
@@ -911,32 +962,27 @@ def fixed_car_batch(network,sources,target,view=None,cancel=None):
     for i,src in enumerate(sources):
         parking=approach.select(src,view)
         groups.setdefault(parking.nodes,[]).append((i,src))
+    cache=getattr(network,'_car_reverse_fields',[])
+    network._car_reverse_fields=cache
     out=[inf]*len(sources)
     for nodes,group in groups.items():
-        values=array('d',[inf])*overlay.arc_count;heap=[]
-        def offer(a,t):
-            if t<values[a]:values[a]=t;heappush(heap,(t,a))
-        for n in nodes:
-            t=approach.car_time(n,speed)
-            for a in overlay.car_in(n):
-                if overlay.stop(a) and isfinite(overlay.arc_cost(a,view)):offer(a,t)
-        required={a for _,src in group for root in src.roots for a in overlay.car_out(overlay.node(root)) if isfinite(overlay.arc_cost(a,view))}
-        settled=0
-        while heap and required:
-            t,a=heappop(heap)
-            if t!=values[a]:continue
-            required.discard(a);settled+=1
-            if cancel and settled%128==0:cancel()
-            cost=overlay.arc_cost(a,view)
-            for b in overlay.reverse_turns(a):
-                if isfinite(overlay.arc_cost(b,view)):offer(b,t+cost)
-        for i,src in group:
-            best=inf
-            for root in src.roots:
-                n=overlay.node(root)
-                if n in nodes:best=min(best,root.seconds+approach.car_time(n,speed))
-                for a in overlay.car_out(n):
-                    best=min(best,root.seconds+overlay.arc_cost(a,view)+values[a])
+        # Parking nodes introduced only by a perturbed source are not
+        # interchangeable with target-only nodes; retain the exact overlay.
+        virtual=any(n>=len(network.car.osm_id) for n in nodes)
+        field=None
+        if not virtual:
+            for goal,v,spd,stops,entry in cache:
+                if goal==target and spd==speed and stops==nodes and (v is view or v is not None and view is not None and v.costs==view.costs and v.pieces==view.pieces):
+                    field=entry;break
+        if field is None:
+            o=overlay if virtual else TransferOverlay(network,target.attachments,view.pieces if view else None)
+            field=_CarReverse(o,target,speed,view,nodes,cancel)
+            if not virtual:
+                cache.append((target,view,speed,nodes,field))
+                if len(cache)>3:cache.pop(0)
+        field.approach.cancel=cancel
+        times=field.query(tuple(src for _,src in group),cancel)
+        for (i,src),best in zip(group,times):
             if not isfinite(best):
                 result=solve(network,[src],target,cost_views=[view],cancel=cancel,use_potential=False,_prepared=(overlay,approach))
                 best=result.seconds if result else inf
