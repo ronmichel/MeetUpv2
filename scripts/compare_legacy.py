@@ -19,11 +19,13 @@ TOLERANCE=10.
 
 
 def cases(people):
+    seen=set()
     for fixed in (False,True):
         for mode in ('walking','car','taxi','mixed'):
             modes=tuple(('walking','car','taxi','car')[i] if mode=='mixed' else mode for i in range(people))
             if fixed:modes=modes[:-1]+('stationary',)
-            yield modes,False
+            if modes in seen:continue
+            seen.add(modes);yield modes,False
             if 'car' in modes or 'taxi' in modes:yield modes,True
 
 
@@ -45,8 +47,10 @@ def legacy_worker(old,side,people,output):
     raw,starts,moved=grid(side,12.,people)
     # Both versions receive the same speed observation on one directed road.
     nodes={x['id']:(x['lat'],x['lon']) for x in raw['elements'] if x['type']=='node'}
-    edge=next(x['nodes'] for x in raw['elements'] if x['type']=='way')
+    start_node=min(nodes,key=lambda i:sum((a-b)**2 for a,b in zip(nodes[i],starts[0])))
+    edge=next(x['nodes'] for x in raw['elements'] if x['type']=='way' and start_node in x['nodes'])
     feature=tuple(nodes[i] for i in edge)
+    if edge[0]!=start_node:feature=feature[::-1]
     rows=[]
     async def run():
         for modes,traffic in cases(people):
@@ -88,6 +92,11 @@ def modern(data,people):
     from custom_components.meetup.tile_grid import tile_area
     from custom_components.meetup.traffic.mvt import Feature
     from test_traffic import FakeClient
+    from test_coordinator_performance import load_coordinator
+    from pytest import MonkeyPatch
+    from types import SimpleNamespace
+    from threading import RLock
+    from time import monotonic
     key=tuple(data['key']);rows=[]
     for modes,traffic in cases(people):
         with tempfile.TemporaryDirectory() as td:
@@ -95,17 +104,27 @@ def modern(data,people):
             feature=tuple(map(tuple,data['feature']))
             client=FakeClient((Feature(feature,'residential',.5,15.,False),)) if traffic else None
             engine=SearchEngine(TileProvider(disk),PreparedDisk(td),client)
-            for phase in PHASES:
-                points=data['moved'] if phase=='moved' else data['starts']
-                positions=tuple(Position(tuple(p),mode,5/3.6,5.) for p,mode in zip(points,modes))
-                before=time.perf_counter()
-                try:
-                    result=engine.calculate(positions,tuple(traffic and m in ('car','taxi') for m in modes),
-                        radius=20.,car_recovery=500.,max_area=tile_area(key),tolerance=TOLERANCE,cache_only=True)
-                    rows.append(row(modes,traffic,phase,time.perf_counter()-before,result,
-                                    client.run.requests if client else 0,result.get('loaded_tiles')))
-                except Exception as exc:
-                    rows.append(dict(modes=modes,traffic=traffic,phase=phase,error=repr(exc)))
+            with MonkeyPatch.context() as patch:
+                module=load_coordinator(patch);c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
+                c._engine=engine;c._engine_lock=RLock();c._closed=False;c._generation=0
+                c._last_input=None;c._last_calculated=monotonic();c.data={}
+                c.count=people;c.slots=tuple(f'benchmark_{i+1}' for i in range(people))
+                c.settings=dict(movement_m=5.,max_snap=20.,car_gps_recovery_m=500.,max_area=tile_area(key),
+                                optimization_tolerance=TOLERANCE,traffic_refresh_stationary=False)
+                async def executor(fn,*args):return fn(*args)
+                c.hass=SimpleNamespace(async_add_executor_job=executor,config=SimpleNamespace(path=lambda p:str(Path(td)/p)))
+                flags=tuple(traffic and m in ('car','taxi') for m in modes)
+                for phase in PHASES:
+                    points=data['moved'] if phase=='moved' else data['starts']
+                    positions=tuple(Position(tuple(p),mode,5/3.6,5.) for p,mode in zip(points,modes))
+                    c.snapshot=lambda:(positions,flags)
+                    before=time.perf_counter()
+                    try:
+                        result=asyncio.run(c._async_update_data());c.data=result
+                        rows.append(row(modes,traffic,phase,time.perf_counter()-before,result,
+                                        client.run.requests if client else 0,result.get('loaded_tiles')))
+                    except Exception as exc:
+                        rows.append(dict(modes=modes,traffic=traffic,phase=phase,error=repr(exc)))
     return rows
 
 
