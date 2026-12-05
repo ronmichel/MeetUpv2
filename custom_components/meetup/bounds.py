@@ -175,9 +175,12 @@ def closed_walk_lower(network,index,sources,coverage,free,cancel=None,limit=1200
             nonlocal best
             value=max(max(0.,distance(s.point,p)-f-r)/v for s,f,v in zip(sources,free,caps))*(1-1e-9)
             best=min(best,max(t,value))
-            if domains is not None:
-                for i,x in enumerate(vector(p)):
-                    lo[i]=min(lo[i],R*x-r);hi[i]=max(hi[i],R*x+r)
+        def cover(p,q):
+            if domains is None:return
+            a,b=vector(p),vector(q);chord2=sum((x-y)**2 for x,y in zip(a,b))
+            sag=R*chord2/(4*(1+sqrt(max(0.,1-chord2/4))))+1e-5
+            for i,(x,y) in enumerate(zip(a,b)):
+                lo[i]=min(lo[i],R*min(x,y)-sag);hi[i]=max(hi[i],R*max(x,y)+sag)
         for a in src.roots:
             if a.graph!='walk' or any(n in opened for n in g.endpoints(a.edge)):
                 closed=False;break
@@ -188,14 +191,14 @@ def closed_walk_lower(network,index,sources,coverage,free,cancel=None,limit=1200
             settled+=1
             if n in opened or settled>limit:closed=False;break
             if cancel and settled%128==0:cancel()
-            p=point(n);ball(p,0.,t)
+            p=point(n);ball(p,0.,t);cover(p,p)
             if domains is None and best<=lower:break
             for v,e,d,_,_ in overlay.walk_edges(n):
                 u,w=g.endpoints(e)
                 if u in opened and w in opened:closed=False;break
                 reach=min(d,max(0.,horizon-t)*src.walking_mps)
                 parts=min(8,max(1,ceil(reach/100.)))
-                q=point(v)
+                q=point(v);cover(p,interpolate(p,q,reach/d))
                 for j in range(parts):
                     ball(interpolate(p,q,(j+.5)/parts*reach/d),reach/(2*parts)+SAFETY,t)
                 offer(v,t+d/src.walking_mps)
