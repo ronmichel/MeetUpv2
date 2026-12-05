@@ -114,7 +114,7 @@ def disable(root,group):
         edit('traffic/scheduler.py','        v=next((v for v in vs if v is not None),None)','        return False\n        v=next((v for v in vs if v is not None),None)')
         edit('traffic/scheduler.py','    return result is not None and result.group_lower is None and all(','    return False and result is not None and result.group_lower is None and all(')
     elif group=='matcher':
-        edit('traffic/matching.py','other.observations=self.observations.copy()','other.observations.clear()')
+        edit('traffic/matching.py','other.required=self.required.copy();other.indices=self.indices.copy();other.size=self.size','pass')
     elif group=='pbf-cache':
         original('pbf.py','PBFIndex.covers')
     elif group=='disk-batch':

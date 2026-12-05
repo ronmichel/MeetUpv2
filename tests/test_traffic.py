@@ -465,7 +465,7 @@ def test_large_or_disabled_matcher_reuses_index_within_run(monkeypatch,cache_mib
     assert len(calls)==len(keys)
 
 
-def test_vector_match_append_reuses_only_unchanged_dependencies():
+def test_vector_match_append_rechecks_observation_dependencies():
     a,b=xy(0),xy(100)
     elements=osm([a,b],[((1,2),{'oneway':'yes'})])
     n=compile_network(elements);client=FakeClient();run=client.begin();m=Matcher.shared(n,client)
@@ -477,7 +477,9 @@ def test_vector_match_append_reuses_only_unchanged_dependencies():
                 {'type':'node','id':offset+1,'lat':q[0],'lon':q[1]},
                 {'type':'way','id':offset+2,'nodes':[offset,offset+1],'tags':{'highway':'residential','oneway':'yes'}}]
     far=compile_network(extra(xy(1000),xy(1100),1000),n)
-    assert Matcher.shared(far,client).observe(0,run) is first
+    far_matcher=Matcher.shared(far,client)
+    assert far_matcher.observe(0,run)==first
+    assert far_matcher.indices==m.indices
     close=compile_network(extra(xy(0,5),xy(100,5),2000),far)
     changed=Matcher.shared(close,client).observe(0,run)
     assert changed==Matcher(close).observe(0,run)
