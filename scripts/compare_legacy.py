@@ -350,7 +350,7 @@ def main():
     args=parser.parse_args()
     if args.legacy_worker:
         legacy_worker(args.old,args.side,args.people[0],args.legacy_worker,args.regional,args.spacing,args.scenario,args.regional_goal);return
-    errors=0
+    errors=0;paired=[]
     for people in args.people:
         with tempfile.TemporaryDirectory() as td:
             output=Path(td)/'fixture.json'
@@ -368,7 +368,26 @@ def main():
                 ratio=old['seconds']/current['seconds'] if comparable and current['seconds'] else None
                 proof_ratio=old.get('proof_ready_seconds',old.get('routing_seconds',0.))/current['proof_ready_seconds'] if comparable and current.get('proof_ready_seconds') else None
                 errors+=int('error' in old or 'error' in current)
-                print('PAIRED',json.dumps(dict(people=people,legacy=old,modern=current,reported_certificate_speedup=ratio,proof_ready_speedup=proof_ratio)),flush=True)
+                pair=dict(people=people,legacy=old,modern=current,reported_certificate_speedup=ratio,proof_ready_speedup=proof_ratio)
+                paired.append(pair);print('PAIRED',json.dumps(pair),flush=True)
+    valid=[(p['legacy'],p['modern']) for p in paired if 'error' not in p['legacy'] and 'error' not in p['modern']]
+    def counts(rows):
+        return dict(cases=len(rows),full_faster=sum(b['seconds']<a['seconds'] for a,b in rows),
+                    routing_faster=sum(b.get('routing_seconds',b['seconds'])<a.get('routing_seconds',a['seconds']) for a,b in rows))
+    report=dict(counts(valid),execution_errors=errors,
+                legacy_certified=sum(bool(a.get('certified')) for a,b in valid),v2_certified=sum(bool(b.get('certified')) for a,b in valid),
+                legacy_full_uncertainty=sum(a.get('uncertainty_status')=='estimated' for a,b in valid),
+                v2_full_uncertainty=sum(b.get('uncertainty_status')=='estimated' for a,b in valid),
+                v2_fixed_point_uncertainty=sum(b.get('uncertainty_status')=='fixed_point_estimated' for a,b in valid),
+                both_certified=counts([(a,b) for a,b in valid if a.get('certified') and b.get('certified')]),
+                both_certified_and_full_uncertainty=counts([(a,b) for a,b in valid if a.get('certified') and b.get('certified') and a.get('uncertainty_status')==b.get('uncertainty_status')=='estimated']),
+                lost_certificate=sum(bool(a.get('certified') and not b.get('certified')) for a,b in valid),
+                lost_full_uncertainty=sum(a.get('uncertainty_status')=='estimated' and b.get('uncertainty_status')!='estimated' for a,b in valid),
+                slower=[dict(modes=b['modes'],traffic=b['traffic'],phase=b['phase'],legacy_s=a['seconds'],v2_s=b['seconds'],
+                             legacy_routing_s=a.get('routing_seconds'),v2_routing_s=b.get('routing_seconds'),
+                             legacy_uncertainty=a.get('uncertainty_status'),v2_uncertainty=b.get('uncertainty_status'))
+                        for a,b in valid if b['seconds']>a['seconds']])
+    print('PERFORMANCE_SUMMARY',json.dumps(report),flush=True)
     if errors:raise SystemExit(f'{errors} paired benchmark rows failed')
 
 

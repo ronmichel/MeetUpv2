@@ -155,13 +155,13 @@ def test_dense_traffic_field_repairs_increases_decreases_and_root_costs(seed):
         view=TrafficCostView(n.car,{a:Observation('vector',1.,1.,1.,((.13,.91,r,r,r),)) for a in changes
                                   if (r:=rng.choice((1.,1.5,2.,4.)))!=1.})
         cached=_simple_free(n,sources,(view,)*3,None,None,True)
-        fresh=_simple_free(n,sources,(view,)*3,None,None,False)
+        scratch=[];fresh=_simple_free(n,sources,(view,)*3,None,None,True,field_cache=scratch)
         reference=solve(n,sources,cost_views=(view,)*3,geometric=False,use_grid=False,reuse=False)
         assert cached and fresh and reference
         assert cached.seconds==pytest.approx(fresh.seconds,abs=1e-6)
         assert cached.seconds==pytest.approx(reference.seconds,abs=1e-6)
-        for field in n._free_fields[-3:]:
-            assert all(t>=0 for t in field[2])
+        for field,expected in zip(n._free_fields[-3:],scratch):
+            assert list(field[2])==pytest.approx(list(expected[2]),abs=1e-7)
         for route in cached.routes:
             if route.steps:assert distance(route.steps[-1][2],cached.point)<1e-5
             assert all(distance(a[2],b[1])<1e-5 for a,b in zip(route.steps,route.steps[1:]))

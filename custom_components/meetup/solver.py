@@ -516,8 +516,8 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
         if prior is not None:
             pair=(id(prior[1]),id(costs))
             if pair not in changes:
-                changes[pair]=tuple(a for a,(old,new) in enumerate(zip(prior[1],costs)) if old!=new)
-            changed=changes[pair]
+                changes[pair]=(prior[1],costs,tuple(a for a,(old,new) in enumerate(zip(prior[1],costs)) if old!=new))
+            changed=changes[pair][2]
             if len(changed)>len(costs)//10:prior=None
         if prior is None:
             d=array('d',[inf])*len(g.osm_id);pred=array('i',[-1])*len(d)
@@ -525,10 +525,10 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
             d=array('d',prior[2]);pred=array('i',prior[3]);seeds=dict(prior[4])
             invalid={car.arc_v[a] for a in changed if costs[a]>prior[1][a] and pred[car.arc_v[a]]==a}
             invalid.update(n for n in seeds if pred[n]<0 and d[n]<initial.get(n,(inf,))[0])
-            stack=list(invalid)
+            stack=list(invalid);work=0
             while stack:
-                n=stack.pop()
-                if cancel and len(stack)%256==0:cancel()
+                n=stack.pop();work+=1
+                if cancel and work%256==0:cancel()
                 for a in car.outgoing(n):
                     v=car.arc_v[a]
                     if pred[v]==a and v not in invalid:invalid.add(v);stack.append(v)
@@ -547,6 +547,7 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
         for n,(t,k,arc,f) in initial.items():
             if t<d[n]:
                 d[n]=t;pred[n]=-1;seeds[n]=(k,arc,f);heappush(heap,(t,n))
+            elif t==d[n] and pred[n]<0:seeds[n]=(k,arc,f)
         while heap:
             t,n=heappop(heap)
             if t!=d[n]:continue
