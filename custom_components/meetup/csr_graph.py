@@ -164,10 +164,12 @@ class SpatialIndex:
         for e in range(start,len(graph.edge_len)):
             length=graph.edge_len[e]
             u,v=graph.endpoints(e);a,b=at(u),at(v)
-            x,y,z=a[0]+b[0],a[1]+b[1],a[2]+b[2];norm=sqrt(x*x+y*y+z*z);r=length/(2*R)+1e-12
-            if not norm:raise ValueError('antipodal road segment')
-            x/=norm;y/=norm;z/=norm
-            boxes.append(((x-r,y-r,z-r),(x+r,y+r,z+r),e))
+            # A minor spherical arc stays within its chord's sagitta.
+            # The quadratic upper bound avoids normalizing a midpoint and
+            # yields much tighter boxes than a half-edge-radius sphere.
+            r=(length/R)**2/8+1e-12
+            boxes.append((tuple(min(x,y)-r for x,y in zip(a,b)),
+                          tuple(max(x,y)+r for x,y in zip(a,b)),e))
         # Sort once in a spatially local Morton order instead of recursively
         # resorting every level. The boxes still enclose full spherical arcs.
         if boxes:
