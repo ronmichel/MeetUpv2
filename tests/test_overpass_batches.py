@@ -369,10 +369,10 @@ def test_slicing_prefilter_keeps_dateline_and_skips_distant_segments(monkeypatch
     data=[dict(type='node',id=i,lat=.01,lon=x) for i,x in enumerate((179.98,-179.98,10.,11.),1)]
     data.extend([dict(type='way',id=10,nodes=[1,2],tags={'highway':'residential'}),
                  dict(type='way',id=11,nodes=[3,4],tags={'highway':'residential'})])
-    calls=[];original=overpass.segment_hits
+    calls=[];original=overpass.segment_hits_tile
     def hits(a,b,box):
         calls.append((a,b));return original(a,b,box)
-    monkeypatch.setattr(overpass,'segment_hits',hits)
+    monkeypatch.setattr(overpass,'segment_hits_tile',hits)
     rows=overpass.slice_tiles(data,(east,west))
     assert all({e['id'] for e in row}=={1,2,10} for row in rows.values())
     assert not calls # inside endpoints are sufficient; distant segments are skipped
