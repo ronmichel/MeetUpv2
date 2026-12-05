@@ -226,7 +226,7 @@ class SpatialIndex:
             if sum(max(0.,self.lo[j+i]-x,x-self.hi[j+i])**2 for i,x in enumerate(v))>r2:continue
             if self.left[node]>=0:stack.extend((self.left[node],self.right[node]));continue
             yield from self.edges[self.offset[node]:self.offset[node]+self.count[node]]
-    def nearest(self,p,r,accept,cancel=None,*,rank=None,tie=0.):
+    def nearest(self,p,r,accept,cancel=None,*,rank=None,tie=0.,fallback=None):
         """Best exact projection, pruning only by conservative chord bounds."""
         from heapq import heappop,heappush
         if self.root<0:return None
@@ -243,10 +243,13 @@ class SpatialIndex:
             if self.left[n]>=0:push(self.left[n]);push(self.right[n]);continue
             for e in self.edges[self.offset[n]:self.offset[n]+self.count[n]]:
                 u,w=self.graph.endpoints(e);f,q,d=project(p,self.graph.point(u),self.graph.point(w),length=self.graph.edge_len[e],pv=v)
-                if d>min(r,limit)+1e-7 or not accept(e,q):continue
-                k=rank(e,f,q,d) if rank else (d,e,f)
-                if key is None or k<key:
-                    best=(e,f,q,d);key=k;limit=min(r,d+tie)
+                if d>min(r,limit)+1e-7:continue
+                hits=((e,f,q,d),) if accept(e,q) else fallback(e) if fallback is not None else ()
+                for e,f,q,d in hits:
+                    if d>min(r,limit)+1e-7:continue
+                    k=rank(e,f,q,d) if rank else (d,e,f)
+                    if key is None or k<key:
+                        best=(e,f,q,d);key=k;limit=min(r,d+tie)
         return best
     def radius(self,p,r,cancel=None):
         pv=vector(p)

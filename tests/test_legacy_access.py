@@ -115,3 +115,16 @@ def test_legacy_osm_access_and_bridge_topology():
     assert list(n.walk.edge_flags)==[FWD|BWD,FWD]
     for a,f in enumerate(n.car.arc_flags):
         if n.car.edge_way[n.car.arc_edge[a]]==103:assert not f&STOP
+
+
+def test_legacy_blocked_projection_can_use_guarded_endpoint():
+    pts=[(-.0001,0.),(.0001,0.),(-.001,.0001),(.001,.0001)]
+    n=compile_network(osm(pts,[((1,2),{'highway':'','barrier':'fence'}),((3,4),{'highway':'footway'})]))
+    g=ConnectorGuard(n);p=(0.,-.0001)
+    assert not safe_walk(n,g,p,100.)
+    candidates=safe_walk(n,g,p,150.)
+    assert {a.fraction for a in candidates}=={0.,1.}
+    assert all(a.meters>100 and g.permits(p,a.point) for a in candidates)
+    assert safe_walk(n,g,p,150.,nearest_only=True)==candidates[:1]
+    source=make_source(n,g,p,'walking',1.,150.)
+    assert source.roots[0].seconds==pytest.approx(candidates[0].meters)

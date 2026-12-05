@@ -34,10 +34,18 @@ def _attachments(network,kind,guard,p,radius,cancel,nearest):
     index=getattr(network,kind+'_index')
     def accept(e,q):
         return (kind=='walk' or any(network.car.arc_flags[a]&STOP for a in network.car.arcs(e))) and (guard is None or guard.permits(p,q))
+    def fallback(e):
+        # A barrier may block the perpendicular connector but not a safe
+        # endpoint of the same road. Keep actual distance, never bypass it.
+        for f,n in enumerate(index.graph.endpoints(e)):
+            q=index.graph.point(n);d=distance(p,q)
+            if d<=radius+1e-7 and accept(e,q):yield e,float(f),q,d
     if nearest:
-        hit=index.nearest(p,radius,accept,cancel)
+        hit=index.nearest(p,radius,accept,cancel,fallback=fallback if guard is not None and guard.segments else None)
         return [Attachment(kind,*hit,0.)] if hit else []
-    return [Attachment(kind,*hit,0.) for hit in sorted((h for h in index.radius(p,radius,cancel) if accept(h[0],h[2])),key=snap_rank)]
+    hits=(hit for h in index.radius(p,radius,cancel)
+          for hit in ((h,) if accept(h[0],h[2]) else fallback(h[0]) if guard is not None and guard.segments else ()))
+    return [Attachment(kind,*hit,0.) for hit in sorted(hits,key=snap_rank)]
 
 
 def safe_walk(network,guard,p,radius,cancel=None,*,nearest_only=False):
