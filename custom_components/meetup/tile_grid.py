@@ -11,7 +11,8 @@ CAR_CAP=160/3.6
 
 def vector(p):
     a,b=map(radians,p)
-    return cos(a)*cos(b),cos(a)*sin(b),sin(a)
+    c=cos(a)
+    return c*cos(b),c*sin(b),sin(a)
 
 def dot(a,b):return a[0]*b[0]+a[1]*b[1]+a[2]*b[2]
 def cross(a,b):return a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]
@@ -31,8 +32,10 @@ def interpolate(p,q,f):
     if f>=1:return q
     a,b=vector(p),vector(q);angle=distance(p,q)/R
     if angle<1e-14:return p
-    if abs(sin(angle))<1e-14:raise ValueError('Antipodal road segment')
-    return coord(tuple((sin((1-f)*angle)*x+sin(f*angle)*y)/sin(angle) for x,y in zip(a,b)))
+    den=sin(angle)
+    if abs(den)<1e-14:raise ValueError('Antipodal road segment')
+    l,r=sin((1-f)*angle),sin(f*angle)
+    return coord(tuple((l*x+r*y)/den for x,y in zip(a,b)))
 
 def project(p,a,b,*,length=None,pv=None):
     # Identical coordinates are endpoints, not infinitesimal interior
@@ -140,6 +143,12 @@ def segment_hits(a,b,bbox):
             if t0>t1:return False
     return True
 
+
+
+def segment_hits_tile(a,b,bbox):
+    if abs(a[0]-b[0])<=180:return segment_hits(a,b,bbox)
+    if a[0]>b[0]:a,b=b,a
+    return segment_hits((a[0]+360,a[1]),b,bbox) or segment_hits(a,(b[0]-360,b[1]),bbox)
 
 
 def rectangle(keys):

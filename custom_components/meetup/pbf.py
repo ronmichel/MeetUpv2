@@ -12,7 +12,7 @@ from threading import Lock,Thread,Event
 from contextlib import closing
 from time import monotonic
 from .tiles import canonical
-from .tile_grid import segment_hits
+from .tile_grid import segment_hits,segment_hits_tile
 from .csr_graph import car_restriction,_WAY_TAGS,_NODE_TAGS,selected_way
 
 
@@ -231,7 +231,7 @@ def extract_tile(db,bbox,cancel=None):
         if not refs<=found.keys():raise ValueError('incomplete_extract')
         for i,(ids,t) in decoded.items():
             points=[(found[k]['lon'],found[k]['lat']) for k in ids]
-            if not any(w<=x<=e and s<=y<=n for x,y in points) and not any(abs(a[0]-b[0])>180 or segment_hits(a,b,bbox) for a,b in zip(points,points[1:])):continue
+            if not any(w<=x<=e and s<=y<=n for x,y in points) and not any(segment_hits_tile(a,b,bbox) for a,b in zip(points,points[1:])):continue
             ways[i]=way_element(i,ids,t)
             nodes.update((k,found[k]) for k in ids)
     rel_ids={r for _,r in rows_for(db,'members',ways,'way',cancel)}

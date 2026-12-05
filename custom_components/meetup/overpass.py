@@ -11,7 +11,7 @@ from email.utils import parsedate_to_datetime
 from datetime import timezone
 import gzip,io,json,time,zlib,logging
 from .tiles import atomic_write,canonical
-from .tile_grid import cluster_bbox,tile_bbox,segment_hits
+from .tile_grid import cluster_bbox,tile_bbox,segment_hits_tile
 from .csr_graph import HIGHWAYS,selected_way,routing_element,_NODE_TAGS
 _LOGGER=logging.getLogger(__name__)
 
@@ -214,15 +214,11 @@ def slice_tiles(elements,keys):
     for key in keys:
         box=tile_bbox(key);s,w,n,e=box
         def inside(p):return w<=p[0]<=e and s<=p[1]<=n
-        def hits(a,b):
-            if abs(a[0]-b[0])<=180:return segment_hits(a,b,box)
-            if a[0]>b[0]:a,b=b,a
-            return segment_hits((a[0]+360,a[1]),b,box) or segment_hits(a,(b[0]-360,b[1]),box)
         selected=set()
         for i,(lo,hi,bot,top) in candidates.items():
             if top<s or bot>n or (hi-lo<=180 and (hi<w or lo>e)):continue
             points=geometry[i]
-            if any(map(inside,points)) or any(hits(a,b) for a,b in zip(points,points[1:])):selected.add(i)
+            if any(map(inside,points)) or any(segment_hits_tile(a,b,box) for a,b in zip(points,points[1:])):selected.add(i)
         highways={i for i in selected if ways[i].get('tags',{}).get('highway') in HIGHWAYS}
         rels={i for i,ids in members.items() if ids&highways}
         refs={m['ref'] for i in rels for m in relations[i].get('members',()) if m['type']=='node'}
