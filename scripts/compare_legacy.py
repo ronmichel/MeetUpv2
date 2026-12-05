@@ -322,9 +322,27 @@ def modern(data,people,scenario=None):
                 async def executor(fn,*args):return fn(*args)
                 c.hass=SimpleNamespace(async_add_executor_job=executor,config=SimpleNamespace(path=lambda p:str(Path(td)/p)))
                 from custom_components.meetup import slowlog
-                timing={};mark=slowlog.Trace.mark
+                from custom_components.meetup import solver,search,uncertainty
+                from custom_components.meetup.traffic import scheduler
+                timing={};work={};mark=slowlog.Trace.mark;phase_name='setup';depth=0
+                def measured(fn):
+                    def run(*args,**kwargs):
+                        nonlocal depth
+                        outer=depth==0;depth+=1
+                        try:result=fn(*args,**kwargs)
+                        finally:depth-=1
+                        if outer:
+                            counters=work.setdefault(phase_name,[0,0]);counters[0]+=1
+                            if result is not None:counters[1]+=result.settled_phase1+result.settled_phase2
+                        return result
+                    return run
+                for name in ('solve','_simple_free'):
+                    fn=measured(getattr(solver,name))
+                    for mod in (solver,search,uncertainty,scheduler):
+                        if hasattr(mod,name):patch.setattr(mod,name,fn)
                 def traced(self,phase):
-                    mark(self,phase)
+                    nonlocal phase_name
+                    mark(self,phase);phase_name=phase
                     if phase in ('prepared_save','finalize') and 'proof_ready_seconds' not in timing:
                         timing['proof_ready_seconds']=time.perf_counter()-before
                     if phase=='finished':timing.update({k:v['seconds'] for k,v in self.phases.items()})
@@ -336,14 +354,14 @@ def modern(data,people,scenario=None):
                     c.snapshot=lambda:(positions,flags)
                     previous_run=client.run if client else None
                     previous_requests=previous_run.requests if previous_run else 0
-                    timing.clear();before=time.perf_counter()
+                    timing.clear();work.clear();phase_name='setup';before=time.perf_counter()
                     try:
                         result=asyncio.run(c._async_update_data());c.data=result
                         elapsed=time.perf_counter()-before
                         rows.append(dict(row(modes,traffic,phase,elapsed,result,
                                         (client.run.requests-(previous_requests if client.run is previous_run else 0)) if client else 0,result.get('loaded_tiles')),
                                         loaded_edges=len(engine.network.walk.edge_len) if engine.network is not None and engine.network.walk.edge_len else len(engine.network.car.edge_len) if engine.network is not None else 0,
-                                        routing_seconds=elapsed-timing.get('sensitivity',0.),sensitivity_seconds=timing.get('sensitivity',0.),proof_ready_seconds=timing.get('proof_ready_seconds',elapsed),phases={k:v for k,v in timing.items() if k!='proof_ready_seconds'}))
+                                        routing_seconds=elapsed-timing.get('sensitivity',0.),sensitivity_seconds=timing.get('sensitivity',0.),proof_ready_seconds=timing.get('proof_ready_seconds',elapsed),phases={k:v for k,v in timing.items() if k!='proof_ready_seconds'},solver_work=dict(work)))
                     except Exception as exc:
                         rows.append(dict(modes=modes,traffic=traffic,phase=phase,error=repr(exc)))
                     if regional and modes==('car','stationary') and not traffic and 'error' not in rows[-1]:
