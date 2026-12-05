@@ -337,6 +337,7 @@ def modern(data,people,scenario=None):
                         return result
                     return run
                 for name in ('solve','_simple_free'):
+                    if not hasattr(solver,name):continue
                     fn=measured(getattr(solver,name))
                     for mod in (solver,search,uncertainty,scheduler):
                         if hasattr(mod,name):patch.setattr(mod,name,fn)

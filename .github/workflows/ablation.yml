@@ -1,0 +1,37 @@
+name: PR optimization ablations
+on:
+  workflow_dispatch:
+  push:
+    branches: [hotfix/v0.7.7]
+    paths: ['scripts/ablation.py', '.github/workflows/ablation.yml']
+permissions:
+  contents: read
+concurrency:
+  group: ablation-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [main, append, profiles, graph-build, prepared, connector, overlay, open-index, snap-cache, geo-cache, projection, dense, dense-repair, dense-cache, resume, reverse, reverse-rank, forward-proof, bound-shortcuts, traffic-memo, traffic-witness, matcher, pbf-cache, disk-batch, overpass, sensitivity, map-scheduling, access, presentation]
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pytest aiohttp
+      - run: |
+          set -o pipefail
+          python -u scripts/ablation.py ${{ matrix.group }} --output "$RUNNER_TEMP/ablation.json" | tee "$RUNNER_TEMP/ablation.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ablation-${{ matrix.group }}
+          path: |
+            ${{ runner.temp }}/ablation.json
+            ${{ runner.temp }}/ablation.log
