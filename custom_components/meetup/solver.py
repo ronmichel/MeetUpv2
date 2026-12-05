@@ -434,7 +434,7 @@ def _boarding_exceptions(network):
 
 
 
-def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None,field_cache=None,values_only=False):
+def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None,field_cache=None,values_only=False,upper=inf):
     """Exact independent node fields on unrestricted, stoppable road graphs.
 
     Source cuts remain continuous edge functions. Reuse an unchanged source's
@@ -560,11 +560,16 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
         hit=(key,costs,d,pred,seeds,roots,pieces);fields.append(hit)
         if reuse:cache.append(hit);del cache[:-capacity]
     if reuse and field_cache is None:network._free_fields=cache
-    best=None;U=inf;where=None
-    def accept(times,p,location):
+    best=None;U=upper;where=None
+    def accept(times,location):
         nonlocal best,U,where
-        t=max(times);score=(t,sum(times),p)
-        if t<=U+EPS and (best is None or t<U-EPS or abs(t-U)<=EPS and score[1:]<best[1:]):
+        t=max(times);total=sum(times)
+        if t>U+EPS or best is not None and abs(t-U)<=EPS and total>best[1]:return
+        if isinstance(location,int):p=g.point(location)
+        else:
+            e,f,_=location;u,v=g.endpoints(e);p=interpolate(g.point(u),g.point(v),f)
+        score=(t,total,p)
+        if best is None or t<U-EPS or abs(t-U)<=EPS and score[1:]<best[1:]:
             best=score;U=t;where=(tuple(times),location)
     preferred_edges=None
     if preferred is not None:
@@ -572,7 +577,7 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
         for a in preferred.attachments:preferred_edges[a.edge].add(a.fraction)
     for n,times in (() if preferred_edges is not None else enumerate(zip(*(x[2] for x in fields)))):
         if cancel and n%512==0:cancel()
-        if max(times)<=U+EPS and all(isfinite(t) for t in times):accept(times,g.point(n),n)
+        if max(times)<=U+EPS and all(isfinite(t) for t in times):accept(times,n)
     edges=range(len(g.edge_len)) if preferred_edges is None else sorted(preferred_edges)
     root_edges={e for field in fields for e in field[5]}
     values=[field[2] for field in fields]
@@ -616,7 +621,7 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
                 chosen=tuple(min(rows,key=lambda x:x[0]+x[1]*f) for rows in groups)
                 times=tuple(x[0]+x[1]*f for x in chosen)
                 if max(times)<=U+EPS:
-                    accept(times,interpolate(g.point(u),g.point(v),f),(e,f,chosen))
+                    accept(times,(e,f,chosen))
     if best is None:return None
     times,location=where;point=best[2];routes=[]
     if values_only:return Result(point,tuple(Route(t,()) for t in times),settled,0,None)
@@ -776,7 +781,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         return Result(target.point,tuple(routes),0,0,None,empty,empty)
     if not fixed and not _proof_boarding and _weights is None and _overlay is None and geometric and use_grid and _simple_free_eligible(network,sources,views):
         upper=any(v is not None and v.enabled and v.kind=='upper' for v in views)
-        result=_simple_free(network,sources,views,proof_index,cancel,reuse and not upper)
+        result=_simple_free(network,sources,views,proof_index,cancel,reuse and not upper,upper=limit)
         return result if result is not None and result.seconds<=limit+EPS else None
     weights=_weights or (1,)*len(sources)
     if _prepared is not None:
