@@ -109,8 +109,18 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         else:
             # A fully verified nominal optimum is also an upper optimum if
             # every used arc has identical pessimistic cost.
-            verified=target is not None and verified_route(nom,nv,uv)
-            up=nom if verified else lo if lo is not None and same_costs(lv,uv) and not zero_stop(lo) else nom if same_costs(nv,uv) and not zero_stop(nom) else static if static_usable(uv) else route(uv,group_tolerance=tolerance)
+            verified=verified_route(nom,nv,uv) and not zero_stop(nom)
+            if verified:up=nom
+            elif lo is not None and same_costs(lv,uv) and not zero_stop(lo):up=lo
+            elif same_costs(nv,uv) and not zero_stop(nom):up=nom
+            elif static_usable(uv):up=static
+            elif target is None:
+                # A verified route beyond nominal optimum + tolerance cannot
+                # close the gap: the optimistic optimum is <= nominal.
+                # Search only that feasible horizon; absence is not a
+                # certificate of global unreachability.
+                up=route(uv,max_seconds=nom.seconds+tolerance,group_tolerance=tolerance) if nom is not None else None
+            else:up=route(uv,group_tolerance=tolerance)
         # A proof-only route is an optimistic traffic witness (and may
         # request evidence), but must never become nominal or upper.
         if lo is None and monotone and up is not None and up.seconds<=static.seconds+tolerance+1e-8 and (not strict_fixed or nom.parked_nodes==static.parked_nodes and nom.parkings==static.parkings):

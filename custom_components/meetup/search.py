@@ -362,12 +362,13 @@ class SearchEngine:
             from .uncertainty import exact_target
             try:
                 goal=exact_target(self.network,self.guard,self.previous_point,cancel)
-                candidate=solve(self.network,sources,goal,cost_views=views,cancel=cancel)
+                hold_limit=min(result.seconds,meta['conditional_lower_seconds'] if meta['conditional_map_within_tolerance'] else result.seconds)+tolerance
+                candidate=solve(self.network,sources,goal,cost_views=views,cancel=cancel,max_seconds=hold_limit,use_potential=False)
                 upper_candidate=None
                 if traffic and candidate and all(not f or v.complete(r.arcs) for f,v,r in zip(enabled,views,candidate.routes)):
                     from .traffic.matching import TrafficCostView
                     upper=TrafficCostView(self.network.car,traffic.observations,'upper')
-                    upper_candidate=solve(self.network,sources,goal,cost_views=tuple(upper if f else None for f in enabled),cancel=cancel)
+                    upper_candidate=solve(self.network,sources,goal,cost_views=tuple(upper if f else None for f in enabled),cancel=cancel,max_seconds=hold_limit,use_potential=False)
                 witness=upper_candidate if traffic else candidate
                 if candidate is not None and witness is not None and candidate.seconds<=result.seconds+tolerance+1e-8 and (not meta['conditional_map_within_tolerance'] or witness.seconds<=meta['conditional_lower_seconds']+tolerance+1e-8):
                     result=candidate;held=True

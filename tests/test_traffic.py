@@ -513,3 +513,21 @@ def test_fixed_taxi_identical_lower_nominal_and_verified_upper_reuse(monkeypatch
     assert result.upper.seconds==pytest.approx(result.lower.seconds)
     assert not result.incomplete
     assert ('lower',) not in calls
+
+
+def test_free_upper_search_does_not_explore_outside_certificate_horizon(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    a,b=xy(0),xy(1000)
+    n=compile_network(osm([a,b],[((1,2),{'maxspeed':'36'})]))
+    sources=[src(n,a,'taxi',1.),src(n,b,'taxi',1.)]
+    static=solve(n,sources)
+    original=scheduler.solve;limits=[]
+    def traced(*args,**kwargs):
+        views=kwargs.get('cost_views',())
+        if any(v is not None and v.kind=='upper' for v in views):limits.append(kwargs.get('max_seconds',inf))
+        return original(*args,**kwargs)
+    monkeypatch.setattr(scheduler,'solve',traced)
+    result=scheduler.evaluate(n,sources,None,[True,True],FakeClient(error='no_api_key'),static=static,tolerance=.1)
+    assert result.nominal and result.nominal.seconds==pytest.approx(static.seconds)
+    assert result.upper is None and result.incomplete
+    assert limits and max(limits)<=static.seconds+.1+1e-6

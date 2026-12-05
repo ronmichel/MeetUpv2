@@ -271,8 +271,15 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
     from .solver import first_exit_lower
     domains=[];domain=0.;graph=zero
     if check_loaded and not sufficient:
-        if not fixed:domain=closed_walk_lower(network,index,sources,coverage,free,cancel,horizon=U,domains=domains)
-        graph=first_exit_lower(network,index,sources,target,U,cancel=cancel,per_source=fixed,exit_scores=exit_scores,two_sided=fixed,forward=result.forward if static_proof else (),domains=domains)
+        forward=result.forward if static_proof else ()
+        # A sealed empty frontier or complete reused forward prefixes can
+        # already prove the bound. Avoid flooding a second walking domain.
+        shortcut=not fixed and (not (index.walk or index.car) or forward and all(v is not None for v in forward[-1]))
+        if shortcut:
+            graph=first_exit_lower(network,index,sources,target,U,cancel=cancel,forward=forward)
+        if not shortcut or min(max(geo_min,graph),interior)<U-tolerance-1e-8:
+            if not fixed:domain=closed_walk_lower(network,index,sources,coverage,free,cancel,horizon=U,domains=domains)
+            graph=first_exit_lower(network,index,sources,target,U,cancel=cancel,per_source=fixed,exit_scores=exit_scores,two_sided=fixed,forward=forward,domains=domains)
     # Conditional stable attachments and complete-way incidence only.
     if fixed:
         outside_by_source=tuple(min(max(g,n),a) for g,n,a in zip(geo_min,graph,interior)) if sealed else zero

@@ -438,6 +438,9 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     if max_seconds<0 or max_seconds!=max_seconds:raise ValueError('invalid route horizon')
     if cancel:cancel()
     sources=tuple(sources);fixed=target is not None
+    limit=max_seconds
+    # A truncated reachability search must not change strict parking choice.
+    if fixed and not target.meeting_only and any(src.mode=='car' for src in sources):max_seconds=inf
     if not 1<=len(sources)<=4:raise ValueError('one to four mobile sources required')
     if any(s.mode=='taxi' and (s.free_radius or any(a.seconds+EPS<a.meters/s.walking_mps for a in s.roots)) for s in sources):raise ValueError('Taxi requires paid access')
     views=tuple(cost_views or (None,)*len(sources))
@@ -475,7 +478,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                                 own=field.select(src,views[i],coverage)
                                 if own.nodes!=parkings[i].nodes or r.parked_nodes[j] not in own.nodes:valid=False;break
                                 parkings[i]=own
-                    if valid and max(x.seconds for x in routes)<=max_seconds+EPS and (exact or max(x.seconds for x in routes)-r.seconds<=group_tolerance+EPS):
+                    if valid and max(x.seconds for x in routes)<=limit+EPS and (exact or max(x.seconds for x in routes)-r.seconds<=group_tolerance+EPS):
                         return replace(r,routes=routes,parkings=tuple(parkings),parked_nodes=tuple(r.parked_nodes[j] for j in mapping),group_lower=None if exact else r.seconds)
             # Distinct components, blocked prefixes, excessive detours, or
             # no representative solution: use the original independent states.
@@ -897,7 +900,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             cache[role]=(resume_key,counts,overlay.splits,labels,incumbent,len(overlay.c_pieces),views)
             network._routing_cache=cache
         else:cache.pop(role,None)
-    return result
+    return result if result.seconds<=limit+EPS else None
 
 
 def continuous_relaxation(network,sources,target,result,*,cost_views=None,cancel=None,coverage=None):
