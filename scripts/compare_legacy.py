@@ -18,12 +18,15 @@ PHASES=('cold','unchanged','moved')
 TOLERANCE=10.
 
 
-def cases(people,regional=False,scenario=None):
+def cases(people,regional=False,scenario=None,goal='fixed'):
     if regional:
-        for mode in ('walking','car','taxi'):
-            modes=(mode,)*(people-1)+('stationary',)
-            for traffic in (False,True) if mode!='walking' else (False,):
-                if scenario is None or scenario==mode+('-traffic' if traffic else ''):yield modes,traffic
+        seen=set()
+        for mode in ('walking','car','taxi','mixed'):
+            modes=tuple(('walking','car','taxi','car')[i] if mode=='mixed' else mode for i in range(people))
+            if goal=='fixed':modes=modes[:-1]+('stationary',)
+            for traffic in (False,True) if any(m in ('car','taxi') for m in modes) else (False,):
+                if (modes,traffic) not in seen and (scenario is None or scenario==mode+('-traffic' if traffic else '')):
+                    seen.add((modes,traffic));yield modes,traffic
         return
     seen=set()
     for fixed in (False,True):
@@ -127,7 +130,7 @@ def car_audit(result,elements):
                 start=start,end=end,eta_minus_repriced=(result.get('travel_seconds') or 0.)-seconds-walking)
 
 
-def regional_fixture(side,spacing,people):
+def regional_fixture(side,spacing,people,goal='fixed'):
     """Regional multi-tile grid with local roads, arterials and one-way links."""
     from tile_test.tile_grid import point_tile
     from tile_test.routing import distance,bbox_area
@@ -163,18 +166,18 @@ def regional_fixture(side,spacing,people):
     starts[0]=offset_point(starts[0],4.,42.);moved[0]=offset_point(starts[0],35.,65.)
     area=sum(bbox_area(tile_bbox(k)) for k in tiles)
     meta=dict(regional=True,tiles=[[k,list(v.values())] for k,v in sorted(tiles.items())],area=area,
-              starts=starts,moved=moved,features=features,accuracy=[12.]*(people-1)+[0.],
+              starts=starts,moved=moved,features=features,goal=goal,accuracy=[12.]*(people-1)+[0. if goal=='fixed' else 12.],
               nodes=len(points),roads=len(ways),tile_count=len(tiles),span_km=distance(starts[0],starts[-1])/1000)
     return data,meta
 
 
-def legacy_worker(old,side,people,output,regional=False,spacing=140.,scenario=None):
+def legacy_worker(old,side,people,output,regional=False,spacing=140.,scenario=None,goal='fixed'):
     sys.path[:0]=[str(old/'scripts'),str(old/'tests')]
     from benchmark_full_refresh import grid,record,get_coordinator,CoordinatorProximityTests,init_modes,KEY
     from test_traffic import FakeClient,Feature
     from tile_test.tile_grid import xyz
     if regional:
-        raw,meta=regional_fixture(side,spacing,people);starts,moved=meta['starts'],meta['moved']
+        raw,meta=regional_fixture(side,spacing,people,goal);starts,moved=meta['starts'],meta['moved']
         print('FIXTURE',json.dumps({k:v for k,v in meta.items() if k not in ('tiles','starts','moved','features')}),flush=True)
     else:raw,starts,moved=grid(side,12.,people);meta={}
     # Both versions receive the same speed observation on one directed road.
@@ -189,7 +192,7 @@ def legacy_worker(old,side,people,output,regional=False,spacing=140.,scenario=No
             for k in {xyz(a),xyz(b)}:feature_tiles.setdefault(('vector',k),[]).extend((Feature((a,b),road,.5,speed,False,True),Feature((b,a),road,.5,speed,False,True)))
     rows=[]
     async def run():
-        for modes,traffic in cases(people,regional,scenario):
+        for modes,traffic in cases(people,regional,scenario,goal):
             with tempfile.TemporaryDirectory() as td:
                 points=list(starts)
                 c=init_modes(CoordinatorProximityTests().coordinator(td,points,meta.get('accuracy',[5.]*people),raw),people)
@@ -260,7 +263,7 @@ def modern(data,people,scenario=None):
     from threading import RLock
     from time import monotonic
     key=tuple(data['key']);rows=[];region=data.get('region',{});regional=bool(region)
-    for modes,traffic in cases(people,regional,scenario):
+    for modes,traffic in cases(people,regional,scenario,region.get('goal','fixed')):
         with tempfile.TemporaryDirectory() as td:
             disk=TileDisk(td)
             tiles=region.get('tiles',[(key,data['raw']['elements'] if data['raw'] else ())])
@@ -341,18 +344,19 @@ def main():
     parser.add_argument('--people',type=int,nargs='+',choices=(2,3,4),default=[2,4])
     parser.add_argument('--legacy-worker',type=Path)
     parser.add_argument('--regional',action='store_true')
-    parser.add_argument('--scenario',choices=('walking','car','car-traffic','taxi','taxi-traffic'))
+    parser.add_argument('--scenario',choices=('walking','car','car-traffic','taxi','taxi-traffic','mixed','mixed-traffic'))
+    parser.add_argument('--regional-goal',choices=('fixed','free'),default='fixed')
     parser.add_argument('--spacing',type=float,default=140.)
     args=parser.parse_args()
     if args.legacy_worker:
-        legacy_worker(args.old,args.side,args.people[0],args.legacy_worker,args.regional,args.spacing,args.scenario);return
+        legacy_worker(args.old,args.side,args.people[0],args.legacy_worker,args.regional,args.spacing,args.scenario,args.regional_goal);return
     errors=0
     for people in args.people:
         with tempfile.TemporaryDirectory() as td:
             output=Path(td)/'fixture.json'
             command=[sys.executable,__file__,'--old',str(args.old.resolve()),'--side',str(args.side),
                      '--people',str(people),'--legacy-worker',str(output),'--spacing',str(args.spacing)]
-            if args.regional:command.append('--regional')
+            if args.regional:command.extend(('--regional','--regional-goal',args.regional_goal))
             if args.scenario:command.extend(('--scenario',args.scenario))
             subprocess.run(command,check=True)
             data=json.loads(output.read_text());region=data.get('region',{})

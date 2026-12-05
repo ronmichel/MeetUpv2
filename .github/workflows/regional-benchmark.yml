@@ -9,11 +9,12 @@ permissions:
 jobs:
   compare:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        scenario: [walking, car, car-traffic, taxi, taxi-traffic]
+        people: [2, 3, 4]
+        goal: [fixed, free]
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7.1.0
@@ -25,4 +26,11 @@ jobs:
           ref: d8234af5fc088dd717a3e3b9a24c0a7abda2dfb1
           path: .legacy-benchmark
       - run: python -m pip install pytest aiohttp
-      - run: python -u scripts/compare_legacy.py --old .legacy-benchmark --regional --side 201 --spacing 140 --people 2 --scenario ${{ matrix.scenario }}
+      - run: |
+          set -o pipefail
+          python -u scripts/compare_legacy.py --old .legacy-benchmark --regional --side 201 --spacing 140 --people ${{ matrix.people }} --regional-goal ${{ matrix.goal }} | tee "$RUNNER_TEMP/regional.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: regional-${{ matrix.people }}-${{ matrix.goal }}
+          path: ${{ runner.temp }}/regional.log
