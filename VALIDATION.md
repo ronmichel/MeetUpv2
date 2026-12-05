@@ -1,6 +1,6 @@
-# Initial validation and remaining specification work
+# Validation history and remaining specification work
 
-This is a locally tested initial implementation, not a claim that every line of the architecture specification is complete or that real-world routing is production ready.
+The historical package descriptions below describe their respective implementation stages, not necessarily the current release. In v0.8.0 the earlier strict-Car emergency fallback in Taxi is removed; every nonzero Taxi access connector is paid. See `RELEASE_NOTES_0.8.0.md` and the current README for release scope. Real-world routing and unconditional optimality are not certified.
 
 ## Measured locally
 

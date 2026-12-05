@@ -1,6 +1,6 @@
-# MeetUp v2 — clean-slate development
+# MeetUp v2
 
-A new Home Assistant integration for two to four coordinate sources and a continuous minimax meeting on an OSM network. This repository is independent of MeetUp v0.6.x: no old modules, migrations, legacy cache readers, or combinatorial Taxi mode-replacement ledgers. **Development version, not a production release.**
+A new Home Assistant integration for two to four coordinate sources and a continuous minimax meeting on an OSM network. This repository is independent of MeetUp v0.6.x: no old modules, migrations, legacy cache readers, or combinatorial Taxi mode-replacement ledgers. **Version 0.8.0.** See `VALIDATION.md` for the scope of validation and remaining real-world limitations.
 
 ## Routing semantics
 
@@ -31,7 +31,7 @@ CSR arrays contain dense walking adjacency, directed car arcs, forward/reverse l
 
 ## Configuration and installation
 
-For development testing only, install `custom_components/meetup` in a clean HA installation, or add this repository as a custom HACS integration once an installable release is available. The integration uses domain `meetup`, so it must **not** be installed alongside the old MeetUp integration. Remove the old integration first if testing a clean setup; no migration is provided. Configure two to four `person`, `device_tracker`, or `zone` entities. Zone mode is always stationary. The optional PBF path must be accessible inside HA. A matching .geojson/.poly sidecar in the same directory is required and detected automatically (for example, bayern-latest.osm.pbf with bayern.geojson). Traffic zoom is configurable (default 13). The TomTom key is optional and is never part of a URL or diagnostic log.
+Install `custom_components/meetup` in a clean HA installation or add this repository as a custom HACS integration. Test in your HA environment before relying on routing results. The integration uses domain `meetup`, so it must **not** be installed alongside the old MeetUp integration. Remove the old integration first if testing a clean setup; no migration is provided. Configure two to four `person`, `device_tracker`, or `zone` entities. Zone mode is always stationary. The optional PBF path must be accessible inside HA. A matching .geojson/.poly sidecar in the same directory is required and detected automatically (for example, bayern-latest.osm.pbf with bayern.geojson). Traffic zoom is configurable (default 13). The TomTom key is optional and is never part of a URL or diagnostic log.
 
 The stable slot entities include mode/source selectors, walking speed, traffic switch, individual times, departure delays, source and meeting trackers, path length in km and mode-specific GeoJSON attributes. Timestamp sensors are disabled by default. Storage lives in `config/meetupv2/`. Mode/source/speed/traffic changes preserve the loaded graph and caches. The options flow permits two to four slots. Services `meetup.recalculate` and `meetup.clear_cache` optionally target an entry ID; clearing caches retains the PBF index. Sensor attributes including GeoJSON are excluded from recorder history.
 
