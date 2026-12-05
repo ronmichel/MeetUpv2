@@ -556,3 +556,16 @@ def test_fixed_walk_target_field_reused_for_directed_fractional_starts():
         assert n._walking_target_field.target==goal
         if q==xy(20):field=n._walking_target_field
         else:assert n._walking_target_field is field
+
+
+def test_loaded_fixed_car_speed_heuristic_matches_physical_search():
+    from custom_components.meetup.bounds import OpenIndex
+    p=[xy(i*20,j*20) for i in range(8) for j in range(8)]
+    ways=[((i+1,i+2),{'maxspeed':'30'}) for i in range(64) if i%8<7]+[((i+1,i+9),{'maxspeed':'30'}) for i in range(56)]
+    n=compile_network(osm(p,ways));starts=(src(n,p[9],'car'),)
+    target=prepare_target(n,ConnectorGuard(n),p[54],5.)
+    fast=solve(n,starts,target,proof_index=OpenIndex((),()))
+    plain=solve(n,starts,target,geometric=False)
+    assert fast and plain
+    assert fast.seconds==pytest.approx(plain.seconds,abs=1e-6)
+    assert fast.settled_phase1<plain.settled_phase1

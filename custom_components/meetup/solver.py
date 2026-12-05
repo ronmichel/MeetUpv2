@@ -512,6 +512,14 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                 yield overlay.arc_pieces[a][0] if a in overlay.arc_pieces else a
     labels=[Labels(overlay.node_count('walk'),overlay.arc_count,s.mode) for s in sources]
     caps=speed_caps(sources)
+    # A tighter loaded-network speed is safe for exact local routing.
+    # Keep physical-cap priorities whenever a boundary prefix is needed.
+    if fixed and any(src.mode=='car' and v is None for src,v in zip(sources,views)) and (proof_index is None or not (proof_index.car or proof_index.walk)):
+        vmax=getattr(network.car,'_loaded_speed',None)
+        if vmax is None:
+            vmax=max((d/t for d,t in zip(network.car.arc_len,network.car.arc_base_time)),default=0.)
+            network.car._loaded_speed=vmax
+        caps=tuple(max(src.walking_mps,vmax) if src.mode=='car' and v is None else cap for src,v,cap in zip(sources,views,caps))
     potentials={}
     span=max(distance(s.point,target.point) for s in sources) if fixed else 0.
     if fixed and geometric and len(network.car.arc_edge)>=1000 and (use_potential is True or use_potential is None and span>=1500.):
@@ -631,11 +639,11 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             rows=tuple(x.terminal[key] for x in labels);better(max(x[0] for x in rows),rows,overlay.point(*key))
         coarse_probe(i,key,t)
 
-    def offer(i,layer,n,t,ref):
+    def offer(i,layer,n,t,ref,f=None):
         if not isfinite(t) or t>horizon(i)+EPS:return
         lab=labels[i];state=lab.state(layer,n)
         if t>=lab.times[state]:return
-        f=priority(i,layer,n,t)
+        if f is None:f=priority(i,layer,n,t)
         if not isfinite(f) or f>horizon(i)+EPS:return
         lab.times[state]=t;lab.prev[state]=ref;heappush(heap,(f,i,state,t))
 
@@ -660,10 +668,14 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         if not isfinite(cost):return
         orig,u,_,l,r,_,_=overlay.arc(a);stoppable=overlay.stop(a)
         if stoppable and has_driven and (not fixed or sources[i].mode!='car'):stop(i,u,t,ref)
-        if fixed and t+cost>=labels[i].times[labels[i].state(RIDE,a)]:return
+        f=None
+        if fixed:
+            if t+cost>=labels[i].times[labels[i].state(RIDE,a)] or t+cost>horizon(i)+EPS:return
+            f=priority(i,RIDE,a,t+cost)
+            if f>horizon(i)+EPS:return
         step=adapter.leg(a)
         if stoppable and not fixed:piece(i,'car',network.car.arc_edge[orig],l,r,t,cost,ref,step[1],step[2],step[3],orig)
-        offer(i,RIDE,a,t+cost,Ref(ref.state,ref.tail+(step,)))
+        offer(i,RIDE,a,t+cost,Ref(ref.state,ref.tail+(step,)),f)
 
     # One static label cache for all modes. Fixed walking already uses
     # the reverse target field and does not benefit from forward labels.

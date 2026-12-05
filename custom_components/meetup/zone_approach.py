@@ -163,18 +163,21 @@ class TargetSnap:
 
     def _reachable(self,arrivals,departures,view,coverage,trapped,limit=500):
         """True / False / unknown; exhaustion is a proof only in a sealed pocket."""
-        o=self.overlay;seen=set();stack=list(arrivals);frontier=set()
+        from collections import deque
+        o=self.overlay;seen=set();stack=deque(arrivals);frontier=set()
         while stack:
-            a=stack.pop()
+            a=stack.popleft()
             if a in seen or a in trapped:continue
             if a in departures:return True,()
             if len(seen)>=limit:return None,()
             seen.add(a)
             if self.cancel and len(seen)%128==0:self.cancel()
+            stack.extend(b for b in o.reverse_turns(a) if b not in seen and isfinite(o.arc_cost(b,view)))
+        # A successful reachability check needs no boundary diagnostics.
+        for a in seen:
             for n in o.arc(a)[1:3]:
                 p=o.point('car',n)
                 if coverage is None or not strictly_covered(p,coverage.keys):frontier.add(p)
-            stack.extend(b for b in o.reverse_turns(a) if b not in seen and isfinite(o.arc_cost(b,view)))
         trapped.update(seen)
         return False,tuple(sorted(frontier))
 
