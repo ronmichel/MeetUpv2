@@ -149,8 +149,7 @@ class SpatialIndex:
     def __init__(self,graph,previous=None):
         self.graph=graph
         if previous is not None and len(graph.edge_len)==len(previous.graph.edge_len):
-            for name in self.ARRAY_NAMES:setattr(self,name,getattr(previous,name))
-            self.root=previous.root;self._joins=getattr(previous,'_joins',0);return
+            self._share(previous);return
         self.lo=array('d');self.hi=array('d');self.left=array('i');self.right=array('i')
         self.offset=array('I');self.count=array('I');self.edges=array('I');boxes=[]
         # Bound the depth of append-only BVH joins; periodically compact.
@@ -204,6 +203,12 @@ class SpatialIndex:
             self.lo=array('d',lo)+a.lo+b.lo;self.hi=array('d',hi)+a.hi+b.hi
             self.offset=array('I',[0])+a.offset+array('I',(x+offset for x in b.offset));self.count=array('I',[0])+a.count+b.count;self.edges=a.edges+b.edges
             self.root=0;self._joins=getattr(previous,'_joins',0)+1
+    def _share(self,previous):
+        for name in self.ARRAY_NAMES:setattr(self,name,getattr(previous,name))
+        self.root=previous.root;self._joins=getattr(previous,'_joins',0)
+    @classmethod
+    def shared(cls,graph,previous):
+        obj=cls.__new__(cls);obj.graph=graph;obj._share(previous);return obj
     @classmethod
     def restore(cls,graph,values):
         obj=cls.__new__(cls);obj.graph=graph
@@ -279,7 +284,7 @@ class CSRNetwork:
         if self.car_index is None:
             if len(self.car.edge_len)==len(self.walk.edge_len) and all(e==w for e,w in enumerate(self.car_to_walk_edge)):
                 # Identical physical edge order: share immutable box arrays.
-                self.car_index=SpatialIndex(self.car,self.walk_index)
+                self.car_index=SpatialIndex.shared(self.car,self.walk_index)
             else:self.car_index=SpatialIndex(self.car)
         from collections import defaultdict
         self.walk_to_car_edges=defaultdict(list)
