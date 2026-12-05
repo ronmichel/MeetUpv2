@@ -432,7 +432,7 @@ def _boarding_exceptions(network):
     return network._boarding_exceptions
 
 
-def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=True,geometric=True,use_potential=None,_prepared=None,coverage=None,parking_reference=None,_weights=None,group_tolerance=0.,_overlay=None,proof_index=None,_proof_boarding=False,max_seconds=inf):
+def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=True,geometric=True,use_potential=None,_prepared=None,coverage=None,parking_reference=None,_weights=None,group_tolerance=0.,_overlay=None,proof_index=None,_proof_boarding=False,max_seconds=inf,reuse=True):
     """Exact on the compiled finite transfer topology; no geographic claim."""
     if not sources:raise ValueError('no mobile sources')
     if max_seconds<0 or max_seconds!=max_seconds:raise ValueError('invalid route horizon')
@@ -461,7 +461,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             mapping.append(keys[key])
         if len(unique)<len(sources) and (fixed or len(unique)>1):
             full_overlay=_prepared[0] if _prepared is not None else make_overlay(network,sources,target,views)
-            r=solve(network,[sources[i] for i in unique],target,cost_views=[views[i] for i in unique],cancel=cancel,use_grid=use_grid,geometric=geometric,use_potential=use_potential,_prepared=_prepared,coverage=coverage,parking_reference=tuple(parking_reference[i] for i in unique) if parking_reference is not None else None,_weights=tuple(mapping.count(i) for i in range(len(unique))),_overlay=full_overlay,_proof_boarding=_proof_boarding,max_seconds=max_seconds)
+            r=solve(network,[sources[i] for i in unique],target,cost_views=[views[i] for i in unique],cancel=cancel,use_grid=use_grid,geometric=geometric,use_potential=use_potential,_prepared=_prepared,coverage=coverage,parking_reference=tuple(parking_reference[i] for i in unique) if parking_reference is not None else None,_weights=tuple(mapping.count(i) for i in range(len(unique))),_overlay=full_overlay,_proof_boarding=_proof_boarding,max_seconds=max_seconds,reuse=reuse)
             if r is not None:
                 routes=tuple(_group_route(network,sources[unique[j]],s,r.routes[j],views[i]) for i,(s,j) in enumerate(zip(sources,mapping)))
                 if all(x is not None for x in routes):
@@ -734,7 +734,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     # One bounded cache: static labels and at most three traffic roles.
     has_ride=any(s.mode!='walking' for s in sources)
     dynamic=any(v is not None for v in views)
-    cacheable=not isfinite(max_seconds) and (not fixed or has_ride) and not _proof_boarding and _weights is None and _prepared is None and _overlay is None and (has_ride if dynamic else parking_reference is None)
+    cacheable=reuse and not isfinite(max_seconds) and (not fixed or has_ride) and not _proof_boarding and _weights is None and _prepared is None and _overlay is None and (has_ride if dynamic else parking_reference is None)
     resume_key=(tuple((s.mode,s.point,s.walking_mps,s.roots,s.group,s.free_radius) for s in sources),target,geometric)
     role=tuple((v.kind,v.enabled) if v is not None else None for v in views) if dynamic else None
     cache=getattr(network,'_routing_cache',{})

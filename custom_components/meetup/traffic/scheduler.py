@@ -65,7 +65,12 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
             v is None or (not r.arcs or network.car.arc_flags[r.arcs[-1]]&STOP) and u.complete(r.arcs)
             and all(v.cost(a)==u.cost(a) and v.pieces.get(a)==u.pieces.get(a) for a in r.arcs)
             for v,u,r in zip(nominal,pessimistic,result.routes))
-    memo=None;witnesses={}
+    # A new refresh pins fresh tile payloads. Reuse an exact solve only
+    # after rematching its entire previously observed arc set.
+    memo_key=(tuple(sources),target,tuple(flags),static,tolerance,matcher.strategy,matcher.zoom)
+    previous=getattr(network,'_traffic_solve_memo',None) if target is None else None
+    memo=previous[1] if previous is not None and previous[0]==memo_key else None
+    witnesses={}
     def route(costs,**kwargs):
         # A previous exact optimum survives a finite monotone cost
         # increase outside its own route, provided the split and stopping
@@ -193,6 +198,9 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         session.prefetched=True
         warm={k:v for k,v in needs(static).items() if k[1] in session.preferred}
         if warm:warm_failure=acquire(warm)
+    # Rematch previous observations against this run's pinned snapshot;
+    # expired/missing/new evidence changes the memo key by value.
+    if memo is not None:observe(memo[0])
     # Evaluate observations lazily only for actual lower/nominal witnesses.
     while True:
         if cancel:cancel()
@@ -240,6 +248,8 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
             nominal=upper;incomplete=False;reason='local_within_tolerance'
     if reason=='local_within_tolerance' and (not nominal or not upper or not lower or incomplete or upper.seconds-lower.seconds>tolerance+1e-8):
         reason='unobserved_or_ambiguous_path'
+    if target is None and memo is not None and len(memo[0])<=20000:
+        network._traffic_solve_memo=(memo_key,memo)
     return TrafficResult(nominal,lower,upper,observations,nominal_views,incomplete,reason,run.requests,alternative_gap)
 
 

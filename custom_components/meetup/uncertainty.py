@@ -41,7 +41,7 @@ def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_
         if clock()>=deadline:raise SensitivityBudgetExceeded
     def evaluate(srcs,goal,views,prepared=None):
         nonlocal calls
-        check();calls+=1;r=solve(network,srcs,goal,cost_views=views,cancel=check,use_potential=False,_prepared=prepared);check()
+        check();calls+=1;r=solve(network,srcs,goal,cost_views=views,cancel=check,use_potential=False,_prepared=prepared,reuse=False);check()
         if r is None:raise SnapError('incomplete_scenarios')
         return r
     try:

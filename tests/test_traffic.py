@@ -531,3 +531,27 @@ def test_free_upper_search_does_not_explore_outside_certificate_horizon(monkeypa
     assert result.nominal and result.nominal.seconds==pytest.approx(static.seconds)
     assert result.upper is None and result.incomplete
     assert limits and max(limits)<=static.seconds+.1+1e-6
+
+
+def test_identical_pinned_free_traffic_refresh_reuses_solve_but_new_evidence_invalidates(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    a,b=xy(0),xy(1000)
+    n=compile_network(osm([a,b],[((1,2),{'maxspeed':'36'})]))
+    sources=[src(n,a,'taxi',1.),src(n,b,'taxi',1.)]
+    static=solve(n,sources);client=FakeClient(error='no_api_key')
+    original=scheduler.solve;calls=[]
+    def traced(*args,**kwargs):
+        calls.append(kwargs.get('cost_views'));return original(*args,**kwargs)
+    monkeypatch.setattr(scheduler,'solve',traced)
+    first=scheduler.evaluate(n,sources,None,[True,True],client,static=static,tolerance=.1)
+    assert first.incomplete and calls
+    calls.clear()
+    second=scheduler.evaluate(n,sources,None,[True,True],client,static=static,tolerance=.1)
+    assert second.nominal.seconds==first.nominal.seconds and second.incomplete
+    assert not calls
+    # A fresh vector payload is different evidence, even at identical GPS.
+    from custom_components.meetup.traffic.mvt import Feature
+    fresh=FakeClient((Feature((a,b),'residential',.5,18.,False),))
+    third=scheduler.evaluate(n,sources,None,[True,True],fresh,static=static,tolerance=.1)
+    assert calls and third.nominal
+    assert third.nominal.seconds>=first.nominal.seconds
