@@ -660,7 +660,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     # the reverse target field and does not benefit from forward labels.
     has_ride=any(s.mode!='walking' for s in sources)
     cacheable=(not fixed or has_ride) and not _proof_boarding and _weights is None and _prepared is None and _overlay is None
-    traffic_reusable=cacheable and fixed and has_ride and any(v is not None for v in views)
+    traffic_reusable=cacheable and has_ride and any(v is not None for v in views)
     reusable=cacheable and parking_reference is None and all(v is None for v in views)
     resume_key=(tuple((s.mode,s.point,s.walking_mps,s.roots,s.group,s.free_radius) for s in sources),target,geometric)
     traffic_key=tuple((v.kind,v.enabled) if v is not None else None for v in views)
@@ -680,7 +680,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                 for e,cuts in old_splits[kind].items())
             for kind in ('walk','car')
         ) and overlay.arc_count-len(c.arc_edge)==old_result[1]:
-            if not fixed:prior_result=old_result[0];U=prior_result.seconds
+            if not fixed and not traffic_reusable:prior_result=old_result[0];U=prior_result.seconds
             changed_walk={n for e in range(oe,len(w.edge_len)) for n in w.endpoints(e)}
             changed_car=set()
             if has_ride:
@@ -701,7 +701,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                     # Invalidate every dependency of an affected ride arc,
                     # including closures, speedups and partial intervals.
                     changed={a for a in old.states.keys()|new.states.keys()
-                             if old.costs[a]!=new.costs[a] or old.pieces.get(a)!=new.pieces.get(a)}
+                             if a<len(old.costs) and (old.costs[a]!=new.costs[a] or old.pieces.get(a)!=new.pieces.get(a))}
                     if changed:
                         children=defaultdict(list)
                         for state,r in prior.prev.items():
@@ -714,7 +714,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                 for state,r in prior.prev.items():
                     if state in invalid:continue
                     new=map_state(state);lab.times[new]=prior.times[state];lab.prev[new]=map_ref(r)
-                if not fixed:
+                if not fixed and not traffic_reusable:
                     for (kind,n),(t,r) in prior.terminal.items():
                         key=overlay.terminal(kind,map_node(kind,n))
                         lab.record(key,t,map_ref(r))
@@ -729,7 +729,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                         # useful. Re-open all real egress seeds in phase 2.
                         resume_egress.append((i,state));continue
                     changed=overlay.arc(n)[2] in changed_car if layer==RIDE else n in changed_walk
-                    if fixed or changed:
+                    if fixed or traffic_reusable or changed:
                         f=priority(i,layer,n,t)
                         if isfinite(f) and f<=horizon(i)+EPS:heappush(heap,(f,i,state,t))
 
@@ -838,6 +838,10 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             counts=(len(network.walk.osm_id),len(network.car.osm_id),len(network.walk.edge_len),len(network.car.arc_edge))
             memo=(resume_key,counts,overlay.splits,labels,(replace(result,forward=()),len(overlay.c_pieces)))
             if traffic_reusable:
+                # The next traffic snapshot regenerates all terminal
+                # evidence and affine pieces from surviving path labels.
+                for lab in labels:
+                    lab.terminal.clear();lab.pieces.clear();lab.alight.clear();lab.access_settled.clear()
                 if len(traffic_cache)>=3 and traffic_key not in traffic_cache:traffic_cache.pop(next(iter(traffic_cache)))
                 traffic_cache[traffic_key]=memo+(views,);network._traffic_routing_resume=traffic_cache
             else:network._routing_resume=memo

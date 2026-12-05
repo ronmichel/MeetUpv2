@@ -477,19 +477,20 @@ def test_vector_match_append_reuses_only_unchanged_dependencies():
 
 
 @pytest.mark.parametrize('mode',['car','taxi'])
-def test_fixed_traffic_resume_invalidates_changed_path_dependencies(mode):
+@pytest.mark.parametrize('fixed',[False,True])
+def test_traffic_resume_invalidates_changed_path_dependencies(mode,fixed):
     p=[xy(0),xy(50),xy(100),xy(50,50)]
     raw=osm(p,[((1,2,3),{'maxspeed':'36'}),((1,4,3),{'maxspeed':'36'})])
-    n=compile_network(raw);s=(src(n,p[0],mode,1.),)
-    target=prepare_target(n,ConnectorGuard(n),p[2],1.,taxi=mode=='taxi')
-    base=solve(n,s,target,cost_views=(TrafficCostView(n.car,{},'nominal'),))
+    n=compile_network(raw);s=tuple(src(n,q,mode,1.) for q in (p[:1] if fixed else (p[0],p[2])))
+    target=prepare_target(n,ConnectorGuard(n),p[2],1.,taxi=mode=='taxi') if fixed else None
+    base=solve(n,s,target,cost_views=(TrafficCostView(n.car,{},'nominal'),)*len(s))
     assert base and n._traffic_routing_resume
     a=base.routes[0].arcs[0]
     for observations in ({a:Observation('vector',3.,3.,3.)},{a:Observation('closed')},{}):
         view=TrafficCostView(n.car,observations,'nominal')
-        resumed=solve(n,s,target,cost_views=(view,))
+        resumed=solve(n,s,target,cost_views=(view,)*len(s))
         cold=compile_network(raw)
-        fresh=solve(cold,s,target,cost_views=(TrafficCostView(cold.car,observations,'nominal'),))
+        fresh=solve(cold,s,target,cost_views=(TrafficCostView(cold.car,observations,'nominal'),)*len(s))
         assert resumed and fresh
         assert resumed.seconds==pytest.approx(fresh.seconds)
         assert resumed.individual_seconds==pytest.approx(fresh.individual_seconds)

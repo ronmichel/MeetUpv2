@@ -444,6 +444,8 @@ def compile_network(elements,previous=None,*,car_only=False):
             memo=getattr(previous,'_routing_resume',None)
             if memo is not None and (turn_base is not None or all(s[0]=='walking' for s in memo[0][0])):
                 network._routing_resume=memo
+            if turn_base is not None and hasattr(previous,'_traffic_routing_resume'):
+                network._traffic_routing_resume=previous._traffic_routing_resume.copy()
         cached=getattr(previous,'_traffic_matcher',None)
         if cached is not None and previous.clean and network.clean:
             network._traffic_matcher=(cached[0],cached[1].for_append(network))
