@@ -340,6 +340,7 @@ def modern(data,people,scenario=None):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--old',type=Path,required=True)
+    parser.add_argument('--baseline',type=Path,help='Optional pre-cleanup V2 checkout; compare the identical captured fixture in a separate process')
     parser.add_argument('--side',type=int,default=13)
     parser.add_argument('--people',type=int,nargs='+',choices=(2,3,4),default=[2,4])
     parser.add_argument('--legacy-worker',type=Path)
@@ -361,7 +362,18 @@ def main():
             subprocess.run(command,check=True)
             data=json.loads(output.read_text());region=data.get('region',{})
             if region:print('REGIONAL',json.dumps({k:v for k,v in region.items() if k not in ('tiles','starts','moved','features')}),flush=True)
+            baseline=None
+            if args.baseline:
+                baseline_output=Path(td)/'baseline.json'
+                worker='import json,sys; from pathlib import Path; sys.path.insert(0,str(Path(sys.argv[1])/"scripts")); from compare_legacy import modern; rows=modern(json.loads(Path(sys.argv[2]).read_text()),int(sys.argv[3]),sys.argv[4] or None); Path(sys.argv[5]).write_text(json.dumps(rows))'
+                subprocess.run([sys.executable,'-c',worker,str(args.baseline.resolve()),str(output),str(people),args.scenario or '',str(baseline_output)],check=True)
+                baseline=json.loads(baseline_output.read_text())
             new=modern(data,people,args.scenario)
+            if baseline is not None:
+                for prior,current in zip(baseline,new,strict=True):
+                    assert tuple(prior['modes'])==current['modes'] and prior['traffic']==current['traffic'] and prior['phase']==current['phase']
+                    errors+=int('error' in prior)
+                    print('CLEANUP',json.dumps(dict(people=people,before=prior,after=current,full_speedup=prior['seconds']/current['seconds'] if 'error' not in prior and 'error' not in current and current['seconds'] else None)),flush=True)
             for old,current in zip(data['rows'],new,strict=True):
                 assert tuple(old['modes'])==current['modes'] and old['traffic']==current['traffic'] and old['phase']==current['phase']
                 comparable=old.get('certified') and current.get('certified')
