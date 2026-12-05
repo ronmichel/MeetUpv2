@@ -667,7 +667,20 @@ def test_traffic_deadline_still_validates_new_nominal_arcs(monkeypatch):
         return Observation('closed') if arc in blocked else Observation('unmonitored',1.,1.,1.)
     monkeypatch.setattr(Matcher,'observe',observe)
     result=evaluate(n,starts,goal,[True],FakeClient(),static=static,tolerance=.01)
-    assert result.nominal and result.reason=='time_limit'
+    assert result.nominal and result.reason=='local_within_tolerance'
     arcs=set(result.nominal.routes[0].arcs)
     assert arcs and not arcs&blocked and arcs<=result.observations.keys()
-    assert result.lower is None and not result.incomplete
+    assert result.lower and result.upper and not result.incomplete
+    assert result.lower.seconds==pytest.approx(result.upper.seconds)
+
+def test_paid_zero_drive_taxi_access_requires_stop_evidence():
+    a,b=xy(0),xy(100)
+    n=compile_network(osm([a,b],[((1,2),{'foot':'no','oneway':'yes','maxspeed':'36'})]))
+    starts=tuple(src(n,p,'taxi',20.) for p in (xy(50,2),xy(50,5)))
+    assert all(s.roots[0].graph=='car' and s.roots[0].seconds>0 for s in starts)
+    static=solve(n,starts)
+    assert static and all(not r.arcs for r in static.routes)
+    client=FakeClient((Feature((a,b),'residential',None,None,True),))
+    result=evaluate(n,starts,None,[True,True],client,static=static,tolerance=.01)
+    assert result.observations and result.upper is None
+    assert result.reason!='local_within_tolerance'

@@ -5,7 +5,8 @@ from time import monotonic
 from .matching import Matcher,TrafficCostView,raster_candidate
 from ..overpass import FetchDeferred
 from ..solver import solve,continuous_relaxation
-from ..csr_graph import STOP
+from ..csr_graph import FWD,GPS,ROADS,STOP
+from ..snapping import Attachment,snap_rank
 from ..slowlog import mark
 from ..tile_grid import distance
 
@@ -52,6 +53,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
     # Arc IDs are generation-local. Rematch the pinned tile payloads after
     # an OSM expansion; never carry old arc observations onto a new CSR.
     matcher=Matcher.shared(network,client);observations={};reason='optimality_unproven';lower=nominal=upper=None
+    strategy=getattr(client,'strategy','vector')
     def views(kind):
         view=TrafficCostView(network.car,observations,kind)
         return tuple(view if f else None for f in flags)
@@ -59,6 +61,22 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         return next((x.costs==y.costs and x.pieces==y.pieces for x,y in zip(a,b) if x is not None),True)
     strict_fixed=target is not None and not target.meeting_only and any(s.mode=='car' for s in sources)
     static_arcs={a for f,r in zip(flags,static.routes) if f for a in r.arcs}
+    def evidence(src,route):
+        # Positive driven intervals already support their own boarding and
+        # alighting. A zero-drive free meeting still needs stop evidence.
+        arcs=set(route.arcs)
+        if target is None and not arcs and src.mode in ('car','taxi'):
+            for a in src.roots:
+                if a.graph!='car':continue
+                connector=('gps' if src.mode=='car' else 'walk',src.point,a.point,a.meters,None)
+                if not route.steps or route.steps[0]==connector or not a.meters and route.steps[0][1]==a.point:arcs.update(network.car.arcs(a.edge))
+        return arcs
+    def arcs_of(*results):
+        return {a for result in results if result for f,src,r in zip(flags,sources,result.routes) if f for a in evidence(src,r)}
+    def observe(arcs):
+        if not arcs:return
+        mark('traffic_match')
+        for a in arcs:observations[a]=matcher.observe(a,run)
     def zero_stop(result):
         return bool(result and target is None and any(f and not r.arcs and evidence(src,r) for f,src,r in zip(flags,sources,result.routes)))
     def static_usable(vs):
@@ -159,22 +177,6 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
             memo=(dict(observations),(lo,nom,up,nv));return memo[1]
         except TrafficTimeLimit:
             timed_out=True;return None,nom,up,nv
-    strategy=getattr(client,'strategy','vector')
-    from ..csr_graph import ROADS
-    def evidence(src,route):
-        # Positive driven intervals already support their own boarding and
-        # alighting. A zero-drive free meeting still needs stop evidence.
-        arcs=set(route.arcs)
-        if target is None and not arcs and src.mode in ('car','taxi'):
-            for a in src.roots:
-                if a.graph=='car' and (not route.steps or route.steps[0][0]=='gps'):arcs.update(network.car.arcs(a.edge))
-        return arcs
-    def arcs_of(*results):
-        return {a for result in results if result for f,src,r in zip(flags,sources,result.routes) if f for a in evidence(src,r)}
-    def observe(arcs):
-        if not arcs:return
-        mark('traffic_match')
-        for a in arcs:observations[a]=matcher.observe(a,run)
     def needs(result):
         weights={}
         if result:
@@ -283,7 +285,6 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
 
 def _start_evidence(network,root,matcher,run,probe=None):
     """Only direct, complete vector evidence can prove a blocked/open start."""
-    from ..csr_graph import FWD
     c=network.car
     if root.fraction<=0. or root.fraction>=1.:
         n=c.edge_u[root.edge] if root.fraction<=0. else c.edge_v[root.edge]
@@ -303,8 +304,6 @@ def _start_evidence(network,root,matcher,run,probe=None):
 
 def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,session,client,previous=(),cancel=None,*,cache_only=False,max_requests=20,time_budget=15.,near_radius=100.):
     """A single conditional public-road GPS correction; never charge a walk."""
-    from ..csr_graph import GPS
-    from ..snapping import Attachment,snap_rank
     mark('traffic_start_recovery')
     matcher=Matcher.shared(network,client);out=list(sources);changed=[]
     c=network.car

@@ -364,9 +364,8 @@ def fixed_potential(overlay,target,speed,*,limit=250000,cancel=None,allow_car=Tr
 def make_overlay(network,sources,target,views):
     # Split once at the union of traffic interval boundaries for all sources.
     boundaries=defaultdict(list)
-    for view in views:
-        if view:
-            for a,pieces in view.pieces.items():boundaries[a].extend(pieces)
+    for view in {id(v):v for v in views if v is not None}.values():
+        for a,pieces in view.pieces.items():boundaries[a].extend(pieces)
     attachments=tuple(a for s in sources for a in s.roots)+(target.attachments if target else ())
     if target is not None:
         key=(tuple(sorted({(a.graph,a.edge,a.fraction) for a in attachments})),tuple(sorted((a,tuple(sorted({f for l,r,_ in pieces for f in (l,r)}))) for a,pieces in boundaries.items())))
@@ -1328,17 +1327,6 @@ class _CarReverse:
                           for root,direct,choices in group),default=inf) for group in roots)
 
 
-def _guided_fixed_batch(network,sources,target,view,overlay,field,cancel):
-    speed=sources[0].walking_mps
-    if len(network.car.arc_edge)<20000 or (target,speed) not in getattr(network,'_potentials',{}) or view is not None and view.faster:return None
-    out=[]
-    for src in sources:
-        if cancel:cancel()
-        result=solve(network,(src,),target,cost_views=(view,),cancel=cancel,use_potential=True,_prepared=(overlay,field))
-        out.append(result.seconds if result else inf)
-    return tuple(out)
-
-
 def fixed_car_batch(network,sources,target,view=None,cancel=None):
     """Reuse exact target-only Car suffixes when the selected stops agree."""
     if not sources:return ()
@@ -1355,11 +1343,11 @@ def fixed_car_batch(network,sources,target,view=None,cancel=None):
     out=[inf]*len(sources)
     base=len(network.car.osm_id)
     stable=TransferOverlay(network,target.attachments,view.pieces if view else None)
-    mapped={n:stable.locations.get((kind,e,f)) for (kind,e,f),n in overlay.locations.items() if kind=='car' and n>=base}
+    mapped={n:stable.locations[k] for k,n in overlay.locations.items() if k[0]=='car' and n>=base and k in stable.locations}
     for nodes,group in groups.items():
         # Target and traffic cuts have stable physical identities even if
         # unrelated GPS cuts renumber their virtual nodes in this batch.
-        stable_nodes=tuple(sorted(n if n<base else mapped.get(n,-1) if mapped.get(n) is not None else -1 for n in nodes))
+        stable_nodes=tuple(sorted(n if n<base else mapped.get(n,-1) for n in nodes))
         reusable=-1 not in stable_nodes
         field=None
         if reusable:
@@ -1395,8 +1383,9 @@ def fixed_taxi_batch(network,sources,target,view=None,cancel=None):
     # A regional reverse sweep may visit far more states than a few exact
     # guided queries. Reuse the already computed reverse lower field in
     # that case; all queries still share the same finite transfer overlay.
-    guided=_guided_fixed_batch(network,sources,target,view,o,field,cancel)
-    if guided is not None:return guided
+    if len(network.car.arc_edge)>=20000 and (target,speed) in getattr(network,'_potentials',{}) and (view is None or not view.faster):
+        return tuple(result.seconds if result else inf for src in sources
+                     for result in (solve(network,(src,),target,cost_views=(view,),cancel=cancel,use_potential=True,_prepared=(o,field)),))
     w=o.node_count('walk');c=o.node_count('car');a=o.arc_count
     # ACCESS, EGRESS, arrival arc, legal stopped car position.
     E=w;RIDE0=2*w;STOP0=RIDE0+a
