@@ -521,3 +521,19 @@ def test_nearest_projection_matches_exhaustive_radius():
             key=lambda x:(round(x[3],2),distance(x[2],prev),x[3],x[0],x[1]) if prev is not None else (x[3],x[0],x[1])
             e,f,r,d=min(rows,key=key);a=strict_car(n,q,20.,520.,previous=prev).roots[0]
             assert (a.edge,a.fraction,a.point,a.meters)==(e,f,r,d)
+
+
+def test_fixed_clearance_shortcut_keeps_conditional_proof(monkeypatch):
+    from custom_components.meetup import bounds
+    from custom_components.meetup.tile_grid import tile_bbox
+    key=point_tile(BASE);s,w,n,e=tile_bbox(key)
+    a=((s+n)/2,(w+e)/2);b=destination(a,90,120.)
+    network=compile_network(osm([a,b],[((1,2),{'maxspeed':'30'})]))
+    starts=(src(network,a,'car'),);target=prepare_target(network,ConnectorGuard(network),b,10.)
+    result=solve(network,starts,target)
+    coverage=Coverage(frozenset({key}));index=bounds.OpenIndex.build(network,coverage)
+    assert result
+    def forbidden(*args,**kwargs):raise AssertionError('unnecessary geographic sampling')
+    monkeypatch.setattr(bounds,'geographic_frontier',forbidden)
+    meta=bounds.proof(network,index,starts,target,result,coverage,(20.,),1.)
+    assert meta['within_tolerance'] and meta['outside_source_lower_seconds'][0]>result.seconds

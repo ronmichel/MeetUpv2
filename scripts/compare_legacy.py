@@ -70,13 +70,21 @@ def legacy_worker(old,side,people,output):
                 async def offline(box):
                     c.calls.append(box);raise get_coordinator().FetchDeferred('benchmark offline')
                 c.download_tile=offline
+                uncertainty=c.uncertainty;timing={}
+                async def measured_uncertainty(*args,**kwargs):
+                    start=time.perf_counter()
+                    try:return await uncertainty(*args,**kwargs)
+                    finally:timing['sensitivity_seconds']=time.perf_counter()-start
+                c.uncertainty=measured_uncertainty
                 for phase in PHASES:
                     if phase=='moved':points[:]=moved
-                    before=time.perf_counter()
+                    timing.clear();before=time.perf_counter()
                     try:
                         result=await c._calculate()
-                        rows.append(row(modes,traffic,phase,time.perf_counter()-before,result,
-                                    len(c.traffic_client.calls) if traffic else 0,1))
+                        elapsed=time.perf_counter()-before
+                        rows.append(dict(row(modes,traffic,phase,elapsed,result,
+                                    len(c.traffic_client.calls) if traffic else 0,1),
+                                    routing_seconds=elapsed-timing.get('sensitivity_seconds',0.),**timing))
                     except Exception as exc:
                         rows.append(dict(modes=modes,traffic=traffic,phase=phase,error=repr(exc)))
     asyncio.run(run())
@@ -113,16 +121,24 @@ def modern(data,people):
                                 optimization_tolerance=TOLERANCE,traffic_refresh_stationary=False)
                 async def executor(fn,*args):return fn(*args)
                 c.hass=SimpleNamespace(async_add_executor_job=executor,config=SimpleNamespace(path=lambda p:str(Path(td)/p)))
+                from custom_components.meetup import slowlog
+                timing={};mark=slowlog.Trace.mark
+                def traced(self,phase):
+                    mark(self,phase)
+                    if phase=='finished':timing.update({k:v['seconds'] for k,v in self.phases.items()})
+                patch.setattr(slowlog.Trace,'mark',traced)
                 flags=tuple(traffic and m in ('car','taxi') for m in modes)
                 for phase in PHASES:
                     points=data['moved'] if phase=='moved' else data['starts']
                     positions=tuple(Position(tuple(p),mode,5/3.6,5.) for p,mode in zip(points,modes))
                     c.snapshot=lambda:(positions,flags)
-                    before=time.perf_counter()
+                    timing.clear();before=time.perf_counter()
                     try:
                         result=asyncio.run(c._async_update_data());c.data=result
-                        rows.append(row(modes,traffic,phase,time.perf_counter()-before,result,
-                                        client.run.requests if client else 0,result.get('loaded_tiles')))
+                        elapsed=time.perf_counter()-before
+                        rows.append(dict(row(modes,traffic,phase,elapsed,result,
+                                        client.run.requests if client else 0,result.get('loaded_tiles')),
+                                        routing_seconds=elapsed-timing.get('sensitivity',0.),sensitivity_seconds=timing.get('sensitivity',0.),phases=dict(timing)))
                     except Exception as exc:
                         rows.append(dict(modes=modes,traffic=traffic,phase=phase,error=repr(exc)))
     return rows

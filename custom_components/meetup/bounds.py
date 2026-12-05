@@ -255,9 +255,14 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
         target_sealed=target_sealed and not target_frontier
         sealed=sealed and target_sealed
     physical_ready=sealed and static_proof and air>=U-tolerance-1e-8 and air<=U+1e-7
-    geo={} if physical_ready else geographic_frontier(sources,target,coverage,free,per_source=fixed)
+    # For a fixed goal, any excursion must cross the covered boundary
+    # twice. The sum of conservative clearances is a cheap lower bound.
+    coarse=tuple((max(0.,coverage.clearance(s.point)-r)+coverage.clearance(target.point))/v*(1-1e-9)
+                 for s,r,v in zip(sources,free,speed_caps(sources))) if fixed and sealed and not physical_ready else ()
+    coarse_ready=bool(coarse and max(min(t,c) for t,c in zip(result.individual_seconds,coarse))>=U-tolerance-1e-8)
+    geo={} if physical_ready or coarse_ready else geographic_frontier(sources,target,coverage,free,per_source=fixed)
     exit_scores={k:[inf]*len(sources) for k in geo} if fixed else None
-    geo_min=tuple(min((v[i] for v in geo.values()),default=inf) for i in range(len(sources))) if fixed else min(geo.values(),default=inf)
+    geo_min=coarse if coarse_ready else tuple(min((v[i] for v in geo.values()),default=inf) for i in range(len(sources))) if fixed else min(geo.values(),default=inf)
     sufficient=(max(min(t,v) for t,v in zip(result.individual_seconds,geo_min)) if fixed else geo_min)>=U-tolerance-1e-8
     if continuous is None and sealed and not physical_ready:
         from .solver import continuous_relaxation

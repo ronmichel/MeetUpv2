@@ -27,17 +27,17 @@ class Target:
 
 def prepare_target(network,guard,p,radius,*,zone=False,recovery=500.,cancel=None,taxi=False):
     """One anchor; an unbounded loaded-map connector is an estimate."""
-    foot=safe_walk(network,guard,p,radius,cancel)
+    foot=safe_walk(network,guard,p,radius,cancel,nearest_only=not taxi)
     used=radius
     if not foot and zone and recovery>radius:
-        used=recovery;foot=safe_walk(network,guard,p,used,cancel)
+        used=recovery;foot=safe_walk(network,guard,p,used,cancel,nearest_only=not taxi)
     fallback=False
     if not foot and len(network.walk.edge_len):
         # The rare last resort scans the loaded graph, never the PBF extent.
         r=min(pi*R,max(1.,2*used))
         while not foot:
             if cancel:cancel()
-            foot=safe_walk(network,guard,p,r,cancel)
+            foot=safe_walk(network,guard,p,r,cancel,nearest_only=not taxi)
             if r>=pi*R:break
             r=min(pi*R,2*r)
         if not foot:
