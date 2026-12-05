@@ -156,6 +156,12 @@ class Matcher:
         if cached is None or cached[0]!=key:
             cached=(key,cls(network,*key));network._traffic_matcher=cached
         return cached[1]
+    def for_append(self,network):
+        """Only called by the conflict-checked append compiler; old arc IDs survive."""
+        other=Matcher(network,self.zoom,self.strategy,self.limit/(1024*1024))
+        other.required=self.required.copy();other.indices=self.indices.copy();other.size=self.size
+        other.observations=self.observations.copy()
+        return other
     def _index(self,key,features,run):
         # The pinned run owns temporary indices, even if the persistent
         # geometry cache is disabled or cannot fit this payload.
@@ -213,7 +219,15 @@ class Matcher:
         entries=[self._index(k,f,run) if f is not None else None for k,f in zip(required,payload)]
         signature=(arc,tuple(e[2] if e else 0 for e in entries))
         cached=self.observations.pop(signature,None)
-        if cached is not None:self.observations[signature]=cached;return cached
+        generation=len(c.edge_len)
+        if cached is not None:
+            value,old_generation,probes=cached
+            if generation==old_generation or probes is not None and all(
+                tuple(sorted(e for e,_,_,_ in self.network.car_index.radius(p,12.)))==edges for p,edges in probes
+            ):
+                self.observations[signature]=(value,generation,probes)
+                return value
+        probes=[];spill=False
         hits=[];uncertain=False;base=c.arc_len[arc]/c.arc_base_time[arc]*3.6
         from ..tile_grid import distance
         for entry in entries:
@@ -226,12 +240,15 @@ class Matcher:
                 # A tiny endpoint overlap of a much longer closure may be
                 # junction spill. Do not invent a closure or certify it open.
                 if f.closed and (l<=1e-8 or r>=1-1e-8) and (r-l)*c.arc_len[arc]<3. and distance(p,q)>10.:
+                    spill=True
                     if not self._adjacent_closure(arc,f,l,r):uncertain=True
                     continue
                 # Reject this feature's ambiguous assignment, not a
                 # different, independently matched closure on the arc.
                 conflict=False
-                for e,_,_,d in self.network.car_index.radius(middle,12.):
+                nearby=tuple(self.network.car_index.radius(middle,12.))
+                if len(probes)<9:probes.append((middle,tuple(sorted(e for e,_,_,_ in nearby))))
+                for e,_,_,d in nearby:
                     if e==c.arc_edge[arc]:continue
                     if set(c.endpoints(e))&{c.arc_u[arc],c.arc_v[arc]}:continue
                     for other in c.arcs(e):
@@ -242,20 +259,23 @@ class Matcher:
                 elif f.relative is not None:rate=max(1.,1/max(.02,f.relative))
                 else:uncertain=True;continue
                 hits.append((l,r,rate))
-        if not hits:return self._remember(signature,Observation('ambiguous') if uncertain else Observation('unmonitored',1,1,1) if full else Observation('unknown'))
+        # A new junction neighbour may change spill attribution. Do not
+        # carry those observations across an append with new car edges.
+        dependencies=tuple(probes) if not spill and len(probes)<=8 and all(len(es)<=16 for _,es in probes) else None
+        if not hits:return self._remember(signature,Observation('ambiguous') if uncertain else Observation('unmonitored',1,1,1) if full else Observation('unknown'),generation,dependencies)
         cuts=sorted({0.,1.}|{x for l,r,_ in hits for x in (l,r)});pieces=[];has_gap=False
         for l,r in zip(cuts,cuts[1:]):
             rates={v for a,b,v in hits if a<=l and b>=r}
             if not rates:has_gap=True;continue
             rate=max(rates);pieces.append((l,r,rate,rate,rate))
         full=full and not uncertain
-        return self._remember(signature,Observation('vector_fallback' if full and has_gap else 'vector' if full else 'partial_vector',1,1,1 if full else inf,tuple(pieces)))
-    def _remember(self,key,value):
+        return self._remember(signature,Observation('vector_fallback' if full and has_gap else 'vector' if full else 'partial_vector',1,1,1 if full else inf,tuple(pieces)),generation,dependencies)
+    def _remember(self,key,value,generation,dependencies):
         # Bounded by entry count and interval complexity; never reuse an
         # observation after any required payload generation changes.
         capacity=self.limit//(4*1024)
         if capacity and len(value.pieces)<=8 and len(key[1])<=16:
-            self.observations[key]=value
+            self.observations[key]=(value,generation,dependencies)
             while len(self.observations)>capacity:self.observations.popitem(last=False)
         return value
 

@@ -453,3 +453,24 @@ def test_large_or_disabled_matcher_reuses_index_within_run(monkeypatch,cache_mib
     other=Matcher(n,cache_mib=0)
     other.observe(0,run)
     assert len(calls)==len(keys)
+
+
+def test_vector_match_append_reuses_only_unchanged_dependencies():
+    a,b=xy(0),xy(100)
+    elements=osm([a,b],[((1,2),{'oneway':'yes'})])
+    n=compile_network(elements);client=FakeClient();run=client.begin();m=Matcher.shared(n,client)
+    payload=(Feature((a,b),'residential',.5,18.,False),)
+    for k in m.tiles(0):run.snapshot['vector',k]=payload
+    first=m.observe(0,run);assert first.known
+    def extra(p,q,offset):
+        return [{'type':'node','id':offset,'lat':p[0],'lon':p[1]},
+                {'type':'node','id':offset+1,'lat':q[0],'lon':q[1]},
+                {'type':'way','id':offset+2,'nodes':[offset,offset+1],'tags':{'highway':'residential','oneway':'yes'}}]
+    far=compile_network(extra(xy(1000),xy(1100),1000),n)
+    assert Matcher.shared(far,client).observe(0,run) is first
+    close=compile_network(extra(xy(0,5),xy(100,5),2000),far)
+    changed=Matcher.shared(close,client).observe(0,run)
+    assert changed==Matcher(close).observe(0,run)
+    assert changed.state=='ambiguous'
+    for k in m.tiles(0):run.snapshot['vector',k]=()
+    assert Matcher.shared(close,client).observe(0,run).state=='unmonitored'

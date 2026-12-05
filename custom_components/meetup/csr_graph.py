@@ -436,5 +436,9 @@ def compile_network(elements,previous=None):
     ci=SpatialIndex(car,previous.car_index) if previous is not None and not shared_index else None
     network=CSRNetwork(walk,car,w2c,c2w,c2e,same,not any(i.startswith('conflicting_') or i=='missing_node' for i in issues),tuple(sorted(issues)),tuple(obstacles),wi,ci)
     network._raw_tables=tables
-    if previous is not None:network._walk_resume=getattr(previous,'_walk_resume',None)
+    if previous is not None:
+        network._walk_resume=getattr(previous,'_walk_resume',None)
+        cached=getattr(previous,'_traffic_matcher',None)
+        if cached is not None and previous.clean and network.clean:
+            network._traffic_matcher=(cached[0],cached[1].for_append(network))
     return network
