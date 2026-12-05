@@ -486,7 +486,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         potential_budget=min(250000,max(2048,int(span*8)))
         for src in sources:
             if (src.mode=='car' or src.mode=='taxi' and use_potential is True) and src.walking_mps not in potentials:
-                key=(target,src.walking_mps,potential_budget)
+                key=(target,src.walking_mps)
                 cache=getattr(network,'_potentials',None)
                 if cache is None:cache={};network._potentials=cache
                 if key not in cache:
