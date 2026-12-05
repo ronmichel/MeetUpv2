@@ -221,7 +221,7 @@ def outside_for_result(meta,result):
 
 
 def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=None,*,continuous=None):
-    fixed=target is not None
+    fixed=target is not None;static_proof=continuous is None
     free=tuple(r if s.mode=='car' else 0. for s,r in zip(sources,radii))
     air=physical_lower(sources,target,free);sealed=snap_covered(network,index,sources,target,coverage,radii)
     geo=geographic_frontier(sources,target,coverage,free,per_source=fixed)
@@ -251,7 +251,7 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
     loaded_times=continuous.individual_seconds if continuous else (0.,)*len(sources)
     interior=open_interior_lower(network,index,sources,target,free,fixed,cancel) if sealed and not physical_ready else zero
     from .solver import first_exit_lower
-    graph=first_exit_lower(network,index,sources,target,U,cancel=cancel,per_source=fixed,exit_scores=exit_scores,two_sided=fixed,forward=getattr(result,'forward',())) if sealed and not sufficient and not physical_ready else zero
+    graph=first_exit_lower(network,index,sources,target,U,cancel=cancel,per_source=fixed,exit_scores=exit_scores,two_sided=fixed,forward=getattr(result,'forward',()) if static_proof else ()) if sealed and not sufficient and not physical_ready else zero
     domain=closed_walk_lower(network,index,sources,coverage,free,cancel,horizon=U) if sealed and not fixed and not sufficient and not physical_ready else 0.
     # Conditional stable attachments and complete-way incidence only.
     if fixed:
