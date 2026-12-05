@@ -460,8 +460,9 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
     cache=(field_cache if field_cache is not None else getattr(network,'_free_fields',[])) if reuse else []
     fields=[];settled=0
     def partial(pieces,arc,l,r,total):
-        base,rows=pieces.get(arc,(total,()))
-        return interval_cost(base,rows,l,r)
+        if r<=l:return 0.
+        entry=pieces.get(arc)
+        return interval_cost(*entry,l,r) if entry is not None else (r-l)*total
     def rates(src,costs,e):
         if src.mode=='walking':
             d=walk.edge_len[e]/src.walking_mps;flags=walk.edge_flags[e]

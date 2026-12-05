@@ -65,7 +65,9 @@ class TrafficCostView:
                 self.pieces[a]=tuple((l,r,base*(lo,nom,hi)[pos]) for l,r,lo,nom,hi in o.pieces)
         self.faster=bool(faster)
     def cost(self,a,l=0.,r=1.):
-        return interval_cost(self.costs[a],self.pieces.get(a,()),l,r)
+        if r<=l:return 0.
+        pieces=self.pieces.get(a)
+        return interval_cost(self.costs[a],pieces,l,r) if pieces else (r-l)*self.costs[a]
     def complete(self,arcs):
         return all(a in self.known for a in arcs) if self.enabled else True
 
@@ -256,7 +258,8 @@ class Matcher:
                     if e==c.arc_edge[arc]:continue
                     if set(c.endpoints(e))&{c.arc_u[arc],c.arc_v[arc]}:continue
                     for other in c.arcs(e):
-                        if compatible(f,ROADS[c.arc_road[other]]) and _overlap(c.point(c.arc_u[other]),c.point(c.arc_v[other]),p,q):conflict=True
+                        if compatible(f,ROADS[c.arc_road[other]]) and _overlap(c.point(c.arc_u[other]),c.point(c.arc_v[other]),p,q):conflict=True;break
+                    if conflict:break
                 if conflict:uncertain=True;continue
                 if f.closed:rate=inf
                 elif f.absolute is not None:rate=max(.75 if c.arc_flags[arc]&UNRESTRICTED else 1.,base/max(1.,f.absolute))
@@ -300,7 +303,8 @@ def _green(r,g,b,a):
 def raster_candidate(network,arc):
     # Raster cannot distinguish two directions on the same road. Keep
     # that case in the vector queue rather than certify both from a pixel.
-    return len(tuple(network.car.arcs(network.car.arc_edge[arc])))==1
+    c=network.car;e=c.arc_edge[arc]
+    return c.edge_arc_offsets[e+1]-c.edge_arc_offsets[e]==1
 
 
 def _competing_road(network,arc,p,radius):
