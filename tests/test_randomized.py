@@ -137,3 +137,31 @@ def test_dense_verified_subgraph_agrees_with_general_upper_solver(seed):
     if actual:
         assert actual.seconds==pytest.approx(expected.seconds,abs=1e-6)
         assert all(view.complete(r.arcs) for r in actual.routes[:2])
+
+
+@pytest.mark.parametrize('seed',range(30))
+def test_dense_traffic_field_repairs_increases_decreases_and_root_costs(seed):
+    from custom_components.meetup.solver import _simple_free
+    from custom_components.meetup.traffic.matching import TrafficCostView,Observation
+    from custom_components.meetup.tile_grid import interpolate
+    rng=random.Random(seed+11950);side=6;points=[xy(j*100,i*100) for i in range(side) for j in range(side)]
+    ways=[((i*side+j+1,b),{'maxspeed':str(rng.choice((30,60)))}) for i in range(side) for j in range(side)
+          for b in ([i*side+j+2] if j+1<side else [])+([i*side+j+side+1] if i+1<side else [])]
+    n=compile_network(osm(points,ways));g=ConnectorGuard(n)
+    sources=tuple(make_source(n,g,interpolate(points[a-1],points[b-1],.37),'car',1.4,1.,0.)
+                  for a,b in (ways[0][0],ways[-1][0],rng.choice(ways)[0]))
+    changes=set(n.car.arcs(sources[0].roots[0].edge))|set(rng.sample(range(len(n.car.arc_edge)),8))
+    for phase in range(4):
+        view=TrafficCostView(n.car,{a:Observation('vector',1.,1.,1.,((.13,.91,r,r,r),)) for a in changes
+                                  if (r:=rng.choice((1.,1.5,2.,4.)))!=1.})
+        cached=_simple_free(n,sources,(view,)*3,None,None,True)
+        fresh=_simple_free(n,sources,(view,)*3,None,None,False)
+        reference=solve(n,sources,cost_views=(view,)*3,geometric=False,use_grid=False,reuse=False)
+        assert cached and fresh and reference
+        assert cached.seconds==pytest.approx(fresh.seconds,abs=1e-6)
+        assert cached.seconds==pytest.approx(reference.seconds,abs=1e-6)
+        for field in n._free_fields[-3:]:
+            assert all(t>=0 for t in field[2])
+        for route in cached.routes:
+            if route.steps:assert distance(route.steps[-1][2],cached.point)<1e-5
+            assert all(distance(a[2],b[1])<1e-5 for a,b in zip(route.steps,route.steps[1:]))

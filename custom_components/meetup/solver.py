@@ -441,7 +441,7 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
     complete distances after another GPS position moves, without retaining
     virtual split states or repeating the minimax search for that person.
     """
-    from .csr_graph import FWD,BWD
+    from .csr_graph import FWD,BWD,row
     car=network.car;walk=network.walk;g=walk if any(s.mode=='walking' for s in sources) else car
     directions=getattr(car,'_free_directions',None)
     if directions is None:
@@ -471,7 +471,7 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
                 (costs[bwd[e]],bwd[e]) if bwd[e]>=0 else (inf,None))
     # Full arc distances are integrated once. Only genuinely nonuniform
     # finite intervals require extra breakpoints for continuous meetings.
-    cost_vectors={};profiles=[]
+    cost_vectors={};profiles=[];changes={}
     for src,view in zip(sources,views):
         if cancel:cancel()
         costs=None;pieces={}
@@ -492,12 +492,11 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
         hit=next((x for x in cache if x[0]==key and (x[1] is costs or x[1]==costs) and x[6]==pieces),None)
         if hit is not None:
             cache.remove(hit);cache.append(hit);fields.append(hit);continue
-        d=array('d',[inf])*len(g.osm_id);pred=array('i',[-1])*len(d);seeds={};roots=defaultdict(list);heap=[]
+        seeds={};roots=defaultdict(list);heap=[];initial={}
         def seed(n,t,k,arc,f):
-            if t<d[n]:d[n]=t;seeds[n]=(k,arc,f);heappush(heap,(t,n))
+            if t<initial.get(n,(inf,))[0]:initial[n]=(t,k,arc,f)
         upper=src.mode=='car' and view is not None and view.enabled and view.kind=='upper'
         def verified_node(n):
-            from .csr_graph import row
             return not upper or any(isfinite(costs[a]) for a in car.outgoing(n)) or any(isfinite(costs[a]) for a in row(car.node_in_offsets,car.node_in_arcs,n))
         for k,root in enumerate(src.roots):
             e=root.edge;f=root.fraction;u,v=g.endpoints(e);roots[e].append((k,root))
@@ -509,6 +508,45 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
                 (a,af),(b,ab)=rates(src,costs,e)
                 if isfinite(a):seed(v,root.seconds+partial(costs,pieces,af,f,1.,a),k,af,1.)
                 if isfinite(b):seed(u,root.seconds+partial(costs,pieces,ab,1-f,1.,b),k,ab,0.)
+        # A previous shortest-path tree remains a collection of real
+        # paths. Repair increased tree arcs and changed root seeds; then
+        # propagate decreases. Only finite full-arc graphs share fields.
+        prior=next((x for x in reversed(cache) if x[0]==key and x[1] is not None),None) if src.mode=='car' and not upper else None
+        changed=()
+        if prior is not None:
+            pair=(id(prior[1]),id(costs))
+            if pair not in changes:
+                changes[pair]=tuple(a for a,(old,new) in enumerate(zip(prior[1],costs)) if old!=new)
+            changed=changes[pair]
+            if len(changed)>len(costs)//10:prior=None
+        if prior is None:
+            d=array('d',[inf])*len(g.osm_id);pred=array('i',[-1])*len(d)
+        else:
+            d=array('d',prior[2]);pred=array('i',prior[3]);seeds=dict(prior[4])
+            invalid={car.arc_v[a] for a in changed if costs[a]>prior[1][a] and pred[car.arc_v[a]]==a}
+            invalid.update(n for n in seeds if pred[n]<0 and d[n]<initial.get(n,(inf,))[0])
+            stack=list(invalid)
+            while stack:
+                n=stack.pop()
+                if cancel and len(stack)%256==0:cancel()
+                for a in car.outgoing(n):
+                    v=car.arc_v[a]
+                    if pred[v]==a and v not in invalid:invalid.add(v);stack.append(v)
+            for n in invalid:d[n]=inf;pred[n]=-1;seeds.pop(n,None)
+            for n in invalid:
+                for a in row(car.node_in_offsets,car.node_in_arcs,n):
+                    u=car.arc_u[a]
+                    if u in invalid:continue
+                    nd=d[u]+costs[a]
+                    if nd<d[n]:d[n]=nd;pred[n]=a
+                if isfinite(d[n]):heappush(heap,(d[n],n))
+            for a in changed:
+                if costs[a]>=prior[1][a]:continue
+                v=car.arc_v[a];nd=d[car.arc_u[a]]+costs[a]
+                if nd<d[v]:d[v]=nd;pred[v]=a;heappush(heap,(nd,v))
+        for n,(t,k,arc,f) in initial.items():
+            if t<d[n]:
+                d[n]=t;pred[n]=-1;seeds[n]=(k,arc,f);heappush(heap,(t,n))
         while heap:
             t,n=heappop(heap)
             if t!=d[n]:continue
