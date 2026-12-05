@@ -3,7 +3,7 @@ from array import array
 from dataclasses import dataclass
 from math import isfinite
 from itertools import chain
-from functools import lru_cache
+from functools import cached_property,lru_cache
 from .tile_grid import CAR_CAP,R,distance,project,vector
 
 FWD,BWD,STOP,GPS,UNRESTRICTED=1,2,4,8,16
@@ -142,6 +142,8 @@ class CarCSR:
     def turns(self,a):return row(self.turn_offsets,self.turn_targets,a)
     def reverse_turns(self,a):return row(self.turn_rev_offsets,self.turn_rev_targets,a)
     def arcs(self,e):return row(self.edge_arc_offsets,self.edge_arcs,e)
+    @cached_property
+    def max_speed(self):return max((d/t for d,t in zip(self.arc_len,self.arc_base_time)),default=0.)
 
 class SpatialIndex:
     """Flat BVH arrays; the complete index is included in binary snapshots."""

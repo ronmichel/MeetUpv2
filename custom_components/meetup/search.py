@@ -6,13 +6,13 @@ from time import monotonic
 from functools import lru_cache
 from .tile_grid import Coverage,SAFETY,R,point_tile,tile_bbox,tile_area,distance,corridor
 from .tiles import records_key
-from .csr_graph import compile_network,routing_element,STOP
+from .csr_graph import compile_network,routing_element
 from .connector import ConnectorGuard
 from .snapping import make_source,walking_component,recovery_walk_roots,SnapError
 from .zone_approach import prepare_target
 from .solver import solve,preferred_free
 from .bounds import OpenIndex,proof,outside_for_result,sealed_unreachable
-from .traffic.scheduler import evaluate,TrafficSession,TrafficTimeLimit,recover_blocked
+from .traffic.scheduler import evaluate,TrafficSession,TrafficTimeLimit,recover_blocked,verified_route
 from .uncertainty import estimate,unavailable,exact_target
 from .traffic.matching import TrafficCostView,Matcher
 from .proximity import classify,nearby_groups
@@ -374,12 +374,11 @@ class SearchEngine:
                     upper=TrafficCostView(self.network.car,traffic.observations,'upper')
                     # Same finite traversals and a legal final stop are a
                     # real pessimistic witness; do not route them twice.
-                    if all(not f or r.arcs and self.network.car.arc_flags[r.arcs[-1]]&STOP and
-                           all(v.costs[a]==upper.costs[a] and v.pieces.get(a)==upper.pieces.get(a) for a in r.arcs)
-                           for f,v,r in zip(enabled,views,candidate.routes)):
+                    upper_views=tuple(upper if f else None for f in enabled)
+                    if all(not f or r.arcs for f,r in zip(enabled,candidate.routes)) and verified_route(self.network,candidate,views,upper_views):
                         upper_candidate=candidate
                     else:
-                        upper_candidate=solve(self.network,sources,goal,cost_views=tuple(upper if f else None for f in enabled),cancel=cancel,max_seconds=hold_limit,use_potential=False)
+                        upper_candidate=solve(self.network,sources,goal,cost_views=upper_views,cancel=cancel,max_seconds=hold_limit,use_potential=False)
                 witness=upper_candidate if traffic else candidate
                 if candidate is not None and witness is not None and candidate.seconds<=result.seconds+tolerance+1e-8 and (not meta['conditional_map_within_tolerance'] or witness.seconds<=meta['conditional_lower_seconds']+tolerance+1e-8):
                     result=candidate;held=True

@@ -808,10 +808,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     # A tighter loaded-network speed is safe for exact local routing.
     # Keep physical-cap priorities whenever a boundary prefix is needed.
     if any(src.mode!='walking' for src in sources) and (proof_index is None or not (proof_index.car or proof_index.walk)):
-        vmax=getattr(network.car,'_loaded_speed',None)
-        if vmax is None:
-            vmax=max((d/t for d,t in zip(network.car.arc_len,network.car.arc_base_time)),default=0.)
-            network.car._loaded_speed=vmax
+        vmax=network.car.max_speed
         def local_cap(src,view,cap):
             if src.mode=='walking':return cap
             if view is not None and view.kind=='upper' and view.enabled:
@@ -1306,8 +1303,7 @@ class _CarReverse:
         if required and self.rank is None and len(self.overlay.network.car.arc_edge)>=1000:
             # Keep one consistent potential for the lifetime of this resumable field.
             o=self.overlay;c=o.network.car;points=[a.point for s in sources for a in s.roots];center=points[0]
-            radius=max(distance(center,p) for p in points);cap=getattr(c,'_loaded_speed',None)
-            if cap is None:cap=c._loaded_speed=max((d/t for d,t in zip(c.arc_len,c.arc_base_time)),default=CAR_CAP)
+            radius=max(distance(center,p) for p in points);cap=c.max_speed
             if self.view is not None and self.view.faster:cap/=.75
             h={}
             def rank(a):

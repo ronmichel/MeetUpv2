@@ -38,9 +38,21 @@ class TrafficSession:
     started:float|None=None
     failure:str|None=None
 
+    def remaining(self,time_budget=15.):
+        return time_budget if self.started is None else time_budget-(monotonic()-self.started)
+
     def check(self,cancel=None,time_budget=15.):
         if cancel:cancel()
-        if self.started is not None and monotonic()-self.started>=time_budget:raise TrafficTimeLimit
+        if self.remaining(time_budget)<=0:raise TrafficTimeLimit
+
+
+def verified_route(network,result,nominal,pessimistic):
+    # A non-stoppable arrival may rely on a finite legal outgoing
+    # arc that is not part of the driven witness. Re-solve that case.
+    return result is not None and result.group_lower is None and all(
+        v is None or (not r.arcs or network.car.arc_flags[r.arcs[-1]]&STOP) and u.complete(r.arcs)
+        and all(v.cost(a)==u.cost(a) and v.pieces.get(a)==u.pieces.get(a) for a in r.arcs)
+        for v,u,r in zip(nominal,pessimistic,result.routes))
 
 
 def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_only=False,cancel=None,max_requests=20,time_budget=15.,session=None,coverage=None):
@@ -48,7 +60,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
     session=session or TrafficSession(client.begin())
     run=session.run
     if session.started is None:session.started=monotonic()
-    start=session.started;timed_out=False
+    timed_out=False
     def check():session.check(cancel,time_budget)
     # Arc IDs are generation-local. Rematch the pinned tile payloads after
     # an OSM expansion; never carry old arc observations onto a new CSR.
@@ -62,9 +74,11 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
     strict_fixed=target is not None and not target.meeting_only and any(s.mode=='car' for s in sources)
     static_arcs={a for f,r in zip(flags,static.routes) if f for a in r.arcs}
     def evidence(src,route):
-        # Positive driven intervals already support their own boarding and
-        # alighting. A zero-drive free meeting still needs stop evidence.
-        arcs=set(route.arcs)
+        # An arrival on a non-stoppable arc needs a legal outgoing stop.
+        driven=route.arcs;arcs=set(driven);c=network.car
+        if driven and not c.arc_flags[driven[-1]]&STOP:
+            arcs.update(a for a in c.turns(driven[-1]) if c.arc_flags[a]&STOP)
+        # A zero-drive free meeting still needs stop evidence.
         if target is None and not arcs and src.mode in ('car','taxi'):
             for a in src.roots:
                 if a.graph!='car':continue
@@ -90,13 +104,6 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         if (strict_fixed or v.kind!='upper') and not finite_domain(v):return False
         return all(v.costs[a]==network.car.arc_base_time[a] and
                    all(rate==v.costs[a] for _,_,rate in v.pieces.get(a,())) for a in static_arcs)
-    def verified_route(result,nominal,pessimistic):
-        # A non-stoppable arrival may rely on a finite legal outgoing
-        # arc that is not part of the driven witness. Re-solve that case.
-        return result is not None and result.group_lower is None and all(
-            v is None or (not r.arcs or network.car.arc_flags[r.arcs[-1]]&STOP) and u.complete(r.arcs)
-            and all(v.cost(a)==u.cost(a) and v.pieces.get(a)==u.pieces.get(a) for a in r.arcs)
-            for v,u,r in zip(nominal,pessimistic,result.routes))
     # A new refresh pins fresh tile payloads. Reuse an exact solve only
     # after rematching its entire previously observed arc set.
     memo_key=(tuple(sources),target,tuple(flags),static,tolerance,matcher.strategy,matcher.zoom)
@@ -152,12 +159,12 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
                 # Never move a strict-car park point merely because traffic is
                 # unknown in the pessimistic view. Verify that same destination.
                 reference=tuple(replace(p,nodes=(n,)) if p is not None else None for p,n in zip(nom.parkings,nom.parked_nodes)) if nom else None
-                verified=reference and verified_route(nom,nv,uv) and all(not f or s.mode!='car' or r.arcs for f,s,r in zip(flags,sources,nom.routes))
+                verified=reference and verified_route(network,nom,nv,uv) and all(not f or s.mode!='car' or r.arcs for f,s,r in zip(flags,sources,nom.routes))
                 up=replace(nom,parkings=reference,forward=()) if verified else route(uv,parking_reference=reference) if reference else None
             else:
                 # A fully verified nominal optimum is also an upper optimum if
                 # every used arc has identical pessimistic cost.
-                verified=verified_route(nom,nv,uv) and not zero_stop(nom)
+                verified=verified_route(network,nom,nv,uv) and not zero_stop(nom)
                 if verified:up=nom
                 elif lo is not None and same_costs(lv,uv) and not zero_stop(lo):up=lo
                 elif same_costs(nv,uv) and not zero_stop(nom):up=nom
@@ -202,7 +209,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         for kind,k in sorted(needed,key=lambda k:(k[1] not in session.preferred,-needed[k],k))[:min(3,max_requests-run.requests)]:
             if cancel:cancel()
             try:
-                remaining=time_budget-(monotonic()-start)
+                remaining=session.remaining(time_budget)
                 if remaining<=0:raise FetchDeferred('time_limit')
                 session.attempted.add((kind,k))
                 mark('traffic_fetch')
@@ -223,7 +230,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
     # Refresh expired previous-witness tiles only if the new static
     # witness also needs them. Use the same session, request and time cap.
     warm_failure=None
-    if not session.prefetched and session.preferred and not cache_only and run.requests<max_requests and monotonic()-start<time_budget:
+    if not session.prefetched and session.preferred and not cache_only and run.requests<max_requests and session.remaining(time_budget)>0:
         session.prefetched=True
         warm={k:v for k,v in needs(static).items() if k[1] in session.preferred}
         if warm:warm_failure=acquire(warm)
@@ -233,7 +240,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
     # Evaluate observations lazily only for actual lower/nominal witnesses.
     while True:
         if cancel:cancel()
-        if lower is not None and monotonic()-start>=time_budget:reason='time_limit';break
+        if lower is not None and session.remaining(time_budget)<=0:reason='time_limit';break
         observe(arcs_of(lower or static)-observations.keys())
         lower,nominal,upper,nominal_views=solve_views()
         if timed_out:break
@@ -248,7 +255,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
                 for k,v in needs(witness).items():needed[k]=max(needed.get(k,0.),v)
         if not needed:reason=session.failure or 'unobserved_or_ambiguous_path';break
         if warm_failure and (warm_failure!='request_budget' or strategy not in ('hybrid','raster_first')):reason=warm_failure;break
-        if monotonic()-start>=time_budget:reason='time_limit';break
+        if session.remaining(time_budget)<=0:reason='time_limit';break
         if run.requests>=max_requests:reason='refresh_limit';break
         reason=acquire(needed)
         if reason and (reason!='request_budget' or strategy not in ('hybrid','raster_first')):break
@@ -272,7 +279,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
     alternative_gap=0.
     if incomplete and target is not None and upper is not None and lower is not None and upper.seconds-lower.seconds<=tolerance+1e-8:
         uv=views('upper')
-        if verified_route(upper,nominal_views,uv):
+        if verified_route(network,upper,nominal_views,uv):
             alternative_gap=max(0.,upper.seconds-lower.seconds)
             nominal=upper;incomplete=False;reason='local_within_tolerance'
     if reason=='time_limit' and nominal and lower and upper and not incomplete and lower.seconds-1e-8<=nominal.seconds<=upper.seconds+1e-8 and upper.seconds-lower.seconds<=tolerance+1e-8:
@@ -313,7 +320,7 @@ def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,sessi
         for k in sorted(keys):
             if cancel:cancel()
             if session.run.get('vector',k) is not None or ('vector',k) in session.attempted:continue
-            remaining=time_budget-(monotonic()-session.started) if session.started is not None else time_budget
+            remaining=session.remaining(time_budget)
             if session.run.requests>=max_requests or remaining<=0 or 'vector' in session.exhausted or session.failure and session.failure!='request_budget':return
             session.attempted.add(('vector',k))
             try:client.fetch(session.run,'vector',k,timeout=min(8.,remaining),cache_only=cache_only)
