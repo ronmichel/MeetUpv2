@@ -476,3 +476,19 @@ def test_walk_horizon_seals_open_component_and_bounds_other_first_exit():
     domains.clear()
     closed_walk_lower(n,index,starts,coverage,(0.,0.),horizon=1100.,domains=domains)
     assert not domains
+
+
+def test_fixed_car_forward_prefix_seeds_open_walking_suffix():
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.solver import first_exit_lower
+    p=[xy(0),xy(100),xy(200),xy(100,30)]
+    n=compile_network(osm(p,[((1,2,3),{}),((2,4),{'highway':'footway'})]))
+    starts=(src(n,p[0],'car',1.),)
+    target=prepare_target(n,ConnectorGuard(n),p[2],1.)
+    index=OpenIndex((n.walk.osm_id.index(4),),(n.car.osm_id.index(2),))
+    r=solve(n,starts,target,proof_index=index,use_potential=False)
+    assert r and r.forward[-1][0] is not None
+    assert r.forward[-2][0][2]
+    cold=first_exit_lower(n,index,starts,target,r.seconds,two_sided=True)
+    reused=first_exit_lower(n,index,starts,target,r.seconds,two_sided=True,forward=r.forward)
+    assert cold<=reused+1e-6 and reused<=r.seconds+1e-6

@@ -184,46 +184,40 @@ def _meeting_exit(sources,caps,i,t,p):
 
 
 def _forward_exits(network,overlay,labels,sources,views,index,U,cancel,*,target=None,routes=(),potential=False):
-    """Reuse complete useful free-meeting prefixes, not tentative cutoffs.
-
-    For any prefix of a route improving U, the main solver's geometric
-    priority is <= U (stable roots and physical speed caps). Such a prefix
-    was explored. Walking and static strict Car therefore need no second
-    forward traversal. Taxi's finite transfers/grid and fixed-target
-    parking/reverse potentials require the separate relaxed proof.
-    """
+    """Reuse prefixes explored under a physical (not loaded-only) horizon."""
     caps=speed_caps(sources);opened=set(index.car);out=[];prefixes=[]
     for i,(src,lab,view) in enumerate(zip(sources,labels,views)):
-        first=[];prefixes.append(first)
-        # A loaded-only target potential can prune a prefix that would
-        # improve through unseen roads. Only physical A* is reusable.
-        if target is not None and (src.mode!='car' or potential or index.walk):
+        first={};seeds={};prefixes.append((first,seeds))
+        H=routes[i].seconds if target is not None else U
+        if target is not None and (src.mode!='car' or potential):
             out.append(None);continue
         if src.mode=='walking':
             arrivals=((network.walk.point(n),lab.times[lab.state(ACCESS,n)]) for n in index.walk)
         elif src.mode=='car' and view is None and not network.car.unrestricted and not network.issues:
             def car_arrivals():
-                for j,state in enumerate(lab.prev):
+                from itertools import chain
+                rows=chain(((overlay.arc(state)[2],lab.times[state]) for state in lab.prev),
+                           ((overlay.node(a),a.seconds) for a in src.roots))
+                for j,(n,t) in enumerate(rows):
                     if cancel and j%256==0:cancel()
-                    n=overlay.arc(state)[2]
-                    if n in opened:yield network.car.point(n),lab.times[state]
-                for a in src.roots:
-                    n=overlay.node(a)
-                    if n in opened:yield a.point,a.seconds
+                    if t>=H:continue
+                    if target is not None and index.walk:
+                        w=overlay.other('car',n)
+                        if w>=0:seeds[w]=min(seeds.get(w,inf),t)
+                    if n in opened:yield network.car.point(n),t
             arrivals=car_arrivals()
         else:out.append(None);continue
-        if not (index.walk if src.mode=='walking' else index.car):
+        if not (index.walk if src.mode=='walking' else index.car or target is not None and index.walk):
             out.append(inf);continue
-        best=routes[i].seconds if target is not None else U
-        H=best
+        best=H
         for j,(p,t) in enumerate(arrivals):
             if cancel and j%256==0:cancel()
             if t>=H:continue
             f=_meeting_exit(sources,caps,i,t,p) if target is None else t+distance(p,target.point)*(1-1e-9)/caps[i]
-            if f<H:first.append((p,t))
+            if f<H:first[p]=min(first.get(p,inf),t)
             best=min(best,f)
         out.append(best)
-    return weakref(network),tuple(sources),index,target,U,tuple((r.seconds,tuple(p)) for r,p in zip(routes,prefixes)),tuple(out)
+    return weakref(network),tuple(sources),index,target,U,tuple((r.seconds,tuple(p.items()),tuple(w.items())) for r,(p,w) in zip(routes,prefixes)),tuple(out)
 
 
 def first_exit_lower(network,index,sources,target,U,*,max_visits=None,cancel=None,per_source=False,exit_scores=None,two_sided=False,forward=(),domains=()):
@@ -258,38 +252,42 @@ def first_exit_lower(network,index,sources,target,U,*,max_visits=None,cancel=Non
             for cell in {point_tile((p[0]+a,p[1]+b)) for a in (-2e-6,2e-6) for b in (-2e-6,2e-6)}:
                 if cell in exit_scores:exit_scores[cell][i]=min(exit_scores[cell][i],f)
     for i,src in enumerate(sources):
-        if reused and reused[i] is not None:
-            best=reused[i]
-            if target is not None:
-                # The stored prefix horizon is only the individual's
-                # loaded optimum. Cap the two-sided proof at that horizon.
-                H,first=prefixes[i];H=min(H,U)
-                for p,t in first:rank(i,p,t+distance(p,target.point)*(1-1e-9)/caps[i])
+        use_prefix=bool(reused and reused[i] is not None)
+        H=U;best=U;first=[];seeds=()
+        if use_prefix:
+            best=reused[i];old_H,first,seeds=prefixes[i]
+            if target is None:
+                if domains and best<U:
+                    domain_bound=min((max(_meeting_exit(sources,caps,i,t,p),t+domain_distance(p,domains)/caps[i]) for p,t in first),default=U)
+                    best=max(best,min(U,domain_bound))
+                results.append(best);continue
+            H=min(old_H,U);first=list(first)
+            for p,t in first:rank(i,p,t+distance(p,target.point)*(1-1e-9)/caps[i])
+            if not seeds:
                 if two_sided and best<H:best=pair_bound(src,first,best,H,True)
-            elif domains and best<U:
-                H,first=prefixes[i]
-                domain_bound=min((max(_meeting_exit(sources,caps,i,t,p),t+domain_distance(p,domains)/caps[i]) for p,t in first),default=U)
-                best=max(best,min(U,domain_bound))
-            results.append(best);continue
+                results.append(best);continue
         allow_walk=src.mode!='car' or target is not None
         allow_car=src.mode!='walking'
         if not (allow_walk and index.walk or allow_car and index.car):
             results.append(inf);continue
-        labels=array('d',[inf])*(size if allow_car else nw);heap=[];best=U;visits=0;first=[];complete=True
+        labels=array('d',[inf])*(size if allow_car and not use_prefix else nw);heap=[];visits=0;complete=True
         walk_cap=caps[i] if src.mode=='taxi' else src.walking_mps;collect=exit_scores is not None or two_sided
         def offer(kind,n,t):
             k=n if kind=='walk' else nw+n
-            if t>=labels[k] or t>=U+EPS:return
+            if t>=labels[k] or t>=H+EPS:return
             f=t
             if air is not None:
                 if air[k]<0:air[k]=distance(overlay.point(kind,n),target.point)*(1-1e-9)
                 f+=air[k]/(walk_cap if kind=='walk' else caps[i])
-            if f<(U if collect else best)+EPS:labels[k]=t;heappush(heap,(f,t,k))
-        for a in src.roots:offer(a.graph,overlay.node(a),a.seconds)
+            if f<(H if collect else best)+EPS:labels[k]=t;heappush(heap,(f,t,k))
+        if use_prefix:
+            for n,t in seeds:offer('walk',n,t)
+        else:
+            for a in src.roots:offer(a.graph,overlay.node(a),a.seconds)
         while heap:
             f,t,k=heappop(heap)
             if t!=labels[k]:continue
-            if f>=(U if collect else best):break
+            if f>=(H if collect else best):break
             if visits>=max_visits:best=min(best,f);complete=False;break
             visits+=1
             if cancel and visits%128==0:cancel()
@@ -319,10 +317,10 @@ def first_exit_lower(network,index,sources,target,U,*,max_visits=None,cancel=Non
                 if allow_walk:
                     j=overlay.other(kind,n)
                     if j>=0:offer('walk',j,t)
-        if two_sided and target is not None and complete and best<U:
+        if two_sided and target is not None and complete and best<H:
             # Reverse relaxation includes every legal suffix, even if its
             # transfer/turn state differs from the forward prefix.
-            best=pair_bound(src,first,best,U,allow_car)
+            best=pair_bound(src,first,best,H,allow_car)
         results.append(best)
     return tuple(results) if per_source else min(results,default=inf)
 
