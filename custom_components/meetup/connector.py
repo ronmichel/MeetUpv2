@@ -19,17 +19,21 @@ def intersects(a,b,c,d):
 
 
 class _ObstacleGraph:
-    def __init__(self,segments):
-        self.segments=segments;self.edge_len=tuple(distance(a,b) for a,b in segments)
+    def __init__(self,segments,previous=None):
+        self.segments=segments;lengths=previous.edge_len if previous is not None else ()
+        self.edge_len=lengths+tuple(distance(a,b) for a,b in segments[len(lengths):])
     def endpoints(self,e):return 2*e,2*e+1
     def point(self,n):return self.segments[n//2][n%2]
 
 
 class ConnectorGuard:
-    def __init__(self,network):
-        self.segments=network.obstacles;self.index=SpatialIndex(_ObstacleGraph(self.segments))
+    def __init__(self,network,previous=None):
+        self.segments=network.obstacles;self.index=None;self._previous=previous.index if previous is not None else None
     def permits(self,a,b):
+        if not self.segments:return True
         length=distance(a,b)
         if length<=1e-7:return True
+        if self.index is None:
+            self.index=SpatialIndex(_ObstacleGraph(self.segments,self._previous.graph if self._previous else None),self._previous);self._previous=None
         mid=interpolate(a,b,.5)
-        return not any(intersects(a,b,*self.segments[e]) for e,*_ in self.index.radius(mid,length/2+1e-4))
+        return not any(intersects(a,b,*self.segments[e]) for e in self.index.candidates(mid,length/2+1e-4))

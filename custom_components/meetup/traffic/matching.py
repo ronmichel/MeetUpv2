@@ -1,8 +1,10 @@
 """Evidence and interval cost vectors. Unknown is never a verified upper."""
 from array import array
-from collections import OrderedDict
+from collections import OrderedDict,defaultdict
 from dataclasses import dataclass
-from math import inf,isfinite
+from math import inf,isfinite,ceil,cos,radians,degrees,hypot,floor,asinh,tan,pi
+from ..csr_graph import ROADS,UNRESTRICTED,row
+from ..tile_grid import R,point_tile,interpolate,distance
 
 KNOWN={'vector','vector_fallback','unmonitored','raster_green'}
 
@@ -27,6 +29,18 @@ class Observation:
     def known(self):return self.state in KNOWN or self.state=='closed' or self.state=='ambiguous' and isfinite(self.hi)
 
 
+def interval_cost(base,pieces,l,r):
+    if r<=l:return 0.
+    cursor=l;total=0.
+    for x,y,rate in pieces:
+        x=max(l,x);y=min(r,y)
+        if y<=x:continue
+        if x>cursor:total+=(x-cursor)*base
+        total+=(y-x)*rate;cursor=y
+    if cursor<r:total+=(r-cursor)*base
+    return total
+
+
 class TrafficCostView:
     """Dense full-arc costs plus sparse exact interval overrides."""
     def __init__(self,car,observations=None,kind='nominal',*,enabled=True):
@@ -35,7 +49,6 @@ class TrafficCostView:
         self.costs=array('d',[inf])*len(car.arc_base_time) if enabled and kind=='upper' else array('d',car.arc_base_time)
         self.faster=False
         if not enabled:return
-        from ..csr_graph import UNRESTRICTED
         faster=set()
         if kind=='lower':
             for a in getattr(car,'unrestricted',()):self.costs[a]=car.arc_base_time[a]*.75;faster.add(a)
@@ -54,22 +67,14 @@ class TrafficCostView:
         self.faster=bool(faster)
     def cost(self,a,l=0.,r=1.):
         if r<=l:return 0.
-        cursor=l;total=0.
-        for x,y,rate in self.pieces.get(a,()):
-            x=max(l,x);y=min(r,y)
-            if y<=x:continue
-            if x>cursor:total+=(x-cursor)*self.costs[a]
-            total+=(y-x)*rate;cursor=y
-        if cursor<r:total+=(r-cursor)*self.costs[a]
-        return total
+        pieces=self.pieces.get(a)
+        return interval_cost(self.costs[a],pieces,l,r) if pieces else (r-l)*self.costs[a]
     def complete(self,arcs):
         return all(a in self.known for a in arcs) if self.enabled else True
 
 
 def segment_tiles(a,b,halo=20.,zoom=13):
     """Conservative tile set, including possible seam observations."""
-    from math import ceil,cos,radians,degrees
-    from ..tile_grid import R,point_tile,interpolate,distance
     N=1<<zoom
     count=max(1,ceil(distance(a,b)/1000));out=set()
     for i in range(count):
@@ -93,8 +98,6 @@ def _overlap(a,b,c,d,limit=12.):
     This is evidence matching, not a proof of legal connectivity. Long
     curved or polar segments remain ambiguous instead of invented matches.
     """
-    from math import cos,radians,hypot
-    from ..tile_grid import R,distance
     length=distance(a,b)
     if length>10000 or abs(a[0])>80:return None
     scale=R*cos(radians(a[0]));y=R
@@ -115,8 +118,6 @@ def _overlap(a,b,c,d,limit=12.):
 
 def _cells(a,b,halo=0.,limit=4096):
     """Conservative ~110 m angular grid for the local tangent matcher."""
-    from math import floor,cos,radians,degrees
-    from ..tile_grid import R
     d=degrees(halo/R)
     lon_pad=d/max(.001,cos(radians(min(89.999,max(abs(a[0]),abs(b[0]))+d))))
     lon=a[1]+(b[1]-a[1]+180)%360-180
@@ -128,7 +129,6 @@ def _cells(a,b,halo=0.,limit=4096):
 
 class _SegmentIndex:
     def __init__(self,features):
-        from collections import defaultdict
         self.rows=[];self.cells=defaultdict(list);self.large=[]
         for f in features:
             for p,q in zip(f.points,f.points[1:]):
@@ -156,6 +156,12 @@ class Matcher:
         if cached is None or cached[0]!=key:
             cached=(key,cls(network,*key));network._traffic_matcher=cached
         return cached[1]
+    def for_append(self,network):
+        """Only called by the conflict-checked append compiler; old arc IDs survive."""
+        other=Matcher(network,self.zoom,self.strategy,self.limit/(1024*1024))
+        other.required=self.required.copy();other.indices=self.indices.copy();other.size=self.size
+        other.observations=self.observations.copy()
+        return other
     def _index(self,key,features,run):
         # The pinned run owns temporary indices, even if the persistent
         # geometry cache is disabled or cannot fit this payload.
@@ -187,7 +193,6 @@ class Matcher:
         return cached
     def _adjacent_closure(self,arc,feature,l,r):
         """Suppress only proven junction spill from the same feature."""
-        from ..csr_graph import ROADS,row
         c=self.network.car
         nodes=[]
         if l<=1e-8:nodes.append(c.arc_u[arc])
@@ -203,8 +208,6 @@ class Matcher:
         return False
 
     def observe(self,arc,run):
-        from ..csr_graph import ROADS,UNRESTRICTED
-        from ..tile_grid import interpolate
         c=self.network.car;a,b=c.point(c.arc_u[arc]),c.point(c.arc_v[arc]);road=ROADS[c.arc_road[arc]]
         required=sorted(self.tiles(arc));payload=[run.get('vector',k) for k in required];full=all(p is not None for p in payload)
         if not any(p is not None for p in payload):
@@ -213,9 +216,16 @@ class Matcher:
         entries=[self._index(k,f,run) if f is not None else None for k,f in zip(required,payload)]
         signature=(arc,tuple(e[2] if e else 0 for e in entries))
         cached=self.observations.pop(signature,None)
-        if cached is not None:self.observations[signature]=cached;return cached
+        generation=len(c.edge_len)
+        if cached is not None:
+            value,old_generation,probes=cached
+            if generation==old_generation or probes is not None and all(
+                tuple(sorted(e for e,_,_,_ in self.network.car_index.radius(p,12.)))==edges for p,edges in probes
+            ):
+                self.observations[signature]=(value,generation,probes)
+                return value
+        probes=[];spill=False
         hits=[];uncertain=False;base=c.arc_len[arc]/c.arc_base_time[arc]*3.6
-        from ..tile_grid import distance
         for entry in entries:
             if entry is None:continue
             for f,p,q in entry[1].candidates(a,b):
@@ -226,42 +236,48 @@ class Matcher:
                 # A tiny endpoint overlap of a much longer closure may be
                 # junction spill. Do not invent a closure or certify it open.
                 if f.closed and (l<=1e-8 or r>=1-1e-8) and (r-l)*c.arc_len[arc]<3. and distance(p,q)>10.:
+                    spill=True
                     if not self._adjacent_closure(arc,f,l,r):uncertain=True
                     continue
                 # Reject this feature's ambiguous assignment, not a
                 # different, independently matched closure on the arc.
                 conflict=False
-                for e,_,_,d in self.network.car_index.radius(middle,12.):
+                nearby=tuple(self.network.car_index.radius(middle,12.))
+                if len(probes)<9:probes.append((middle,tuple(sorted(e for e,_,_,_ in nearby))))
+                for e,_,_,_ in nearby:
                     if e==c.arc_edge[arc]:continue
                     if set(c.endpoints(e))&{c.arc_u[arc],c.arc_v[arc]}:continue
                     for other in c.arcs(e):
-                        if compatible(f,ROADS[c.arc_road[other]]) and _overlap(c.point(c.arc_u[other]),c.point(c.arc_v[other]),p,q):conflict=True
+                        if compatible(f,ROADS[c.arc_road[other]]) and _overlap(c.point(c.arc_u[other]),c.point(c.arc_v[other]),p,q):conflict=True;break
+                    if conflict:break
                 if conflict:uncertain=True;continue
                 if f.closed:rate=inf
                 elif f.absolute is not None:rate=max(.75 if c.arc_flags[arc]&UNRESTRICTED else 1.,base/max(1.,f.absolute))
                 elif f.relative is not None:rate=max(1.,1/max(.02,f.relative))
                 else:uncertain=True;continue
                 hits.append((l,r,rate))
-        if not hits:return self._remember(signature,Observation('ambiguous') if uncertain else Observation('unmonitored',1,1,1) if full else Observation('unknown'))
+        # A new junction neighbour may change spill attribution. Do not
+        # carry those observations across an append with new car edges.
+        dependencies=tuple(probes) if not spill and len(probes)<=8 and all(len(es)<=16 for _,es in probes) else None
+        if not hits:return self._remember(signature,Observation('ambiguous') if uncertain else Observation('unmonitored',1,1,1) if full else Observation('unknown'),generation,dependencies)
         cuts=sorted({0.,1.}|{x for l,r,_ in hits for x in (l,r)});pieces=[];has_gap=False
         for l,r in zip(cuts,cuts[1:]):
             rates={v for a,b,v in hits if a<=l and b>=r}
             if not rates:has_gap=True;continue
             rate=max(rates);pieces.append((l,r,rate,rate,rate))
         full=full and not uncertain
-        return self._remember(signature,Observation('vector_fallback' if full and has_gap else 'vector' if full else 'partial_vector',1,1,1 if full else inf,tuple(pieces)))
-    def _remember(self,key,value):
+        return self._remember(signature,Observation('vector_fallback' if full and has_gap else 'vector' if full else 'partial_vector',1,1,1 if full else inf,tuple(pieces)),generation,dependencies)
+    def _remember(self,key,value,generation,dependencies):
         # Bounded by entry count and interval complexity; never reuse an
         # observation after any required payload generation changes.
         capacity=self.limit//(4*1024)
         if capacity and len(value.pieces)<=8 and len(key[1])<=16:
-            self.observations[key]=value
+            self.observations[key]=(value,generation,dependencies)
             while len(self.observations)>capacity:self.observations.popitem(last=False)
         return value
 
 
 def _pixel(point,tile,size):
-    from math import asinh,tan,radians,pi
     z,x,y=tile;n=1<<z
     return ((point[1]+180)/360*n-x)*size,((1-asinh(tan(radians(point[0])))/pi)/2*n-y)*size
 
@@ -276,12 +292,16 @@ def _green(r,g,b,a):
 def raster_candidate(network,arc):
     # Raster cannot distinguish two directions on the same road. Keep
     # that case in the vector queue rather than certify both from a pixel.
-    return len(tuple(network.car.arcs(network.car.arc_edge[arc])))==1
+    c=network.car;e=c.arc_edge[arc]
+    return c.edge_arc_offsets[e+1]-c.edge_arc_offsets[e]==1
+
+
+def _competing_road(network,arc,p,radius):
+    c=network.car;ends={c.arc_u[arc],c.arc_v[arc]}
+    return any(e!=c.arc_edge[arc] and not ends.intersection(c.endpoints(e)) for e,_,_,_ in network.car_index.radius(p,radius))
 
 
 def green_observation(network,arc,run,zoom=13):
-    from math import ceil,cos,radians,floor
-    from ..tile_grid import point_tile,interpolate
     N=1<<zoom
     if not raster_candidate(network,arc):return None
     c=network.car;a,b=c.point(c.arc_u[arc]),c.point(c.arc_v[arc]);length=c.arc_len[arc]
@@ -296,8 +316,7 @@ def green_observation(network,arc,run,zoom=13):
         if entry is None:return None
         size,data=entry;u,v=map(floor,_pixel(p,tile,size));core=False
         # Any nearby competing physical road makes raster attribution unsafe.
-        for e,_,_,d in network.car_index.radius(p,max(5.,pixel_m*3)):
-            if e!=c.arc_edge[arc] and not set(c.endpoints(e))&{c.arc_u[arc],c.arc_v[arc]}:return None
+        if _competing_road(network,arc,p,max(5.,pixel_m*3)):return None
         for du in (-1,0,1):
             for dv in (-1,0,1):
                 tx,ty=u+du,v+dv;key=(zoom,(x+tx//size)%N,y+ty//size);other=run.get('raster',key)
@@ -312,8 +331,6 @@ def green_observation(network,arc,run,zoom=13):
 # Pure raster supplies a nominal estimate only, never a closure authority.
 _PALETTE={(42,229,123):.875,(255,193,5):.55,(251,45,9):.25,(173,0,0):.075}
 def raster_estimate(network,arc,run,zoom=13):
-    from math import ceil,floor
-    from ..tile_grid import point_tile,interpolate
     c=network.car
     if not raster_candidate(network,arc):return Observation('raster_unknown')
     a,b=c.point(c.arc_u[arc]),c.point(c.arc_v[arc]);count=min(128,max(3,ceil(c.arc_len[arc]/8)))
@@ -323,7 +340,7 @@ def raster_estimate(network,arc,run,zoom=13):
         tile=run.get('raster',key)
         if tile is None:return Observation('raster_unknown')
         # A nearby independent road makes this color assignment unreliable.
-        if any(e!=c.arc_edge[arc] and not set(c.endpoints(e))&{c.arc_u[arc],c.arc_v[arc]} for e,_,_,_ in network.car_index.radius(p,12.)):return Observation('raster_unknown')
+        if _competing_road(network,arc,p,12.):return Observation('raster_unknown')
         size,data=tile;u,v=map(floor,_pixel(p,key,size));colors=set()
         for tx in range(max(0,u-1),min(size,u+2)):
             for ty in range(max(0,v-1),min(size,v+2)):

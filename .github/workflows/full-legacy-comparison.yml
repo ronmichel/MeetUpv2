@@ -1,0 +1,108 @@
+name: Full legacy comparison
+on:
+  push:
+    branches: [hotfix/v0.7.7]
+    paths: ['custom_components/meetup/**', 'tests/**', 'scripts/**', '.github/workflows/full-legacy-comparison.yml']
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  suites:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '3.13', '3.14']
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: ronmichel/MeetUp
+          ref: d8234af5fc088dd717a3e3b9a24c0a7abda2dfb1
+          path: .legacy-benchmark
+      - run: python -m pip install -r .legacy-benchmark/requirements-test.txt pytest
+      - name: Run both complete suites independently
+        run: |
+          set +e
+          python -m pytest -q --junitxml="$RUNNER_TEMP/v2.xml" tests
+          modern=$?
+          (cd .legacy-benchmark && python -m pytest -q --junitxml="$RUNNER_TEMP/legacy.xml")
+          legacy=$?
+          python scripts/legacy_test_inventory.py .legacy-benchmark "$RUNNER_TEMP/legacy.xml" "$RUNNER_TEMP/v2.xml"
+          inventory=$?
+          echo "Suite exit codes: legacy=$legacy modern=$modern inventory=$inventory"
+          test "$legacy" = 0 && test "$modern" = 0 && test "$inventory" = 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: suites-${{ matrix.python }}
+          path: |
+            ${{ runner.temp }}/legacy.xml
+            ${{ runner.temp }}/v2.xml
+            ${{ runner.temp }}/legacy-test-inventory.json
+  paired:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        people: [2, 3, 4]
+        side: [13, 41]
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: ronmichel/MeetUp
+          ref: d8234af5fc088dd717a3e3b9a24c0a7abda2dfb1
+          path: .legacy-benchmark
+      - run: python -m pip install -r .legacy-benchmark/requirements-test.txt pytest
+      - run: |
+          set -o pipefail
+          python -u scripts/compare_legacy.py --old .legacy-benchmark --side ${{ matrix.side }} --people ${{ matrix.people }} | tee "$RUNNER_TEMP/paired.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: paired-${{ matrix.people }}-${{ matrix.side }}
+          path: ${{ runner.temp }}/paired.log
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: ronmichel/MeetUp
+          ref: d8234af5fc088dd717a3e3b9a24c0a7abda2dfb1
+          path: .legacy-benchmark
+      - run: python -m pip install -r .legacy-benchmark/requirements-test.txt pytest
+      - name: Capture applicable original solver fixtures
+        working-directory: .legacy-benchmark
+        env:
+          PYTHONPATH: ${{ github.workspace }}/scripts
+          MEETUP_LEGACY_CAPTURE: ${{ runner.temp }}/legacy-fixtures.jsonl
+        run: python -m pytest -q -p legacy_replay
+      - name: Replay against V2
+        run: |
+          set -o pipefail
+          python scripts/legacy_replay.py "$RUNNER_TEMP/legacy-fixtures.jsonl" | tee "$RUNNER_TEMP/legacy-replay.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: legacy-fixture-replay
+          path: |
+            ${{ runner.temp }}/legacy-fixtures.jsonl
+            ${{ runner.temp }}/legacy-replay.log
+            ${{ runner.temp }}/legacy-replay-status.json

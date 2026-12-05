@@ -409,3 +409,43 @@ def test_pbf_nonrouting_restriction_member_and_empty_way(tmp_path):
     path.write_bytes(blob(b'OSMData',field(1,st)+field(2,data)))
     idx=PBFIndex(path,tmp_path/'index.sqlite')
     assert {x['id'] for x in idx.tile((.4,.4,.6,.6))}=={1,2,3,100,101,300}
+
+
+def test_exact_tile_clearance_is_conservative_at_seams_and_high_latitude():
+    from custom_components.meetup.tile_grid import Coverage,point_tile,tile_bbox,distance
+    for p in ((48.1,11.3),(80.1,179.999),(-60.1,-179.999),(0.001,0.001)):
+        key=point_tile(p);coverage=Coverage(frozenset({key}))
+        clear=coverage.clearance(p)
+        assert clear>=0.
+        samples=[distance(p,(a[0]+f*(b[0]-a[0]),a[1]+f*(b[1]-a[1])))
+                 for _,a,b in coverage.sides() for f in (i/500 for i in range(501))]
+        assert clear<=min(samples)+1e-7
+        assert min(samples)-clear<10.
+        s,w,n,e=tile_bbox(key)
+        assert coverage.clearance(((s+n)/2,w))<1e-4
+
+
+def test_projection_precomputed_geometry_matches_default():
+    from custom_components.meetup.tile_grid import project,vector,distance
+    for a,b,p in (((48.1,11.3),(48.1,11.301),(48.1001,11.3005)),
+                  ((80.,179.99),(80.,-179.99),(80.001,180.)),
+                  ((48.1,11.3),(48.1,11.301),(48.1,11.3))):
+        assert project(p,a,b)==project(p,a,b,length=distance(a,b),pv=vector(p))
+
+
+def test_cleanup_dateline_segment_only_hits_seam_tiles():
+    from custom_components.meetup.tile_grid import segment_hits_tile
+    a,b=(179.99,48.),(-179.99,48.)
+    assert segment_hits_tile(a,b,(47.,179.,49.,180.))
+    assert segment_hits_tile(b,a,(47.,-180.,49.,-179.))
+    assert not segment_hits_tile(a,b,(47.,10.,49.,12.))
+
+
+def test_cleanup_shared_spatial_index_roundtrip():
+    n=compile_network(osm([xy(0),xy(100)],[((1,2),{})]))
+    assert n.walk_index.lo is n.car_index.lo
+    key=b'x'*32
+    restored=decode(encode(n,key),key)
+    assert restored.walk_index.lo is restored.car_index.lo
+    assert restored.car_index.graph is restored.car
+    assert tuple(restored.car_index.radius(xy(50),100.))==tuple(n.car_index.radius(xy(50),100.))

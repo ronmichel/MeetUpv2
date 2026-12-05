@@ -11,8 +11,8 @@ from email.utils import parsedate_to_datetime
 from datetime import timezone
 import gzip,io,json,time,zlib,logging
 from .tiles import atomic_write,canonical
-from .tile_grid import cluster_bbox,tile_bbox,segment_hits
-from .csr_graph import HIGHWAYS,selected_way,routing_element
+from .tile_grid import cluster_bbox,tile_bbox,segment_hits_tile
+from .csr_graph import HIGHWAYS,selected_way,routing_element,_NODE_TAGS
 _LOGGER=logging.getLogger(__name__)
 
 
@@ -68,12 +68,18 @@ def overpass_endpoints(primary=None,fallback='auto'):
     return tuple(dict.fromkeys((primary,*extra)))
 
 
+def endpoint_host(endpoint):
+    url=urlsplit(endpoint)
+    if url.scheme!='https' or not url.hostname or url.username or url.password:raise ValueError('HTTPS Overpass endpoints required')
+    return url.hostname
+
+
 class OverpassPool:
     _inflight={}
     def __init__(self,endpoints,budget,timeout=18,max_response_mib=10):
         self.endpoints=tuple(endpoints);self.budget=budget;self.timeout=timeout;self.max_response=int(max_response_mib*1024*1024);self.state_path=budget.path.with_name('overpass-backoff.json')
-        if not self.endpoints or any(urlsplit(x).scheme!='https' or not urlsplit(x).hostname or urlsplit(x).username or urlsplit(x).password for x in self.endpoints):raise ValueError('HTTPS Overpass endpoints required')
-        self.hosts={e:urlsplit(e).hostname for e in self.endpoints};self.attempts=deque(maxlen=20)
+        if not self.endpoints:raise ValueError('HTTPS Overpass endpoints required')
+        self.hosts={e:endpoint_host(e) for e in self.endpoints};self.attempts=deque(maxlen=20)
         with budget.lock:self.inflight=self._inflight.setdefault(str(budget.path.resolve()),set())
     def recent_attempts(self):
         with self.budget.lock:return list(self.attempts)
@@ -104,9 +110,9 @@ class OverpassPool:
         query=(
                f'way[highway]({box})->.hw;'
                f'way[barrier]({box})->.bar;'
-               'rel(bw.hw)[type~"^restriction(:motorcar|:motor_vehicle)?$"]->.r;'
+               'rel(bw.hw)[type~"^restriction(:motorcar|:motor_vehicle|:vehicle)?$"]->.r;'
                '(.hw;.bar;.r;way(r.r););out body qt;>;node._->.n;'
-               f'(node.n[barrier];node.n[access];node.n[foot];node.n[motorcar];node.n[motor_vehicle];node.n[vehicle];node.n[kerb];node[barrier]({box});)->.tagged;'
+               '('+''.join(f'node.n["{k}"];' for k in sorted(_NODE_TAGS))+f'node[barrier]({box});)->.tagged;'
                '.tagged out body qt;(.n;- .tagged;);out skel qt;')
         failed=busy=False;attempted=set();split=[]
         for endpoint in self.endpoints:
@@ -190,13 +196,13 @@ class OverpassPool:
 
 def slice_tiles(elements,keys):
     """Select complete ways, touching restrictions, and their full node closure."""
-    nodes={};ways={};relations={}
+    nodes={};ways={};relations={};tables={'node':nodes,'way':ways,'relation':relations}
     for element in elements:
         if not isinstance(element,dict):raise FetchDeferred('incomplete_overpass_response')
-        table={'node':nodes,'way':ways,'relation':relations}.get(element.get('type'))
+        table=tables.get(element.get('type'))
         if table is None:raise FetchDeferred('incomplete_overpass_response')
         k=element['id'];old=table.get(k)
-        if old is not None and routing_element(old)!=routing_element(element):raise FetchDeferred('conflicting_batch_element')
+        if old is not None and old!=element and routing_element(old)!=routing_element(element):raise FetchDeferred('conflicting_batch_element')
         table[k]=element
     if any(not isinstance(way.get('nodes'),list) for way in ways.values()) or any(not isinstance(r.get('members'),list) for r in relations.values()):raise FetchDeferred('incomplete_overpass_response')
     coords={i:(n['lon'],n['lat']) for i,n in nodes.items()}
@@ -214,15 +220,11 @@ def slice_tiles(elements,keys):
     for key in keys:
         box=tile_bbox(key);s,w,n,e=box
         def inside(p):return w<=p[0]<=e and s<=p[1]<=n
-        def hits(a,b):
-            if abs(a[0]-b[0])<=180:return segment_hits(a,b,box)
-            if a[0]>b[0]:a,b=b,a
-            return segment_hits((a[0]+360,a[1]),b,box) or segment_hits(a,(b[0]-360,b[1]),box)
         selected=set()
         for i,(lo,hi,bot,top) in candidates.items():
             if top<s or bot>n or (hi-lo<=180 and (hi<w or lo>e)):continue
             points=geometry[i]
-            if any(map(inside,points)) or any(hits(a,b) for a,b in zip(points,points[1:])):selected.add(i)
+            if any(map(inside,points)) or any(segment_hits_tile(a,b,box) for a,b in zip(points,points[1:])):selected.add(i)
         highways={i for i in selected if ways[i].get('tags',{}).get('highway') in HIGHWAYS}
         rels={i for i,ids in members.items() if ids&highways}
         refs={m['ref'] for i in rels for m in relations[i].get('members',()) if m['type']=='node'}

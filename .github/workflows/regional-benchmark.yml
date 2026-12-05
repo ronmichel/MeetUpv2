@@ -1,0 +1,40 @@
+name: Regional end-to-end benchmark
+on:
+  push:
+    branches: [hotfix/v0.7.7]
+    paths: ['custom_components/meetup/**', 'tests/**', 'scripts/**', '.github/workflows/regional-benchmark.yml']
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        people: [2, 3, 4]
+        goal: [fixed, free]
+        route_km: [5, 15, 30]
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: ronmichel/MeetUp
+          ref: d8234af5fc088dd717a3e3b9a24c0a7abda2dfb1
+          path: .legacy-benchmark
+      - run: python -m pip install pytest aiohttp
+      - run: |
+          set -o pipefail
+          python -u scripts/compare_legacy.py --old .legacy-benchmark --regional --side 241 --spacing 125 --people ${{ matrix.people }} --regional-goal ${{ matrix.goal }} --route-km ${{ matrix.route_km }} --strict | tee "$RUNNER_TEMP/regional.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: regional-${{ matrix.people }}-${{ matrix.goal }}-${{ matrix.route_km }}km
+          path: ${{ runner.temp }}/regional.log

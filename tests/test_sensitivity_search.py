@@ -96,7 +96,7 @@ def test_first_exit_fixed_astar_keeps_car_egress_one_way_and_taxi_relaxed():
     from custom_components.meetup.tile_grid import CAR_CAP
     a,b,c,d=(xy(x) for x in (0,100,200,300))
     n=compile_network(osm([a,b,c,d],[((1,2),{'maxspeed':'36'}),((2,3),{'highway':'footway'}),((3,4),{'maxspeed':'36'})]))
-    target=Target(xy(1000),0.,(),(),())
+    target=Target(xy(1000),0.,(),())
     car=src(n,a,'car');taxi=src(n,a,'taxi')
     walk_exit=OpenIndex((n.walk.osm_id.index(2),),())
     exact=first_exit_lower(n,walk_exit,[car],target,1000.)
@@ -203,16 +203,15 @@ def test_target_reverse_walk_reports_uncovered_adjacent_tile():
 def test_normal_taxi_has_no_vehicle_assumption(tmp_path):
     from custom_components.meetup.tile_grid import destination
     key=point_tile(xy(0));s,w,n,e=tile_bbox(key);a=((s+n)/2,(w+e)/2)
-    b=destination(a,90,100);p=destination(a,0,10)
+    b=destination(a,90,100);p=destination(a,0,9)
     raw=osm([a,b],[((1,2),{'maxspeed':'36'})])
     disk=TileDisk(tmp_path);disk.write(TileRecord(key,tuple(raw),time.time(),'test'))
     engine=SearchEngine(TileProvider(disk),PreparedDisk(tmp_path))
     result=engine.calculate((Position(p,'taxi',1.4,1.),Position(b,'stationary',1.4,0.,True)),[False,False],radius=20.,cache_only=True)
     assert result['route_available'] and not result['position_assumption_uncertain']
-    assert result['travel_seconds']==pytest.approx(10+10/1.4,abs=.001)
-    assert result['car_start_fallback']==[]
+    assert result['travel_seconds']==pytest.approx(10+9/1.4,abs=.001)
 
-def test_emergency_taxi_fallback_is_explicitly_uncertain(tmp_path):
+def test_taxi_does_not_recover_as_occupied_vehicle(tmp_path):
     from custom_components.meetup.tile_grid import destination
     key=point_tile(xy(0));s,w,n,e=tile_bbox(key);a=((s+n)/2,(w+e)/2)
     b=destination(a,90,100);c=destination(b,90,200)
@@ -220,8 +219,8 @@ def test_emergency_taxi_fallback_is_explicitly_uncertain(tmp_path):
     disk=TileDisk(tmp_path);disk.write(TileRecord(key,tuple(raw),time.time(),'test'))
     engine=SearchEngine(TileProvider(disk),PreparedDisk(tmp_path))
     result=engine.calculate((Position(a,'taxi',1.4,1.),Position(c,'stationary',1.4,0.,True)),[False,False],radius=20.,cache_only=True)
-    assert result['route_available'] and result['car_start_fallback']==[0]
-    assert result['position_assumption_uncertain'] and result['estimate'] and not result['within_tolerance']
+    assert not result['route_available']
+    assert not result.get('within_tolerance')
 
 
 def test_open_replacement_walk_component_does_not_invalidate_snap():
@@ -252,9 +251,11 @@ def test_isolated_target_courtyard_recovers_to_public_road(tmp_path,mode):
     disk=TileDisk(tmp_path);disk.write(TileRecord(key,tuple(raw),time.time(),'test'))
     engine=SearchEngine(TileProvider(disk),PreparedDisk(tmp_path))
     result=engine.calculate((Position(a,mode,1.4,0.),Position(p,'stationary',1.4,0.,True)),[False,False],radius=25.,car_recovery=0,cache_only=True,max_extensions=0)
-    assert result['route_available'] and result['target_recovered'],result
+    assert result['route_available'],result
     sources,target,route=engine.static_memo[1]
-    assert len(target.walk)==2 and target.walk[-1].meters==pytest.approx(15.,abs=.1)
+    assert result['target_recovered'] or mode=='taxi'
+    anchors=target.walk+target.taxi_walk
+    assert len(anchors)==2 and anchors[-1].meters==pytest.approx(15.,abs=.1)
     assert route.routes[0].steps[-1][0]=='walk'
     assert route.routes[0].steps[-1][3]==pytest.approx(15.,abs=.1)
     coverage=Coverage(frozenset({key}))
@@ -415,3 +416,151 @@ def test_short_route_does_not_download_speculative_corridor(tmp_path,monkeypatch
     engine=SearchEngine(TileProvider(TileDisk(tmp_path),Remote()),PreparedDisk(tmp_path))
     result=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),[False,False],radius=5.,car_recovery=0)
     assert result['route_available'] and requests==[(key,)]
+
+
+def test_open_index_matches_exact_tile_margin_at_seams():
+    from types import SimpleNamespace
+    from random import Random
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.tile_grid import N,strictly_covered
+    rng=Random(77);keys=set();points=[]
+    for y,x in ((0,0),(N-1,N-1),(2000,4000),(4096,4096),(3000,N-1)):
+        keys.update((i,j%N) for i in range(max(0,y-1),min(N,y+2)) for j in (x-1,x,x+1))
+        s,w,n,e=tile_bbox((y,x))
+        points.extend((a+d,b+f) for a in (s,n) for b in (w,e) for d in (-2.00001e-6,-2e-6,0.,2e-6,2.00001e-6) for f in (-2e-6,0.,2e-6))
+        points.extend((rng.uniform(s-.1,n+.1),rng.uniform(w-.1,e+.1)) for _ in range(100))
+    coverage=Coverage(frozenset(keys));lat,lon=zip(*points);g=SimpleNamespace(lat=lat,lon=lon)
+    expected=tuple(i for i,p in enumerate(points) if not strictly_covered(p,coverage.keys))
+    assert OpenIndex.build(SimpleNamespace(walk=g,car=g),coverage)==OpenIndex(expected,expected)
+
+
+def test_exit_hints_do_not_replace_geographic_lower_bound():
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.solver import first_exit_lower
+    from custom_components.meetup.zone_approach import Target
+    a,b,c=xy(0),xy(100),xy(200)
+    n=compile_network(osm([a,b,c],[((1,2,3),{'maxspeed':'36'})]))
+    source=src(n,a,'car',1.)
+    target=Target(xy(1000),0.,(),())
+    index=OpenIndex((),(n.car.osm_id.index(3),))
+    key=point_tile(c);hints={key:[inf],(key[0]+1,key[1]):[inf]}
+    exact=first_exit_lower(n,index,[source],target,1000.)
+    assert first_exit_lower(n,index,[source],target,1000.,exit_scores=hints)==pytest.approx(exact)
+    assert hints[key][0]==pytest.approx(exact)
+    assert hints[(key[0]+1,key[1])]==[inf]
+    for limit in (0,1,2,3):
+        assert first_exit_lower(n,index,[source],target,1000.,max_visits=limit)<=exact+1e-8
+
+
+def test_car_only_map_defers_walking_and_materializes_on_mode_change(tmp_path):
+    a,b,c=xy(0),xy(100),xy(100,50)
+    key=point_tile(a)
+    raw=osm([a,b,c],[((1,2),{}),((2,3),{'highway':'footway'})])
+    disk=TileDisk(tmp_path);record=TileRecord(key,tuple(raw),time.time(),'test');disk.write(record)
+    prepared=PreparedDisk(tmp_path);engine=SearchEngine(TileProvider(disk),prepared)
+    engine.records={key:record};engine.activate(profile='car')
+    partial=engine.network
+    assert partial.profile=='car' and not partial.walk.edge_len
+    sources=tuple(src(partial,p,'car') for p in (a,b))
+    car=solve(partial,sources);assert car
+    prepared.save(engine.records,partial)
+    restored=prepared.load(engine.records)
+    assert restored.profile=='car' and not restored.walk.edge_len
+    engine.activate()
+    assert engine.network.profile=='both' and len(engine.network.walk.edge_len)==2
+    full=solve(engine.network,tuple(src(engine.network,p,'car') for p in (a,b)))
+    assert full and full.seconds==pytest.approx(car.seconds)
+    assert solve(engine.network,tuple(src(engine.network,p,'walking') for p in (a,c)))
+    engine.activate(profile='car')
+    assert engine.network.profile=='both'
+
+
+def test_walk_only_map_promotes_for_car_and_taxi(tmp_path):
+    a,b,c=xy(0),xy(100),xy(100,50)
+    key=point_tile(a);raw=osm([a,b,c],[((1,2),{}),((2,3),{'highway':'footway'})])
+    disk=TileDisk(tmp_path);record=TileRecord(key,tuple(raw),time.time(),'test');disk.write(record)
+    prepared=PreparedDisk(tmp_path);engine=SearchEngine(TileProvider(disk),prepared)
+    engine.records={key:record};engine.activate(profile='walk')
+    partial=engine.network
+    assert partial.profile=='walk' and not partial.car.arc_edge
+    target=prepare_target(partial,ConnectorGuard(partial),c,5.)
+    walk=solve(partial,(src(partial,a,'walking'),),target);assert walk
+    prepared.save(engine.records,partial)
+    assert prepared.load(engine.records).profile=='walk'
+    engine.activate(profile='car')
+    full=engine.network
+    assert full.profile=='both' and full.car.arc_edge
+    target=prepare_target(full,ConnectorGuard(full),c,5.)
+    assert solve(full,(src(full,a,'walking'),),target).seconds==pytest.approx(walk.seconds)
+    assert solve(full,(src(full,a,'car'),),target)
+    engine.activate(profile='walk');assert engine.network is full
+
+
+def test_fixed_car_reverse_field_reuses_target_cut_after_gps_split_changes():
+    from custom_components.meetup.tile_grid import interpolate
+    from custom_components.meetup.snapping import make_source
+    points=[xy(0),xy(100),xy(200),xy(300)]
+    n=compile_network(osm(points,[((1,2,3,4),{'maxspeed':'36'})]))
+    g=ConnectorGuard(n);target=prepare_target(n,g,interpolate(points[2],points[3],.65),1.)
+    for f in (.2,.7):
+        sources=tuple(make_source(n,g,interpolate(points[0],points[1],x),'car',1.,1.,0.) for x in (f,f+.1))
+        expected=tuple(solve(n,[s],target,reuse=False).seconds for s in sources)
+        assert fixed_car_batch(n,sources,target)==pytest.approx(expected,abs=1e-6)
+        field=n._car_reverse_fields[0][-1]
+        if f==.2:first=field
+        else:assert field is first
+
+
+def test_free_uncertainty_batches_all_fixed_point_scenarios(monkeypatch):
+    from custom_components.meetup import uncertainty
+    a,b=xy(0),xy(200)
+    n=compile_network(osm([a,b],[((1,2),{})]));g=ConnectorGuard(n)
+    sources=[src(n,xy(20),'walking'),src(n,xy(180),'walking')]
+    result=solve(n,sources)
+    from custom_components.meetup.tile_grid import neighbors
+    coverage=Coverage(frozenset({point_tile(a),*neighbors(point_tile(a))}))
+    original=uncertainty.solve;calls=[]
+    def traced(*args,**kwargs):
+        calls.append(args[2] if len(args)>2 else None)
+        return original(*args,**kwargs)
+    monkeypatch.setattr(uncertainty,'solve',traced)
+    out=estimate(n,g,coverage,sources,[3.,3.],None,result,radius=10,car_recovery=0,time_budget=10.)
+    assert out['uncertainty_status']=='estimated',out
+    assert out['uncertainty_scenarios']==33
+    assert all(x is None for x in calls)
+    def timeout(*args,**kwargs):raise uncertainty.SensitivityBudgetExceeded
+    monkeypatch.setattr(uncertainty,'solve',timeout)
+    partial=estimate(n,g,coverage,sources,[3.,3.],None,result,radius=10,car_recovery=0,time_budget=10.)
+    assert partial['uncertainty_status']=='fixed_point_estimated'
+    assert partial['time_uncertainty_seconds']==out['time_uncertainty_seconds']
+    assert partial['optimal_time_uncertainty_seconds'] is None and partial['meeting_accuracy_m'] is None
+
+def test_regional_car_reverse_traffic_reuses_directed_field():
+    points=[xy(i*100,j*100) for i in range(24) for j in range(24)]
+    ways=[((i+1,i+2),{}) for i in range(576) if i%24<23]+[((i+1,i+25),{}) for i in range(552)]
+    n=compile_network(osm(points,ways));goal=prepare_target(n,ConnectorGuard(n),points[-1],20.)
+    view=TrafficCostView(n.car,{0:Observation('vector',2,2,2)})
+    for k in (0,25):
+        starts=tuple(src(n,points[k+i],'car') for i in (0,1,24))
+        expected=tuple(solve(n,[s],goal,cost_views=[view],reuse=False).seconds for s in starts)
+        assert fixed_car_batch(n,starts,goal,view)==pytest.approx(expected,abs=1e-6)
+        field=n._car_reverse_fields[0][-1]
+        if k==0:first=field
+        else:assert field is first
+
+@pytest.mark.parametrize('mode',['walking','car'])
+def test_exact_meeting_projection_on_short_road_preserves_sensitivity(mode):
+    from custom_components.meetup.tile_grid import project,interpolate
+    from custom_components.meetup.uncertainty import exact_target
+    a=(48.004946679632305,11.007655597099586)
+    b=(48.00505459807595,11.007655597099586)
+    p=(48.00505459446334,11.007655597099586)
+    f,q,d=project(p,a,b)
+    assert 0.<f<1. and d<1e-8 and distance(q,interpolate(a,b,f))<1e-8
+    n=compile_network(osm([a,b],[((1,2),{'maxspeed':'30'})]));g=ConnectorGuard(n)
+    goal=exact_target(n,g,p)
+    assert goal.walk and goal.parking_cuts
+    starts=(src(n,a,mode),src(n,b,mode))
+    result=solve(n,starts)
+    out=estimate(n,g,Coverage(frozenset({point_tile(a)})),starts,[1.,1.],None,result,radius=10.,car_recovery=0.)
+    assert out['uncertainty_status']=='estimated',out

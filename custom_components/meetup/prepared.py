@@ -10,31 +10,28 @@ from .csr_graph import WalkCSR,CarCSR,CSRNetwork,SpatialIndex
 from .tiles import atomic_write,records_key
 
 MAGIC=b'MUPR\x06'
-FORMAT='csr-v6'
+FORMAT='csr-v8'
 MAX_BYTES=512*1024*1024
 
 
 def encode(network,key):
     arrays=[];parts=[];meta={}
+    def add(prefix,name,a):
+        if sys.byteorder!='little':a=array(a.typecode,a);a.byteswap()
+        arrays.append((prefix,name,a.typecode,a.itemsize,len(a)*a.itemsize));parts.append(a)
     for prefix,obj in (('walk',network.walk),('car',network.car),('network',network)):
         for f in fields(obj):
             value=getattr(obj,f.name)
-            if isinstance(value,array):
-                a=array(value.typecode,value)
-                if sys.byteorder!='little':a.byteswap()
-                data=a.tobytes();arrays.append((prefix,f.name,a.typecode,a.itemsize,len(data)));parts.append(data)
+            if isinstance(value,array):add(prefix,f.name,value)
             elif f.name not in ('walk','car','walk_index','car_index'):meta[prefix+'.'+f.name]=value
     for prefix,index in (('walk_index',network.walk_index),('car_index',network.car_index)):
         if prefix=='car_index' and index.lo is network.walk_index.lo:
             meta['network.shared_index']=True;continue
         meta[prefix+'.root']=index.root
-        for name in SpatialIndex.ARRAY_NAMES:
-            value=getattr(index,name);a=array(value.typecode,value)
-            if sys.byteorder!='little':a.byteswap()
-            data=a.tobytes();arrays.append((prefix,name,a.typecode,a.itemsize,len(data)));parts.append(data)
+        for name in SpatialIndex.ARRAY_NAMES:add(prefix,name,getattr(index,name))
     header=json.dumps({'format':FORMAT,'arrays':arrays,'meta':meta},separators=(',',':')).encode()
-    payload=struct.pack('<I',len(header))+header+b''.join(parts)
-    packed=zlib.compress(payload,1)
+    compressor=zlib.compressobj(1)
+    packed=b''.join((compressor.compress(struct.pack('<I',len(header))+header),*(compressor.compress(a) for a in parts),compressor.flush()))
     return MAGIC+key+sha256(key+packed).digest()+packed
 
 
@@ -70,12 +67,12 @@ def decode(blob,key):
     if size>len(payload)-4:raise ValueError('bad snapshot header')
     h=json.loads(payload[4:4+size]);offset=4+size
     if h['format']!=FORMAT:raise ValueError('unsupported CSR format')
-    groups={'walk':{},'car':{},'network':{},'walk_index':{},'car_index':{}}
+    groups={'walk':{},'car':{},'network':{},'walk_index':{},'car_index':{}};data=memoryview(payload)
     for prefix,name,typ,width,length in h['arrays']:
         if typ not in 'qdiIB' or name in groups[prefix] or length<0 or offset+length>len(payload):raise ValueError('bad array descriptor')
         a=array(typ)
         if width!=a.itemsize or length%width:raise ValueError('bad array width')
-        a.frombytes(payload[offset:offset+length]);offset+=length
+        a.frombytes(data[offset:offset+length]);offset+=length
         if sys.byteorder!='little':a.byteswap()
         groups[prefix][name]=a
     if offset!=len(payload):raise ValueError('trailing snapshot data')
@@ -85,7 +82,8 @@ def decode(blob,key):
     w=WalkCSR(**groups['walk']);c=CarCSR(**groups['car']);_validate(w,c,m)
     shared=m.pop('shared_index',False)
     wi=SpatialIndex.restore(w,groups['walk_index'])
-    ci=SpatialIndex.restore(c,groups['walk_index'] if shared else groups['car_index'])
+    if shared and (len(c.edge_len)!=len(w.edge_len) or any(e!=j for e,j in enumerate(m['car_to_walk_edge']))):raise ValueError('bad shared spatial index')
+    ci=SpatialIndex.shared(c,wi) if shared else SpatialIndex.restore(c,groups['car_index'])
     return CSRNetwork(w,c,**m,walk_index=wi,car_index=ci)
 
 

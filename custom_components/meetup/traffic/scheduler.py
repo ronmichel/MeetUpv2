@@ -1,11 +1,17 @@
 """Shared lazy lower/nominal/upper witness scheduler for Car and Taxi."""
 from dataclasses import dataclass,field,replace
-from math import inf
+from math import inf,isfinite
 from time import monotonic
 from .matching import Matcher,TrafficCostView,raster_candidate
 from ..overpass import FetchDeferred
-from ..solver import solve
+from ..solver import solve,continuous_relaxation
+from ..csr_graph import FWD,GPS,ROADS,STOP
+from ..snapping import Attachment,snap_rank
 from ..slowlog import mark
+from ..tile_grid import distance
+
+
+class TrafficTimeLimit(RuntimeError):pass
 
 
 @dataclass(frozen=True)
@@ -18,6 +24,7 @@ class TrafficResult:
     incomplete:bool
     reason:str
     requests:int
+    alternative_gap:float=0.
 
 
 @dataclass
@@ -31,44 +38,151 @@ class TrafficSession:
     started:float|None=None
     failure:str|None=None
 
+    def check(self,cancel=None,time_budget=15.):
+        if cancel:cancel()
+        if self.started is not None and monotonic()-self.started>=time_budget:raise TrafficTimeLimit
 
-def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_fetch=lambda:True,cache_only=False,cancel=None,max_requests=20,time_budget=15.,session=None,coverage=None):
+
+def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_only=False,cancel=None,max_requests=20,time_budget=15.,session=None,coverage=None):
     if len(flags)!=len(sources):raise ValueError('traffic/source dimension')
     session=session or TrafficSession(client.begin())
     run=session.run
     if session.started is None:session.started=monotonic()
-    start=session.started
+    start=session.started;timed_out=False
+    def check():session.check(cancel,time_budget)
     # Arc IDs are generation-local. Rematch the pinned tile payloads after
     # an OSM expansion; never carry old arc observations onto a new CSR.
     matcher=Matcher.shared(network,client);observations={};reason='optimality_unproven';lower=nominal=upper=None
+    strategy=getattr(client,'strategy','vector')
     def views(kind):
         view=TrafficCostView(network.car,observations,kind)
         return tuple(view if f else None for f in flags)
     def same_costs(a,b):
-        return all(x is y or x is not None and y is not None and x.costs==y.costs and x.pieces==y.pieces for x,y in zip(a,b))
+        return next((x.costs==y.costs and x.pieces==y.pieces for x,y in zip(a,b) if x is not None),True)
+    strict_fixed=target is not None and not target.meeting_only and any(s.mode=='car' for s in sources)
+    static_arcs={a for f,r in zip(flags,static.routes) if f for a in r.arcs}
+    def evidence(src,route):
+        # Positive driven intervals already support their own boarding and
+        # alighting. A zero-drive free meeting still needs stop evidence.
+        arcs=set(route.arcs)
+        if target is None and not arcs and src.mode in ('car','taxi'):
+            for a in src.roots:
+                if a.graph!='car':continue
+                connector=('gps' if src.mode=='car' else 'walk',src.point,a.point,a.meters,None)
+                if not route.steps or route.steps[0]==connector or not a.meters and route.steps[0][1]==a.point:arcs.update(network.car.arcs(a.edge))
+        return arcs
+    def arcs_of(*results):
+        return {a for result in results if result for f,src,r in zip(flags,sources,result.routes) if f for a in evidence(src,r)}
+    def observe(arcs):
+        if not arcs:return
+        mark('traffic_match')
+        for a in arcs:observations[a]=matcher.observe(a,run)
+    def zero_stop(result):
+        return bool(result and target is None and any(f and not r.arcs and evidence(src,r) for f,src,r in zip(flags,sources,result.routes)))
+    def static_usable(vs):
+        v=next((v for v in vs if v is not None),None)
+        if v is None:return True
+        if v.faster or v.kind=='upper' and (zero_stop(static) or any(f and r.arcs and not network.car.arc_flags[r.arcs[-1]]&STOP for f,r in zip(flags,static.routes))):return False
+        if strict_fixed and (not all(isfinite(v.costs[a]) for a in v.states) or not all(isfinite(rate) for rows in v.pieces.values() for _,_,rate in rows)):return False
+        return all(v.costs[a]==network.car.arc_base_time[a] and
+                   all(rate==v.costs[a] for _,_,rate in v.pieces.get(a,())) for a in static_arcs)
+    def verified_route(result,nominal,pessimistic):
+        # A non-stoppable arrival may rely on a finite legal outgoing
+        # arc that is not part of the driven witness. Re-solve that case.
+        return result is not None and result.group_lower is None and all(
+            v is None or (not r.arcs or network.car.arc_flags[r.arcs[-1]]&STOP) and u.complete(r.arcs)
+            and all(v.cost(a)==u.cost(a) and v.pieces.get(a)==u.pieces.get(a) for a in r.arcs)
+            for v,u,r in zip(nominal,pessimistic,result.routes))
+    # A new refresh pins fresh tile payloads. Reuse an exact solve only
+    # after rematching its entire previously observed arc set.
+    memo_key=(tuple(sources),target,tuple(flags),static,tolerance,matcher.strategy,matcher.zoom)
+    previous=getattr(network,'_traffic_solve_memo',None)
+    if previous is not None:
+        key=previous[0]
+        if key[1:3]!=memo_key[1:3] or key[-2:]!=memo_key[-2:] or len(key[0])!=len(sources) or any(a.mode!=b.mode or distance(a.point,b.point)>100. for a,b in zip(key[0],sources)):previous=None
+    memo=previous[1] if previous is not None and previous[0]==memo_key else None
+    witnesses={}
+    def route(costs,**kwargs):
+        # A previous exact optimum survives a finite monotone cost
+        # increase outside its own route, provided the split and stopping
+        # domains are unchanged. Strict parking is a separate objective.
+        role=next((v.kind for v in costs if v is not None),None)
+        prior=witnesses.get(role)
+        if not strict_fixed and not kwargs.get('parking_reference') and prior:
+            old,result,old_limit=prior
+            if result is None and kwargs.get('max_seconds',inf)<=old_limit and same_costs(old,costs):return None
+            if result is not None and result.group_lower is None:
+                valid=True
+                for a,b,r in zip(old,costs,result.routes):
+                    if a is None:continue
+                    changed={k for k in a.states.keys()|b.states.keys()
+                             if a.costs[k]!=b.costs[k] or a.pieces.get(k)!=b.pieces.get(k)}
+                    if changed.intersection(r.arcs) or any(not isfinite(b.costs[k]) or b.costs[k]<a.costs[k] or a.pieces.get(k)!=b.pieces.get(k) for k in changed):
+                        valid=False;break
+                if valid and result.seconds<=kwargs.get('max_seconds',inf)+1e-8:return result
+        # A legal nominal route is mandatory; only additional proof work
+        # may be interrupted by the refresh budget.
+        callback=cancel if role=='nominal' else check
+        if callback:callback()
+        result=solve(network,sources,target,cost_views=costs,cancel=callback,coverage=coverage,**kwargs)
+        witnesses[role]=(costs,result,kwargs.get('max_seconds',inf))
+        return result
     def solve_views():
+        nonlocal memo,timed_out
+        if memo is not None and memo[0]==observations:return memo[1]
         mark('traffic_solve')
         lv,nv,uv=views('lower'),views('nominal'),views('upper')
-        strict_fixed=target is not None and not target.meeting_only and any(s.mode=='car' for s in sources)
-        def static_usable(vs):
-            return not strict_fixed and all(not f or not v.faster and all(v.cost(a)==network.car.arc_base_time[a] and not v.pieces.get(a) for a in r.arcs) for f,v,r in zip(flags,vs,static.routes))
-        lo=static if static.group_lower is None and static_usable(lv) else solve(network,sources,target,cost_views=lv,cancel=cancel,coverage=coverage)
-        nom=lo if same_costs(lv,nv) else static if static_usable(nv) else solve(network,sources,target,cost_views=nv,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
+        # When costs only increase, a static lower remains valid. Strict
+        # Car parking selection additionally requires an unchanged domain.
+        monotone=static.group_lower is None and all(v is None or not v.faster for v in lv)
         if strict_fixed:
-            # Never move a strict-car park point merely because traffic is
-            # unknown in the pessimistic view. Verify that same destination.
-            reference=tuple(replace(p,nodes=(n,)) if p is not None else None for p,n in zip(nom.parkings,nom.parked_nodes)) if nom else None
-            up=solve(network,sources,target,cost_views=uv,cancel=cancel,coverage=coverage,parking_reference=reference) if reference else None
-        else:up=lo if same_costs(lv,uv) else nom if same_costs(nv,uv) else static if static_usable(uv) else solve(network,sources,target,cost_views=uv,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
-        return lo,nom,up,nv
-    strategy=getattr(client,'strategy','vector')
-    from ..csr_graph import ROADS
+            monotone=monotone and all(v is None or all(isfinite(v.costs[a]) for a in v.states) and all(isfinite(rate) for rows in v.pieces.values() for _,_,rate in rows) for v in nv)
+        lo=static if static.group_lower is None and static_usable(lv) else None
+        same=same_costs(lv,nv)
+        nom=lo if lo is not None and same else static if static_usable(nv) else route(nv,group_tolerance=0. if same and not monotone else tolerance)
+        if lo is None and nom is not None and nom.group_lower is None and same:lo=nom
+        up=None
+        try:
+            if lo is None and not monotone:lo=route(lv)
+            if strict_fixed:
+                # Never move a strict-car park point merely because traffic is
+                # unknown in the pessimistic view. Verify that same destination.
+                reference=tuple(replace(p,nodes=(n,)) if p is not None else None for p,n in zip(nom.parkings,nom.parked_nodes)) if nom else None
+                verified=reference and verified_route(nom,nv,uv) and all(not f or s.mode!='car' or r.arcs for f,s,r in zip(flags,sources,nom.routes))
+                up=replace(nom,parkings=reference,forward=()) if verified else route(uv,parking_reference=reference) if reference else None
+            else:
+                # A fully verified nominal optimum is also an upper optimum if
+                # every used arc has identical pessimistic cost.
+                verified=verified_route(nom,nv,uv) and not zero_stop(nom)
+                if verified:up=nom
+                elif lo is not None and same_costs(lv,uv) and not zero_stop(lo):up=lo
+                elif same_costs(nv,uv) and not zero_stop(nom):up=nom
+                elif static_usable(uv):up=static
+                elif target is None:
+                    # A verified route beyond nominal optimum + tolerance cannot
+                    # close the gap: the optimistic optimum is <= nominal.
+                    # Search only that feasible horizon; absence is not a
+                    # certificate of global unreachability.
+                    up=route(uv,max_seconds=nom.seconds+tolerance,group_tolerance=tolerance) if nom is not None else None
+                else:up=route(uv,group_tolerance=tolerance)
+            # A proof-only route is an optimistic traffic witness (and may
+            # request evidence), but must never become nominal or upper.
+            if lo is None and monotone and up is not None and up.seconds<=static.seconds+tolerance+1e-8 and (not strict_fixed or nom.parked_nodes==static.parked_nodes and nom.parkings==static.parkings):
+                floor=continuous_relaxation(network,sources,target,static,cancel=check,coverage=coverage)
+                if floor is not None and up.seconds-floor.seconds<=tolerance+1e-8:
+                    memo=(dict(observations),(floor,nom,up,nv));return memo[1]
+            if lo is None:
+                lo=route(lv)
+            lo=continuous_relaxation(network,sources,target,lo,cost_views=lv,cancel=check,coverage=coverage)
+            memo=(dict(observations),(lo,nom,up,nv));return memo[1]
+        except TrafficTimeLimit:
+            timed_out=True;return None,nom,up,nv
     def needs(result):
         weights={}
         if result:
-            for f,route in zip(flags,result.routes):
+            for f,src,route in zip(flags,sources,result.routes):
                 if not f:continue
-                for a in set(route.arcs):
+                for a in evidence(src,route):
                     keys=matcher.tiles(a)
                     raster_first=strategy=='raster_first' or strategy=='hybrid' and ROADS[network.car.arc_road[a]] not in ('motorway','motorway_link','trunk','trunk_link','primary','primary_link')
                     kind='raster' if strategy=='raster' or raster_first and raster_candidate(network,a) and not any(run.get('vector',k) is not None for k in keys) and any(run.get('raster',k) is None for k in keys) else 'vector'
@@ -80,6 +194,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
                         if run.get(kind,key) is None and (kind,key) not in session.attempted:weights[kind,key]=max(weights.get((kind,key),0.),route.seconds)
         return weights
     def acquire(needed):
+        changed=set();raster=False;failure=None
         for kind,k in sorted(needed,key=lambda k:(k[1] not in session.preferred,-needed[k],k))[:min(3,max_requests-run.requests)]:
             if cancel:cancel()
             try:
@@ -88,73 +203,88 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
                 session.attempted.add((kind,k))
                 mark('traffic_fetch')
                 client.fetch(run,kind,k,timeout=min(8.,remaining),cache_only=cache_only)
-                mark('traffic_match')
                 if run.get(kind,k) is None:raise FetchDeferred('no_tile_progress')
-                for a in list(observations):
-                    if kind=='raster' or k in matcher.tiles(a):observations[a]=matcher.observe(a,run)
+                if kind=='raster':raster=True
+                else:changed.add(k)
             except FetchDeferred as exc:
                 session.failure=str(exc)
                 if session.failure=='request_budget':session.exhausted.add(kind)
-                return session.failure
-        return None
+                failure=session.failure;break
+        if changed or raster:
+            mark('traffic_match')
+            for a in observations:
+                if cancel:cancel()
+                if raster or changed&matcher.tiles(a):observations[a]=matcher.observe(a,run)
+        return failure
     # Refresh expired previous-witness tiles only if the new static
     # witness also needs them. Use the same session, request and time cap.
     warm_failure=None
-    if not session.prefetched and session.preferred and not cache_only and run.requests<max_requests and monotonic()-start<time_budget and before_fetch():
+    if not session.prefetched and session.preferred and not cache_only and run.requests<max_requests and monotonic()-start<time_budget:
         session.prefetched=True
         warm={k:v for k,v in needs(static).items() if k[1] in session.preferred}
         if warm:warm_failure=acquire(warm)
+    # Rematch previous observations against this run's pinned snapshot;
+    # expired/missing/new evidence changes the memo key by value.
+    if previous is not None:observe(previous[1][0])
     # Evaluate observations lazily only for actual lower/nominal witnesses.
     while True:
         if cancel:cancel()
-        if lower is not None and monotonic()-start>=time_budget:reason='refresh_limit';break
-        mark('traffic_match')
-        for a in {a for f,r in zip(flags,(lower or static).routes) if f for a in r.arcs} if lower or static else ():
-            if a not in observations:observations[a]=matcher.observe(a,run)
+        if lower is not None and monotonic()-start>=time_budget:reason='time_limit';break
+        observe(arcs_of(lower or static)-observations.keys())
         lower,nominal,upper,nominal_views=solve_views()
+        if timed_out:break
         if lower is None:reason='traffic_no_route';break
         mark('traffic_witness')
-        needed=needs(lower)
-        for witness in (nominal,upper):
-            for k,v in needs(witness).items():needed[k]=max(needed.get(k,0.),v)
-        new_arcs={a for result in (lower,nominal) if result for f,r in zip(flags,result.routes) if f for a in r.arcs if a not in observations}
-        if new_arcs:
-            mark('traffic_match')
-            for a in new_arcs:observations[a]=matcher.observe(a,run)
-            continue
+        new_arcs=arcs_of(lower,nominal)-observations.keys()
+        if new_arcs:observe(new_arcs);continue
         if upper is not None and upper.seconds-lower.seconds<=tolerance+1e-8:reason='local_within_tolerance';break
+        needed=needs(lower)
+        for witness in (nominal,) if upper is nominal else (nominal,upper):
+            if witness is not lower and witness is not None:
+                for k,v in needs(witness).items():needed[k]=max(needed.get(k,0.),v)
         if not needed:reason=session.failure or 'unobserved_or_ambiguous_path';break
         if warm_failure and (warm_failure!='request_budget' or strategy not in ('hybrid','raster_first')):reason=warm_failure;break
-        if run.requests>=max_requests or monotonic()-start>=time_budget:reason='refresh_limit';break
-        if not before_fetch():reason='osm_first';break
+        if monotonic()-start>=time_budget:reason='time_limit';break
+        if run.requests>=max_requests:reason='refresh_limit';break
         reason=acquire(needed)
         if reason and (reason!='request_budget' or strategy not in ('hybrid','raster_first')):break
-    # Recompute after the final pinned acquisition, even if a later tile
-    # hit quota. No replacing an expired tile in this Run.
-    mark('traffic_match')
-    for a in list(observations):observations[a]=matcher.observe(a,run)
-    lower,nominal,upper,nominal_views=solve_views()
+    # acquire() already rematched every affected observation, even if a
+    # later fetch hit quota. Reuse an unchanged solve.
+    if not timed_out:lower,nominal,upper,nominal_views=solve_views()
     # Even at the fetch deadline, a returned route must have been checked
     # against all pinned evidence. Unknown tiles remain free-flow estimates;
     # do not accidentally ignore a pinned closure on a newly chosen arc.
     for _ in range(8):
         if cancel:cancel()
-        unseen={a for f,r in zip(flags,nominal.routes) if f for a in r.arcs if a not in observations} if nominal else set()
+        unseen=arcs_of(nominal)-observations.keys()
         if not unseen:break
-        mark('traffic_match')
-        for a in unseen:observations[a]=matcher.observe(a,run)
+        observe(unseen)
         lower,nominal,upper,nominal_views=solve_views()
-    if nominal and any(a not in observations for f,r in zip(flags,nominal.routes) if f for a in r.arcs):
+    if cancel:cancel()
+    if arcs_of(nominal)-observations.keys():
         nominal=None;reason='traffic_validation_limit'
-    incomplete=bool(nominal and any(f and not view.complete(r.arcs) for f,view,r in zip(flags,nominal_views,nominal.routes)))
+    elif timed_out:reason='time_limit'
+    incomplete=bool(nominal and any(f and not view.complete(evidence(src,r)) for f,src,view,r in zip(flags,sources,nominal_views,nominal.routes)))
+    # A verified alternative within the requested gap is preferable to a
+    # slightly shorter nominal route whose traffic is still unknown.
+    # Require identical nominal/upper costs on its entire real witness.
+    alternative_gap=0.
+    if incomplete and target is not None and upper is not None and lower is not None and upper.seconds-lower.seconds<=tolerance+1e-8:
+        uv=views('upper')
+        if verified_route(upper,nominal_views,uv):
+            alternative_gap=max(0.,upper.seconds-lower.seconds)
+            nominal=upper;incomplete=False;reason='local_within_tolerance'
+    if reason=='time_limit' and nominal and lower and upper and not incomplete and lower.seconds-1e-8<=nominal.seconds<=upper.seconds+1e-8 and upper.seconds-lower.seconds<=tolerance+1e-8:
+        reason='local_within_tolerance'
     if reason=='local_within_tolerance' and (not nominal or not upper or not lower or incomplete or upper.seconds-lower.seconds>tolerance+1e-8):
         reason='unobserved_or_ambiguous_path'
-    return TrafficResult(nominal,lower,upper,observations,nominal_views,incomplete,reason,run.requests)
+    if memo is not None and len(memo[0])<=20000:
+        network._traffic_solve_memo=(memo_key,memo)
+    return TrafficResult(nominal,lower,upper,observations,nominal_views,incomplete,reason,run.requests,alternative_gap)
 
 
 def _start_evidence(network,root,matcher,run,probe=None):
     """Only direct, complete vector evidence can prove a blocked/open start."""
-    from ..csr_graph import FWD
     c=network.car
     if root.fraction<=0. or root.fraction>=1.:
         n=c.edge_u[root.edge] if root.fraction<=0. else c.edge_v[root.edge]
@@ -174,9 +304,6 @@ def _start_evidence(network,root,matcher,run,probe=None):
 
 def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,session,client,previous=(),cancel=None,*,cache_only=False,max_requests=20,time_budget=15.,near_radius=100.):
     """A single conditional public-road GPS correction; never charge a walk."""
-    from ..csr_graph import GPS
-    from ..snapping import Attachment
-    from ..tile_grid import distance
     mark('traffic_start_recovery')
     matcher=Matcher.shared(network,client);out=list(sources);changed=[]
     c=network.car
@@ -202,12 +329,11 @@ def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,sessi
         if _start_evidence(network,root,matcher,session.run,probe)!='blocked':continue
         component=c.gps_components[c.edge_u[root.edge]]
         prior=previous[i] if previous else None
-        candidates=sorted(network.car_index.radius(src.point,min(acc,recovery),cancel),
-            key=lambda x:(round(x[3],2) if prior is not None else x[3],distance(x[2],prior) if prior is not None else 0.,x[3],x[0],x[1]))
+        candidates=sorted(network.car_index.radius(src.point,min(acc,recovery),cancel),key=lambda h:snap_rank(h,prior))
         for e,f,p,d in candidates:
             if cancel:cancel()
             if c.gps_components[c.edge_u[e]]!=component or not any(c.arc_flags[a]&GPS for a in c.arcs(e)):continue
-            a=Attachment('car',e,f,p,d,0.,True)
+            a=Attachment('car',e,f,p,d,0.)
             if _start_evidence(network,a,matcher,session.run,probe)!='open':continue
             out[i]=replace(src,roots=(a,),free_radius=max(src.free_radius,min(acc,recovery)),recovered=True)
             changed.append(i);break

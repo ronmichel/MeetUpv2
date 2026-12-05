@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
-from datetime import datetime,timezone
+from datetime import datetime,timezone,timedelta
+import pytest
 from custom_components.meetup.presentation import slot_settings,schedule,pending_data,UNASSIGNED,TRAFFIC_ERRORS
 
 def test_draft_slots_and_schedule_does_not_keep_stale_timestamps():
@@ -20,3 +21,44 @@ def test_enum_translations_cover_every_status():
         assert set(sensor['meeting_status']['state'])==expected
         assert set(sensor['departure_status']['state'])=={'stationary','already_together','leave_now','wait'}
         assert set(sensor['position_quality']['state'])=={'good','low','unknown'}
+
+
+@pytest.mark.parametrize('bad',[{'route_available':False},{'status':'waiting_for_gps'},{'status':'stationary_conflict'},{'individual_seconds':[120,-1]},{'individual_seconds':[120,True]},{'individual_seconds':[120,float('nan')]},{'individual_seconds':'bad'},{'individual_seconds':[120]}])
+def test_legacy_invalid_departure_plan_clears_stale_state(bad):
+    previous=schedule({'individual_seconds':[120,10],'route_available':True,'status':'optimal_model'},[False,False])
+    result=schedule({**previous,**bad},[False,False],previous)
+    assert result['departure_statuses']==[None,None]
+    assert result['departure_delays_seconds']==[None,None]
+    assert not {'meeting_timestamp','departure_timestamps','schedule_reference_timestamp'}&result.keys()
+
+
+@pytest.mark.parametrize('delay,expected',[(59.999,'leave_now'),(60,'leave_now'),(60.001,'wait')])
+def test_legacy_departure_threshold(delay,expected):
+    now=datetime(2026,1,1,tzinfo=timezone.utc)
+    result=schedule({'individual_seconds':[120+delay,120,0]},[False,False,True],now=now)
+    assert result['departure_statuses']==['leave_now',expected,'stationary']
+    assert result['departure_delays_seconds'][2] is None
+    assert datetime.fromisoformat(result['meeting_timestamp'])==now+timedelta(seconds=120+delay)
+
+
+def test_legacy_schedule_reuse_and_clock_rollback():
+    now=datetime(2026,1,1,tzinfo=timezone.utc)
+    data={'individual_seconds':[900,1500,1470,0],'latitude':48.,'longitude':11.}
+    flags=[False,False,False,True]
+    first=schedule(data,flags,now=now)
+    assert first['departure_statuses']==['wait','leave_now','leave_now','stationary']
+    assert first['departure_delays_seconds']==[600,0,0,None]
+    assert schedule(data,flags,first,now+timedelta(seconds=30))['meeting_timestamp']==first['meeting_timestamp']
+    assert schedule(data,flags,first,now-timedelta(seconds=1))['schedule_reference_timestamp']!=(first['schedule_reference_timestamp'])
+    together=schedule({**first,'status':'co_located'},flags)
+    assert together['departure_statuses']==['already_together']*3+['stationary']
+    assert 'meeting_timestamp' not in together
+
+
+def test_cleanup_frontier_ranking_not_published():
+    from custom_components.meetup.presentation import publish
+    from custom_components.meetup.solver import Result,Route
+    result=Result((48.,11.),(Route(10.,()),),0,0,None)
+    out=publish(result,[None],[0],{'frontier_scores':{(1,2):3.},'frontier_hints':{(1,2):4.},'target_frontier':(), 'target_frontier_tiles':()})
+    assert not {'frontier_scores','frontier_hints','target_frontier','target_frontier_tiles'} & out.keys()
+    json.dumps(out,allow_nan=False)
