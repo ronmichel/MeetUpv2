@@ -200,11 +200,6 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
     U=result.seconds
     # The finite route is an upper witness. Arbitrary continuous transfer
     # positions need their own loaded-model lower, including junction limits.
-    if continuous is None and sealed:
-        from .solver import continuous_relaxation
-        continuous=continuous_relaxation(network,sources,target,result,cancel=cancel,coverage=coverage)
-    loaded=continuous.group_lower if continuous and continuous.group_lower is not None else continuous.seconds if continuous else 0.
-    loaded_times=continuous.individual_seconds if continuous else (0.,)*len(sources)
     exit_scores={k:[inf]*len(sources) for k in geo} if fixed else None
     geo_min=tuple(min((v[i] for v in geo.values()),default=inf) for i in range(len(sources))) if fixed else min(geo.values(),default=inf)
     sufficient=(max(min(t,v) for t,v in zip(result.individual_seconds,geo_min)) if fixed else geo_min)>=U-tolerance-1e-8
@@ -219,10 +214,16 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
         target_tiles=tuple(sorted({point_tile((p[0]+a,p[1]+b)) for p in target_frontier for a in (-2e-6,2e-6) for b in (-2e-6,2e-6)}&coverage.frontier()))
         target_sealed=target_sealed and not target_frontier
         sealed=sealed and target_sealed
-    interior=open_interior_lower(network,index,sources,target,free,fixed,cancel) if sealed else zero
+    physical_ready=continuous is None and air>=U-tolerance-1e-8 and air<=U+1e-7
+    if continuous is None and sealed and not physical_ready:
+        from .solver import continuous_relaxation
+        continuous=continuous_relaxation(network,sources,target,result,cancel=cancel,coverage=coverage)
+    loaded=continuous.group_lower if continuous and continuous.group_lower is not None else continuous.seconds if continuous else 0.
+    loaded_times=continuous.individual_seconds if continuous else (0.,)*len(sources)
+    interior=open_interior_lower(network,index,sources,target,free,fixed,cancel) if sealed and not physical_ready else zero
     from .solver import first_exit_lower
-    graph=first_exit_lower(network,index,sources,target,U,cancel=cancel,per_source=fixed,exit_scores=exit_scores,two_sided=fixed,forward=getattr(result,'forward',())) if sealed and not sufficient else zero
-    domain=closed_walk_lower(network,index,sources,coverage,free,cancel) if sealed and not fixed and not sufficient else 0.
+    graph=first_exit_lower(network,index,sources,target,U,cancel=cancel,per_source=fixed,exit_scores=exit_scores,two_sided=fixed,forward=getattr(result,'forward',())) if sealed and not sufficient and not physical_ready else zero
+    domain=closed_walk_lower(network,index,sources,coverage,free,cancel) if sealed and not fixed and not sufficient and not physical_ready else 0.
     # Conditional stable attachments and complete-way incidence only.
     if fixed:
         outside_by_source=tuple(min(max(g,n),a) for g,n,a in zip(geo_min,graph,interior)) if sealed else zero
