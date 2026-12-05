@@ -715,6 +715,6 @@ def test_taxi_resume_invalidates_egress_when_unused_stop_arc_closes(monkeypatch)
     assert warm and cold and warm.seconds==pytest.approx(cold.seconds)
     assert cold.seconds>first.seconds
     monkeypatch.setattr(Matcher,'observe',lambda self,a,run:Observation('closed') if a==stop_arc else Observation('unmonitored',1.,1.,1.))
-    traffic=evaluate(n,starts,goal,[True],FakeClient(),static=solve(n,starts),tolerance=.01)
+    traffic=evaluate(n,starts,goal,[True],FakeClient(),static=solve(n,starts,goal),tolerance=.01)
     assert stop_arc in traffic.observations
     assert traffic.nominal and traffic.nominal.seconds==pytest.approx(cold.seconds)
