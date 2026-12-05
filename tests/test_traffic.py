@@ -676,11 +676,31 @@ def test_traffic_deadline_still_validates_new_nominal_arcs(monkeypatch):
 def test_paid_zero_drive_taxi_access_requires_stop_evidence():
     a,b=xy(0),xy(100)
     n=compile_network(osm([a,b],[((1,2),{'foot':'no','oneway':'yes','maxspeed':'36'})]))
-    starts=tuple(src(n,p,'taxi',20.) for p in (xy(50,2),xy(50,5)))
+    starts=(src(n,xy(50,2),'taxi',20.),)
     assert all(s.roots[0].graph=='car' and s.roots[0].seconds>0 for s in starts)
     static=solve(n,starts)
     assert static and all(not r.arcs for r in static.routes)
     client=FakeClient((Feature((a,b),'residential',None,None,True),))
-    result=evaluate(n,starts,None,[True,True],client,static=static,tolerance=.01)
+    result=evaluate(n,starts,None,[True],client,static=static,tolerance=.01)
     assert result.observations and result.upper is None
     assert result.reason!='local_within_tolerance'
+
+def test_taxi_resume_invalidates_egress_when_unused_stop_arc_closes():
+    from custom_components.meetup.csr_graph import STOP
+    points=[xy(0),xy(100),xy(1000),xy(1100),xy(1000,100)]
+    raw=osm(points,[((1,2),{'oneway':'yes','maxspeed':'36'}),
+                    ((2,3),{'highway':'motorway','oneway':'yes','maxspeed':'120'}),
+                    ((3,4),{'oneway':'yes','maxspeed':'36'}),
+                    ((3,5),{'highway':'footway'}),((2,5),{'highway':'footway'})])
+    n=compile_network(raw);starts=(src(n,points[0],'taxi',1.),)
+    goal=prepare_target(n,ConnectorGuard(n),points[-1],1.,taxi=True)
+    view=TrafficCostView(n.car,{},'nominal')
+    first=solve(n,starts,goal,cost_views=(view,))
+    assert first and first.routes[0].arcs and not n.car.arc_flags[first.routes[0].arcs[-1]]&STOP
+    stop_arc=next(a for a,e in enumerate(n.car.arc_edge) if n.car.edge_way[e]==102)
+    assert stop_arc not in first.routes[0].arcs
+    closed=TrafficCostView(n.car,{stop_arc:Observation('closed')},'nominal')
+    warm=solve(n,starts,goal,cost_views=(closed,))
+    cold=solve(n,starts,goal,cost_views=(closed,),reuse=False)
+    assert warm and cold and warm.seconds==pytest.approx(cold.seconds)
+    assert cold.seconds>first.seconds

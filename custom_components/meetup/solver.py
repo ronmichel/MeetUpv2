@@ -1080,10 +1080,12 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                     changed={a for a in old.states.keys()|new.states.keys()
                              if a<len(old.costs) and (old.costs[a]!=new.costs[a] or old.pieces.get(a)!=new.pieces.get(a))}
                     if changed:
+                        # A legal exit can depend on an unused outgoing stop arc.
+                        exit_changed=sources[i].mode=='taxi' and any(isfinite(old.costs[a])!=isfinite(new.costs[a]) or old.pieces.get(a)!=new.pieces.get(a) for a in changed)
                         children=defaultdict(list)
                         for state,r in prior.prev.items():
                             if r.state>=0:children[r.state].append(state)
-                            if any(step[4] in changed for step in r.tail):invalid.add(state)
+                            if exit_changed and prior.decode(state)[0]==EGRESS or any(step[4] in changed for step in r.tail):invalid.add(state)
                         stack=list(invalid)
                         while stack:
                             for child in children.get(stack.pop(),()):

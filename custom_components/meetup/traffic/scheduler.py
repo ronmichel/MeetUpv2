@@ -79,11 +79,13 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         for a in arcs:observations[a]=matcher.observe(a,run)
     def zero_stop(result):
         return bool(result and target is None and any(f and not r.arcs and evidence(src,r) for f,src,r in zip(flags,sources,result.routes)))
+    def finite_domain(v):
+        return all(isfinite(v.costs[a]) for a in v.states) and all(isfinite(rate) for rows in v.pieces.values() for _,_,rate in rows)
     def static_usable(vs):
         v=next((v for v in vs if v is not None),None)
         if v is None:return True
         if v.faster or v.kind=='upper' and (zero_stop(static) or any(f and r.arcs and not network.car.arc_flags[r.arcs[-1]]&STOP for f,r in zip(flags,static.routes))):return False
-        if strict_fixed and (not all(isfinite(v.costs[a]) for a in v.states) or not all(isfinite(rate) for rows in v.pieces.values() for _,_,rate in rows)):return False
+        if strict_fixed and not finite_domain(v):return False
         return all(v.costs[a]==network.car.arc_base_time[a] and
                    all(rate==v.costs[a] for _,_,rate in v.pieces.get(a,())) for a in static_arcs)
     def verified_route(result,nominal,pessimistic):
@@ -136,7 +138,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         # Car parking selection additionally requires an unchanged domain.
         monotone=static.group_lower is None and all(v is None or not v.faster for v in lv)
         if strict_fixed:
-            monotone=monotone and all(v is None or all(isfinite(v.costs[a]) for a in v.states) and all(isfinite(rate) for rows in v.pieces.values() for _,_,rate in rows) for v in nv)
+            monotone=monotone and all(v is None or finite_domain(v) for v in nv)
         lo=static if static.group_lower is None and static_usable(lv) else None
         same=same_costs(lv,nv)
         nom=lo if lo is not None and same else static if static_usable(nv) else route(nv,group_tolerance=0. if same and not monotone else tolerance)
