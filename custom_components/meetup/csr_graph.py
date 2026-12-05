@@ -1,7 +1,7 @@
 """Dense integer topology, OSM compilation and spatial index."""
 from array import array
 from dataclasses import dataclass
-from math import isfinite,sqrt
+from math import isfinite
 from itertools import chain
 from .tile_grid import CAR_CAP,R,distance,project,vector
 
