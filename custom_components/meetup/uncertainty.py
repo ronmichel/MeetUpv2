@@ -132,7 +132,7 @@ def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_
                 else:
                     srcs=tuple(roots[i,p] for i,p in enumerate(q))
                     if dense and _simple_free_eligible(network,srcs,views):
-                        calls+=1;opt=_simple_free(network,srcs,views,None,check,True,field_cache=scratch)
+                        calls+=1;opt=_simple_free(network,srcs,views,None,check,True,field_cache=scratch,values_only=True)
                         if opt is None:raise SnapError('incomplete_scenarios')
                     else:opt=evaluate(srcs,views)
                 optimal.append(opt.seconds);displacement=max(displacement,distance(result.point,opt.point))

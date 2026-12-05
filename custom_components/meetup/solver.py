@@ -434,7 +434,7 @@ def _boarding_exceptions(network):
 
 
 
-def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None,field_cache=None):
+def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None,field_cache=None,values_only=False):
     """Exact independent node fields on unrestricted, stoppable road graphs.
 
     Source cuts remain continuous edge functions. Reuse an unchanged source's
@@ -450,7 +450,7 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
     fwd,bwd=directions if directions is not None else ((),())
     # Distances and predecessors are dense: cap by retained node count,
     # not just the number of sources on a regional graph.
-    capacity=min(8,400000//max(1,len(g.osm_id)))
+    capacity=min(36 if field_cache is not None else 8,(1000000 if field_cache is not None else 400000)//max(1,len(g.osm_id)))
     reuse=reuse and capacity>0
     cache=(field_cache if field_cache is not None else getattr(network,'_free_fields',[])) if reuse else []
     fields=[];settled=0
@@ -617,6 +617,7 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
                     accept(times,interpolate(g.point(u),g.point(v),f),(e,f,chosen))
     if best is None:return None
     times,location=where;point=best[2];routes=[]
+    if values_only:return Result(point,tuple(Route(t,()) for t in times),settled,0,None)
     for i,(src,field) in enumerate(zip(sources,fields)):
         _,_,d,pred,seeds,_,_=field;mode='walk' if src.mode=='walking' else 'car'
         def prefix(k):
