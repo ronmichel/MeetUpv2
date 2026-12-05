@@ -47,7 +47,7 @@ def row(modes,traffic,phase,elapsed,result,requests,tiles):
                 uncertainty_scenarios=result.get('uncertainty_scenarios'),uncertainty_planned=result.get('uncertainty_scenarios_planned'),
                 optimal_uncertainty_seconds=result.get('optimal_time_uncertainty_seconds'),meeting_accuracy_m=result.get('meeting_accuracy_m'),
                 individual_seconds=result.get('individual_seconds'),path_km=result.get('path_km') or [m/1000 for m in result.get('individual_m',())],
-                route_geometry_present=bool(result.get('paths') or result.get('route_geometry')),traffic_incomplete=result.get('traffic_data_incomplete'),
+                route_geometry_present=bool(result.get('paths') or result.get('route_geometry')),traffic_incomplete=result.get('traffic_data_incomplete'),traffic_reason=result.get('traffic_reason'),
                 latitude=result.get('latitude'),longitude=result.get('longitude'))
 
 

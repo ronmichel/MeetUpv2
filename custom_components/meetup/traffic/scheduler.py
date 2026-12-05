@@ -5,6 +5,7 @@ from time import monotonic
 from .matching import Matcher,TrafficCostView,raster_candidate
 from ..overpass import FetchDeferred
 from ..solver import solve,continuous_relaxation
+from ..csr_graph import STOP
 from ..slowlog import mark
 
 
@@ -56,6 +57,13 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         if v.faster or v.kind=='upper' and zero_stop(static):return False
         if strict_fixed and (not all(isfinite(v.costs[a]) for a in v.states) or not all(isfinite(rate) for rows in v.pieces.values() for _,_,rate in rows)):return False
         return all(v.cost(a)==network.car.arc_base_time[a] and not v.pieces.get(a) for a in static_arcs)
+    def verified_route(result,nominal,pessimistic):
+        # A non-stoppable arrival may rely on a finite legal outgoing
+        # arc that is not part of the driven witness. Re-solve that case.
+        return result is not None and result.group_lower is None and all(
+            v is None or (not r.arcs or network.car.arc_flags[r.arcs[-1]]&STOP) and u.complete(r.arcs)
+            and all(v.cost(a)==u.cost(a) and v.pieces.get(a)==u.pieces.get(a) for a in r.arcs)
+            for v,u,r in zip(nominal,pessimistic,result.routes))
     memo=None;witnesses={}
     def route(costs,**kwargs):
         # A previous exact optimum survives a monotone cost increase
@@ -71,7 +79,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
                     if a is None:continue
                     changed={k for k in a.states.keys()|b.states.keys()
                              if a.costs[k]!=b.costs[k] or a.pieces.get(k)!=b.pieces.get(k)}
-                    if changed.intersection(r.arcs) or any(b.costs[k]<a.costs[k] or a.pieces.get(k)!=b.pieces.get(k) for k in changed):
+                    if changed.intersection(r.arcs) or any(not isfinite(b.costs[k]) or b.costs[k]<a.costs[k] or a.pieces.get(k)!=b.pieces.get(k) for k in changed):
                         valid=False;break
                 if valid:return result
         result=solve(network,sources,target,cost_views=costs,cancel=cancel,coverage=coverage,**kwargs)
@@ -100,9 +108,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         else:
             # A fully verified nominal optimum is also an upper optimum if
             # every used arc has identical pessimistic cost.
-            verified=target is not None and nom is not None and nom.group_lower is None and all(
-                v is None or u.complete(r.arcs) and all(v.cost(a)==u.cost(a) and v.pieces.get(a)==u.pieces.get(a) for a in r.arcs)
-                for v,u,r in zip(nv,uv,nom.routes))
+            verified=target is not None and verified_route(nom,nv,uv)
             up=nom if verified else lo if lo is not None and same_costs(lv,uv) and not zero_stop(lo) else nom if same_costs(nv,uv) and not zero_stop(nom) else static if static_usable(uv) else route(uv,group_tolerance=tolerance)
         # A proof-only route is an optimistic traffic witness (and may
         # request evidence), but must never become nominal or upper.
@@ -212,6 +218,13 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
     if arcs_of(nominal)-observations.keys():
         nominal=None;reason='traffic_validation_limit'
     incomplete=bool(nominal and any(f and not view.complete(evidence(src,r)) for f,src,view,r in zip(flags,sources,nominal_views,nominal.routes)))
+    # A verified alternative within the requested gap is preferable to a
+    # slightly shorter nominal route whose traffic is still unknown.
+    # Require identical nominal/upper costs on its entire real witness.
+    if incomplete and target is not None and upper is not None and lower is not None and upper.seconds-lower.seconds<=tolerance+1e-8:
+        uv=views('upper')
+        if verified_route(upper,nominal_views,uv):
+            nominal=upper;incomplete=False;reason='local_within_tolerance'
     if reason=='local_within_tolerance' and (not nominal or not upper or not lower or incomplete or upper.seconds-lower.seconds>tolerance+1e-8):
         reason='unobserved_or_ambiguous_path'
     return TrafficResult(nominal,lower,upper,observations,nominal_views,incomplete,reason,run.requests)
