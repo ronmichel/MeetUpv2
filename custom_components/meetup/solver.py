@@ -112,7 +112,8 @@ class Labels:
         return tuple(step for part in reversed(parts) for step in part)
     def record(self,key,t,ref):
         old=self.terminal.get(key)
-        if old is None or t<old[0]:self.terminal[key]=(t,ref)
+        if old is not None and old[0]<=t:return False
+        self.terminal[key]=(t,ref);return True
     def add_line(self,key,line):
         lines=self.pieces[key]
         # Same slope means globally dominated; retain the cheaper real path.
@@ -942,9 +943,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                 if s.mode=='car':parked_nodes[i]=n
             return
         key=overlay.terminal(kind,n)
-        old=lab.terminal.get(key)
-        if old is not None and old[0]<=t:return
-        lab.record(key,t,ref)
+        if not lab.record(key,t,ref):return
         if all(key in x.terminal for x in labels):
             rows=tuple(x.terminal[key] for x in labels);better(max(x[0] for x in rows),rows,overlay.point(*key))
         coarse_probe(i,key,t)
