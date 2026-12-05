@@ -143,7 +143,7 @@ def test_legacy_off_shortest_pair_path():
 def test_legacy_independent_directed_graph_oracle(seed,count,cases):
     rng=random.Random(seed)
     fixed=seed==85
-    for _ in range(cases):
+    for case in range(cases):
         side=3 if seed==2026 else 4
         nodes=[(i//side*.001,i%side*.001) for i in range(side*side)]
         links=[(i,j,*rng.choice([(True,True),(True,False),(False,True)]))
@@ -163,7 +163,7 @@ def test_legacy_independent_directed_graph_oracle(seed,count,cases):
         upper=max(expected) if fixed else expected
         if not isfinite(upper):assert r is None
         else:
-            assert r is not None
+            assert r is not None, (case,nodes,links,points,speeds,sources,goal,expected)
             assert r.seconds==pytest.approx(upper,abs=1e-6)
             if fixed:assert r.individual_seconds==pytest.approx(expected,abs=1e-6)
 
