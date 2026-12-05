@@ -498,7 +498,7 @@ def test_walk_only_map_promotes_for_car_and_taxi(tmp_path):
 
 def test_fixed_car_reverse_field_reuses_target_cut_after_gps_split_changes():
     from custom_components.meetup.tile_grid import interpolate
-    from custom_components.meetup.solver import fixed_car_batch
+    from custom_components.meetup.snapping import make_source
     points=[xy(0),xy(100),xy(200),xy(300)]
     n=compile_network(osm(points,[((1,2,3,4),{'maxspeed':'36'})]))
     g=ConnectorGuard(n);target=prepare_target(n,g,interpolate(points[2],points[3],.65),1.)
@@ -509,3 +509,28 @@ def test_fixed_car_reverse_field_reuses_target_cut_after_gps_split_changes():
         field=n._car_reverse_fields[0][-1]
         if f==.2:first=field
         else:assert field is first
+
+
+def test_free_uncertainty_batches_all_fixed_point_scenarios(monkeypatch):
+    from custom_components.meetup import uncertainty
+    a,b=xy(0),xy(200)
+    n=compile_network(osm([a,b],[((1,2),{})]));g=ConnectorGuard(n)
+    sources=[src(n,xy(20),'walking'),src(n,xy(180),'walking')]
+    result=solve(n,sources)
+    from custom_components.meetup.tile_grid import neighbors
+    coverage=Coverage(frozenset({point_tile(a),*neighbors(point_tile(a))}))
+    original=uncertainty.solve;calls=[]
+    def traced(*args,**kwargs):
+        calls.append(args[2] if len(args)>2 else None)
+        return original(*args,**kwargs)
+    monkeypatch.setattr(uncertainty,'solve',traced)
+    out=estimate(n,g,coverage,sources,[3.,3.],None,result,radius=10,car_recovery=0,time_budget=10.)
+    assert out['uncertainty_status']=='estimated',out
+    assert out['uncertainty_scenarios']==33
+    assert all(x is None for x in calls)
+    def timeout(*args,**kwargs):raise uncertainty.SensitivityBudgetExceeded
+    monkeypatch.setattr(uncertainty,'solve',timeout)
+    partial=estimate(n,g,coverage,sources,[3.,3.],None,result,radius=10,car_recovery=0,time_budget=10.)
+    assert partial['uncertainty_status']=='fixed_point_estimated'
+    assert partial['time_uncertainty_seconds']==out['time_uncertainty_seconds']
+    assert partial['optimal_time_uncertainty_seconds'] is None and partial['meeting_accuracy_m'] is None

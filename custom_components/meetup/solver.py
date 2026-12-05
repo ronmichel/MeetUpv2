@@ -434,7 +434,7 @@ def _boarding_exceptions(network):
 
 
 
-def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None):
+def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None,field_cache=None):
     """Exact independent node fields on unrestricted, stoppable road graphs.
 
     Source cuts remain continuous edge functions. Reuse an unchanged source's
@@ -453,7 +453,7 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
     # not just the number of sources on a regional graph.
     capacity=min(8,400000//max(1,len(g.osm_id)))
     reuse=reuse and capacity>0
-    cache=getattr(network,'_free_fields',[]) if reuse else []
+    cache=(field_cache if field_cache is not None else getattr(network,'_free_fields',[])) if reuse else []
     fields=[];settled=0
     def partial(costs,pieces,arc,l,r,total):
         if arc not in pieces:return (r-l)*total
@@ -524,7 +524,7 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
                     if nd<d[v]:d[v]=nd;pred[v]=a;heappush(heap,(nd,v))
         hit=(key,costs,d,pred,seeds,roots,pieces);fields.append(hit)
         if reuse:cache.append(hit);del cache[:-capacity]
-    if reuse:network._free_fields=cache
+    if reuse and field_cache is None:network._free_fields=cache
     best=None;U=inf;where=None
     def accept(times,p,location):
         nonlocal best,U,where
@@ -1276,7 +1276,7 @@ class _CarReverse:
 
 def _guided_fixed_batch(network,sources,target,view,overlay,field,cancel):
     speed=sources[0].walking_mps
-    if len(network.car.arc_edge)<1000 or (target,speed) not in getattr(network,'_potentials',{}) or view is not None and view.faster:return None
+    if len(network.car.arc_edge)<20000 or (target,speed) not in getattr(network,'_potentials',{}) or view is not None and view.faster:return None
     out=[]
     for src in sources:
         if cancel:cancel()
@@ -1292,7 +1292,7 @@ def fixed_car_batch(network,sources,target,view=None,cancel=None):
     if any(s.mode!='car' or s.walking_mps!=speed for s in sources):raise ValueError('incompatible Car batch')
     overlay=make_overlay(network,sources,target,(view,)*len(sources))
     approach=TargetSnap(overlay,target,cancel)
-    if view is not None and len(network.car.arc_edge)>=20000:
+    if view is not None:
         guided=_guided_fixed_batch(network,sources,target,view,overlay,approach,cancel)
         if guided is not None:return guided
     groups={}
