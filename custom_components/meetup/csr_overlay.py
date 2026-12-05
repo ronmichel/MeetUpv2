@@ -1,6 +1,6 @@
 """Sparse split overrides. Original CSR arrays and legal turns stay untouched."""
 from collections import defaultdict
-from .csr_graph import FWD,BWD,STOP,UNRESTRICTED
+from .csr_graph import FWD,BWD,STOP,UNRESTRICTED,row
 from .tile_grid import interpolate
 
 
@@ -110,7 +110,6 @@ class TransferOverlay:
     def car_in(self,n):
         c=self.network.car
         if n<len(c.osm_id):
-            from .csr_graph import row
             for a in row(c.node_in_offsets,c.node_in_arcs,n):yield self.arc_pieces[a][-1] if a in self.arc_pieces else a
         else:yield from self.c_virtual_in.get(n,())
     def reverse_turns(self,a):

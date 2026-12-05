@@ -1,8 +1,10 @@
 """Evidence and interval cost vectors. Unknown is never a verified upper."""
 from array import array
-from collections import OrderedDict
+from collections import OrderedDict,defaultdict
 from dataclasses import dataclass
-from math import inf,isfinite
+from math import inf,isfinite,ceil,cos,radians,degrees,hypot,floor,asinh,tan,pi
+from ..csr_graph import ROADS,UNRESTRICTED,row
+from ..tile_grid import R,point_tile,interpolate,distance
 
 KNOWN={'vector','vector_fallback','unmonitored','raster_green'}
 
@@ -47,7 +49,6 @@ class TrafficCostView:
         self.costs=array('d',[inf])*len(car.arc_base_time) if enabled and kind=='upper' else array('d',car.arc_base_time)
         self.faster=False
         if not enabled:return
-        from ..csr_graph import UNRESTRICTED
         faster=set()
         if kind=='lower':
             for a in getattr(car,'unrestricted',()):self.costs[a]=car.arc_base_time[a]*.75;faster.add(a)
@@ -74,8 +75,6 @@ class TrafficCostView:
 
 def segment_tiles(a,b,halo=20.,zoom=13):
     """Conservative tile set, including possible seam observations."""
-    from math import ceil,cos,radians,degrees
-    from ..tile_grid import R,point_tile,interpolate,distance
     N=1<<zoom
     count=max(1,ceil(distance(a,b)/1000));out=set()
     for i in range(count):
@@ -99,8 +98,6 @@ def _overlap(a,b,c,d,limit=12.):
     This is evidence matching, not a proof of legal connectivity. Long
     curved or polar segments remain ambiguous instead of invented matches.
     """
-    from math import cos,radians,hypot
-    from ..tile_grid import R,distance
     length=distance(a,b)
     if length>10000 or abs(a[0])>80:return None
     scale=R*cos(radians(a[0]));y=R
@@ -121,8 +118,6 @@ def _overlap(a,b,c,d,limit=12.):
 
 def _cells(a,b,halo=0.,limit=4096):
     """Conservative ~110 m angular grid for the local tangent matcher."""
-    from math import floor,cos,radians,degrees
-    from ..tile_grid import R
     d=degrees(halo/R)
     lon_pad=d/max(.001,cos(radians(min(89.999,max(abs(a[0]),abs(b[0]))+d))))
     lon=a[1]+(b[1]-a[1]+180)%360-180
@@ -134,7 +129,6 @@ def _cells(a,b,halo=0.,limit=4096):
 
 class _SegmentIndex:
     def __init__(self,features):
-        from collections import defaultdict
         self.rows=[];self.cells=defaultdict(list);self.large=[]
         for f in features:
             for p,q in zip(f.points,f.points[1:]):
@@ -199,7 +193,6 @@ class Matcher:
         return cached
     def _adjacent_closure(self,arc,feature,l,r):
         """Suppress only proven junction spill from the same feature."""
-        from ..csr_graph import ROADS,row
         c=self.network.car
         nodes=[]
         if l<=1e-8:nodes.append(c.arc_u[arc])
@@ -215,8 +208,6 @@ class Matcher:
         return False
 
     def observe(self,arc,run):
-        from ..csr_graph import ROADS,UNRESTRICTED
-        from ..tile_grid import interpolate
         c=self.network.car;a,b=c.point(c.arc_u[arc]),c.point(c.arc_v[arc]);road=ROADS[c.arc_road[arc]]
         required=sorted(self.tiles(arc));payload=[run.get('vector',k) for k in required];full=all(p is not None for p in payload)
         if not any(p is not None for p in payload):
@@ -235,7 +226,6 @@ class Matcher:
                 return value
         probes=[];spill=False
         hits=[];uncertain=False;base=c.arc_len[arc]/c.arc_base_time[arc]*3.6
-        from ..tile_grid import distance
         for entry in entries:
             if entry is None:continue
             for f,p,q in entry[1].candidates(a,b):
@@ -288,7 +278,6 @@ class Matcher:
 
 
 def _pixel(point,tile,size):
-    from math import asinh,tan,radians,pi
     z,x,y=tile;n=1<<z
     return ((point[1]+180)/360*n-x)*size,((1-asinh(tan(radians(point[0])))/pi)/2*n-y)*size
 
@@ -313,8 +302,6 @@ def _competing_road(network,arc,p,radius):
 
 
 def green_observation(network,arc,run,zoom=13):
-    from math import ceil,cos,radians,floor
-    from ..tile_grid import point_tile,interpolate
     N=1<<zoom
     if not raster_candidate(network,arc):return None
     c=network.car;a,b=c.point(c.arc_u[arc]),c.point(c.arc_v[arc]);length=c.arc_len[arc]
@@ -344,8 +331,6 @@ def green_observation(network,arc,run,zoom=13):
 # Pure raster supplies a nominal estimate only, never a closure authority.
 _PALETTE={(42,229,123):.875,(255,193,5):.55,(251,45,9):.25,(173,0,0):.075}
 def raster_estimate(network,arc,run,zoom=13):
-    from math import ceil,floor
-    from ..tile_grid import point_tile,interpolate
     c=network.car
     if not raster_candidate(network,arc):return Observation('raster_unknown')
     a,b=c.point(c.arc_u[arc]),c.point(c.arc_v[arc]);count=min(128,max(3,ceil(c.arc_len[arc]/8)))

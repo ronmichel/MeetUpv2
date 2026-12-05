@@ -10,14 +10,14 @@ from collections import defaultdict
 from dataclasses import dataclass,replace,field
 from weakref import ref as weakref
 from heapq import heappop,heappush
-from itertools import combinations
+from itertools import combinations,chain
 from math import floor,inf,isfinite,sqrt
-from .tile_grid import CAR_CAP,R,distance,interpolate,vector,cross,dot,unit
+from .tile_grid import CAR_CAP,R,distance,interpolate,vector,cross,dot,unit,point_tile
 from .csr_overlay import TransferOverlay
-from .csr_graph import STOP
+from .csr_graph import FWD,BWD,STOP,UNRESTRICTED,row
 from .traffic.matching import interval_cost
 from .ride_adapter import CarTaxiAdapter
-from .zone_approach import TargetSnap,walking_field
+from .zone_approach import TargetSnap,walking_field,EXACT_METERS
 from .bounds import speed_caps,attachment_pair_lower,domain_distance
 
 EPS=1e-8
@@ -199,7 +199,6 @@ def _forward_exits(network,overlay,labels,sources,views,index,U,cancel,*,target=
             arrivals=((network.walk.point(n),lab.times[lab.state(ACCESS,n)]) for n in index.walk)
         elif src.mode=='car' and view is None and not network.car.unrestricted and not network.issues:
             def car_arrivals():
-                from itertools import chain
                 rows=chain(((overlay.arc(state)[2],lab.times[state]) for state in lab.prev),
                            ((overlay.node(a),a.seconds) for a in src.roots))
                 for j,(n,t) in enumerate(rows):
@@ -226,8 +225,6 @@ def _forward_exits(network,overlay,labels,sources,views,index,U,cancel,*,target=
 
 def first_exit_lower(network,index,sources,target,U,*,max_visits=None,cancel=None,per_source=False,exit_scores=None,two_sided=False,forward=(),domains=()):
     """Conditional first-incidence bound; optional cell scores are ranking only."""
-    from .csr_graph import UNRESTRICTED,row
-    from .tile_grid import point_tile
     if not index.walk and not index.car:return (inf,)*len(sources) if per_source else inf
     reused=();prefixes=()
     if forward and (target is not None or not two_sided and exit_scores is None):
@@ -381,7 +378,6 @@ def make_overlay(network,sources,target,views):
 
 def _group_route(network,leader,member,route,view):
     """Reuse a real route only via the member's legal, paid initial root."""
-    from .csr_graph import FWD,BWD
     if leader==member:return route
     if not route.steps and len(leader.roots)!=1:return None
     for root in leader.roots:
@@ -425,7 +421,6 @@ def _group_route(network,leader,member,route,view):
 
 def _boarding_exceptions(network):
     """Limit of boarding just before a vertex on a shared stoppable arc."""
-    from .csr_graph import STOP
     cached=getattr(network,'_boarding_exceptions',None)
     if cached is not None:return cached
     c=network.car;out=defaultdict(list)
@@ -445,7 +440,6 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
     complete distances after another GPS position moves, without retaining
     virtual split states or repeating the minimax search for that person.
     """
-    from .csr_graph import FWD,BWD,row
     car=network.car;walk=network.walk;g=walk if any(s.mode=='walking' for s in sources) else car
     directions=getattr(car,'_free_directions',None)
     if directions is None and any(s.mode=='car' for s in sources):
@@ -600,7 +594,7 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
         for l,r in zip(cuts,cuts[1:]):
             groups=[]
             for field,((a,af),(b,ab)) in zip(fields,edge_rates):
-                d=field[2];rows=[];costs=field[1];pieces=field[6]
+                d=field[2];rows=[];pieces=field[6]
                 if isfinite(a):
                     start=partial(pieces,af,0.,l,a)
                     slope=partial(pieces,af,l,r,a)/(r-l) if af in pieces else a
@@ -682,7 +676,6 @@ def preferred_free(network,sources,target,views,cancel=None):
     # Keep the published point exactly, and charge the tiny projection
     # discrepancy as a connector (never an unaccounted change of target).
     d=distance(result.point,target.point)
-    from .zone_approach import EXACT_METERS
     if d>EXACT_METERS:return None
     if d==0:return result
     routes=tuple(Route(r.seconds+d/src.walking_mps,r.steps+(('walk',result.point,target.point,d,None),)) for src,r in zip(sources,result.routes))
@@ -711,7 +704,6 @@ def _simple_free_eligible(network,sources,views):
         if any(not isfinite(v.costs[a]) or any(not isfinite(rate) for _,_,rate in rows) for a,rows in v.pieces.items()):return False
     allowed=getattr(c,'_simple_free',None)
     if allowed is None:
-        from .csr_graph import STOP
         allowed=c._simple_free=all(f&STOP and c.turn_offsets[a+1]-c.turn_offsets[a]==c.node_out_offsets[n+1]-c.node_out_offsets[n]
                                   for a,(f,n) in enumerate(zip(c.arc_flags,c.arc_v)))
     return allowed and (len(modes)==1 or w.osm_id==c.osm_id and w.edge_u==c.edge_u and w.edge_v==c.edge_v)
@@ -1279,7 +1271,6 @@ class _CarReverse:
         if t<self.values[a]:self.values[a]=t;heappush(self.heap,(t,a))
 
     def root(self,root):
-        from .csr_graph import FWD
         o=self.overlay;c=o.network.car;f=root.fraction
         n=o.locations.get(('car',root.edge,f))
         if f<=0:n=c.edge_u[root.edge]
@@ -1404,7 +1395,6 @@ def fixed_taxi_batch(network,sources,target,view=None,cancel=None):
             n=o.node(root)
             if root.graph=='walk':choices.append((n,root.seconds))
             else:
-                from .csr_graph import STOP
                 if any(network.car.arc_flags[x]&STOP for x in network.car.arcs(root.edge)):choices.append((STOP0+n,root.seconds))
                 for x in o.car_out(n):
                     if o.stop(x):choices.append((RIDE0+x,root.seconds+o.arc_cost(x,view)))

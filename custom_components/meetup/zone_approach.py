@@ -6,6 +6,7 @@ from math import inf,isfinite,pi
 from .tile_grid import R,SAFETY,strictly_covered
 from .snapping import safe_walk,safe_stops,SnapError
 from .csr_graph import FWD,BWD
+from .csr_overlay import TransferOverlay
 
 TIE_METERS=.5
 EXACT_METERS=1e-5
@@ -265,7 +266,6 @@ def walking_field(network,target,cancel=None):
     fields=getattr(network,'_walking_target_fields',[])
     field=next((x for x in fields if x.target==target),None)
     if field is None:
-        from .csr_overlay import TransferOverlay
         field=TargetSnap(TransferOverlay(network,target.attachments),target,cancel)
     if field in fields:fields.remove(field)
     fields.append(field)

@@ -1,18 +1,20 @@
 """One map search, deterministic recovery and optional expansion scheduling."""
 from dataclasses import replace
-from math import inf
+from math import inf,radians
+from types import SimpleNamespace
 from time import monotonic
 from functools import lru_cache
-from .tile_grid import Coverage,SAFETY,point_tile,tile_bbox,tile_area,distance,corridor
+from .tile_grid import Coverage,SAFETY,R,point_tile,tile_bbox,tile_area,distance,corridor
 from .tiles import records_key
-from .csr_graph import compile_network,routing_element
+from .csr_graph import compile_network,routing_element,STOP
 from .connector import ConnectorGuard
 from .snapping import make_source,walking_component,recovery_walk_roots,SnapError
 from .zone_approach import prepare_target
-from .solver import solve
+from .solver import solve,preferred_free
 from .bounds import OpenIndex,proof,outside_for_result,sealed_unreachable
 from .traffic.scheduler import evaluate,TrafficSession,recover_blocked
-from .uncertainty import estimate,unavailable
+from .uncertainty import estimate,unavailable,exact_target
+from .traffic.matching import TrafficCostView,Matcher
 from .proximity import classify,nearby_groups
 from .presentation import publish
 from .slowlog import mark
@@ -22,8 +24,6 @@ from .slowlog import mark
 def _tile_ball(key):
     s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
     # Radius >= path via a meridian and parallel to every tile point.
-    from math import radians
-    from .tile_grid import R
     radius=R*radians((n-s+e-w)/2)
     return center,radius
 
@@ -360,20 +360,16 @@ class SearchEngine:
         held=False;optimum=result
         modes=tuple(p.mode for p in positions)
         if target is None and (not any(enabled) or traffic and meta.get('within_tolerance') and not traffic.incomplete and not recovered_traffic) and tolerance>0 and self.previous_point is not None and self.previous_modes==modes and distance(self.previous_point,result.point)>1e-5:
-            from .uncertainty import exact_target
             try:
                 goal=exact_target(self.network,self.guard,self.previous_point,cancel)
                 hold_limit=min(result.seconds,meta['conditional_lower_seconds'] if meta['conditional_map_within_tolerance'] else result.seconds)+tolerance
-                from .solver import preferred_free
                 candidate=preferred_free(self.network,sources,goal,views or (None,)*len(sources),cancel)
                 if candidate is None:candidate=solve(self.network,sources,goal,cost_views=views,cancel=cancel,max_seconds=hold_limit,use_potential=False)
                 upper_candidate=None
                 if traffic and candidate and all(not f or v.complete(r.arcs) for f,v,r in zip(enabled,views,candidate.routes)):
-                    from .traffic.matching import TrafficCostView
                     upper=TrafficCostView(self.network.car,traffic.observations,'upper')
                     # Same finite traversals and a legal final stop are a
                     # real pessimistic witness; do not route them twice.
-                    from .csr_graph import STOP
                     if all(not f or r.arcs and self.network.car.arc_flags[r.arcs[-1]]&STOP and
                            all(v.costs[a]==upper.costs[a] and v.pieces.get(a)==upper.pieces.get(a) for a in r.arcs)
                            for f,v,r in zip(enabled,views,candidate.routes)):
@@ -388,14 +384,12 @@ class SearchEngine:
                     if not traffic:meta['optimality_gap_seconds']=max(0.,candidate.seconds-meta['lower_bound_seconds'])
             except SnapError:pass
         if session is None and any(enabled) and any(f and r.arcs for f,r in zip(enabled,result.routes)):
-            from types import SimpleNamespace
             meta['within_tolerance']=False;meta['conditional_map_within_tolerance']=False;meta['proof_scope']='physical_lower_only'
             traffic=SimpleNamespace(nominal=result,lower=result,upper=None,incomplete=True,reason='no_api_key',requests=0)
         self.previous_point=result.point;self.previous_modes=modes
         if len(source_ids)==len(positions):self.previous_vehicle={source_ids[i]:s.roots[0].point for i,s in zip(mobile,sources) if s.mode=='car'}
         self.witness_tiles=set()
         if session:
-            from .traffic.matching import Matcher
             matcher=Matcher.shared(self.network,self.client)
             self.witness_tiles={k for f,r in zip(enabled,result.routes) if f for a in r.arcs for k in matcher.tiles(a)}
         data=publish(result,positions,mobile,meta,traffic)
