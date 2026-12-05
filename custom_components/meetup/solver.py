@@ -445,11 +445,11 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
     from .csr_graph import FWD,BWD,row
     car=network.car;walk=network.walk;g=walk if any(s.mode=='walking' for s in sources) else car
     directions=getattr(car,'_free_directions',None)
-    if directions is None:
+    if directions is None and any(s.mode=='car' for s in sources):
         fwd=array('i',[-1])*len(car.edge_len);bwd=array('i',[-1])*len(car.edge_len)
         for a,e in enumerate(car.arc_edge):(fwd if car.arc_flags[a]&FWD else bwd)[e]=a
         directions=car._free_directions=(fwd,bwd)
-    fwd,bwd=directions
+    fwd,bwd=directions if directions is not None else ((),())
     # Distances and predecessors are dense: cap by retained node count,
     # not just the number of sources on a regional graph.
     capacity=min(8,400000//max(1,len(g.osm_id)))
@@ -702,7 +702,9 @@ def _simple_free_eligible(network,sources,views):
     w,c=network.walk,network.car;g=w if 'walking' in modes else c
     if len(g.edge_len)<300:return False
     span=max((distance(a.point,b.point) for a,b in combinations(sources,2)),default=0.)
-    extent=distance((min(g.lat),min(g.lon)),(max(g.lat),max(g.lon)))
+    extent=getattr(g,'_extent',None)
+    if extent is None:
+        extent=g._extent=distance((min(g.lat),min(g.lon)),(max(g.lat),max(g.lon)))
     if span<extent*.25:return False
     if 'car' not in modes:return True
     for v in {id(v):v for v in views}.values():
