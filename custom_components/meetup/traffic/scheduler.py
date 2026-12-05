@@ -57,6 +57,8 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         if strict_fixed and (not all(isfinite(v.costs[a]) for a in v.states) or not all(isfinite(rate) for rows in v.pieces.values() for _,_,rate in rows)):return False
         return all(v.cost(a)==network.car.arc_base_time[a] and not v.pieces.get(a) for a in static_arcs)
     memo=None
+    def route(costs,**kwargs):
+        return solve(network,sources,target,cost_views=costs,cancel=cancel,coverage=coverage,**kwargs)
     def solve_views():
         nonlocal memo
         if memo is not None and memo[0]==observations:return memo[1]
@@ -69,14 +71,14 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
             monotone=monotone and all(v is None or all(isfinite(x) for x in v.costs) and all(isfinite(rate) for rows in v.pieces.values() for _,_,rate in rows) for v in nv)
         lo=static if static.group_lower is None and static_usable(lv) else None
         if lo is None and not monotone:
-            lo=solve(network,sources,target,cost_views=lv,cancel=cancel,coverage=coverage)
-        nom=lo if lo is not None and same_costs(lv,nv) else static if static_usable(nv) else solve(network,sources,target,cost_views=nv,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
+            lo=route(lv)
+        nom=lo if lo is not None and same_costs(lv,nv) else static if static_usable(nv) else route(nv,group_tolerance=tolerance)
         if strict_fixed:
             # Never move a strict-car park point merely because traffic is
             # unknown in the pessimistic view. Verify that same destination.
             reference=tuple(replace(p,nodes=(n,)) if p is not None else None for p,n in zip(nom.parkings,nom.parked_nodes)) if nom else None
-            up=solve(network,sources,target,cost_views=uv,cancel=cancel,coverage=coverage,parking_reference=reference) if reference else None
-        else:up=lo if lo is not None and same_costs(lv,uv) and not zero_stop(lo) else nom if same_costs(nv,uv) and not zero_stop(nom) else static if static_usable(uv) else solve(network,sources,target,cost_views=uv,cancel=cancel,coverage=coverage,group_tolerance=tolerance)
+            up=route(uv,parking_reference=reference) if reference else None
+        else:up=lo if lo is not None and same_costs(lv,uv) and not zero_stop(lo) else nom if same_costs(nv,uv) and not zero_stop(nom) else static if static_usable(uv) else route(uv,group_tolerance=tolerance)
         # A proof-only route is an optimistic traffic witness (and may
         # request evidence), but must never become nominal or upper.
         if lo is None and monotone and up is not None and up.seconds<=static.seconds+tolerance+1e-8 and (not strict_fixed or nom.parked_nodes==static.parked_nodes and nom.parkings==static.parkings):
@@ -84,7 +86,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
             if floor is not None and up.seconds-floor.seconds<=tolerance+1e-8:
                 memo=(dict(observations),(floor,nom,up,nv));return memo[1]
         if lo is None:
-            lo=solve(network,sources,target,cost_views=lv,cancel=cancel,coverage=coverage)
+            lo=route(lv)
         lo=continuous_relaxation(network,sources,target,lo,cost_views=lv,cancel=cancel,coverage=coverage)
         memo=(dict(observations),(lo,nom,up,nv));return memo[1]
     strategy=getattr(client,'strategy','vector')
@@ -99,6 +101,10 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         return arcs
     def arcs_of(*results):
         return {a for result in results if result for f,src,r in zip(flags,sources,result.routes) if f for a in evidence(src,r)}
+    def observe(arcs):
+        if not arcs:return
+        mark('traffic_match')
+        for a in arcs:observations[a]=matcher.observe(a,run)
     def needs(result):
         weights={}
         if result:
@@ -149,20 +155,16 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
     while True:
         if cancel:cancel()
         if lower is not None and monotonic()-start>=time_budget:reason='refresh_limit';break
-        mark('traffic_match')
-        for a in arcs_of(lower or static)-observations.keys():observations[a]=matcher.observe(a,run)
+        observe(arcs_of(lower or static)-observations.keys())
         lower,nominal,upper,nominal_views=solve_views()
         if lower is None:reason='traffic_no_route';break
         mark('traffic_witness')
         new_arcs=arcs_of(lower,nominal)-observations.keys()
-        if new_arcs:
-            mark('traffic_match')
-            for a in new_arcs:observations[a]=matcher.observe(a,run)
-            continue
+        if new_arcs:observe(new_arcs);continue
         if upper is not None and upper.seconds-lower.seconds<=tolerance+1e-8:reason='local_within_tolerance';break
         needed=needs(lower)
         for witness in (nominal,) if upper is nominal else (nominal,upper):
-            if witness is not lower:
+            if witness is not lower and witness is not None:
                 for k,v in needs(witness).items():needed[k]=max(needed.get(k,0.),v)
         if not needed:reason=session.failure or 'unobserved_or_ambiguous_path';break
         if warm_failure and (warm_failure!='request_budget' or strategy not in ('hybrid','raster_first')):reason=warm_failure;break
@@ -180,8 +182,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         if cancel:cancel()
         unseen=arcs_of(nominal)-observations.keys()
         if not unseen:break
-        mark('traffic_match')
-        for a in unseen:observations[a]=matcher.observe(a,run)
+        observe(unseen)
         lower,nominal,upper,nominal_views=solve_views()
     if arcs_of(nominal)-observations.keys():
         nominal=None;reason='traffic_validation_limit'
