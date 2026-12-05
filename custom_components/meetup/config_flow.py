@@ -1,6 +1,6 @@
 """Native HA configuration, with separate stable slots and routing settings."""
 import voluptuous as vol
-from urllib.parse import urlsplit
+from .overpass import endpoint_host
 from homeassistant import config_entries
 from homeassistant.helpers import selector
 from . import DOMAIN
@@ -56,7 +56,7 @@ def error(data,hass,exclude=None):
     urls=[data.get('overpass_url','')]
     if data.get('overpass_fallbacks','auto')!='auto':urls.extend(x.strip() for x in data.get('overpass_fallbacks','').split(',') if x.strip())
     try:
-        if any(urlsplit(x).scheme!='https' or not urlsplit(x).hostname or urlsplit(x).username or urlsplit(x).password for x in urls):return 'invalid_endpoint'
+        for url in urls:endpoint_host(url)
     except ValueError:return 'invalid_endpoint'
     key=data.get('tomtom_key')
     if key:

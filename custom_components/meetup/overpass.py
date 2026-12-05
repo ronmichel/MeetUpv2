@@ -68,12 +68,18 @@ def overpass_endpoints(primary=None,fallback='auto'):
     return tuple(dict.fromkeys((primary,*extra)))
 
 
+def endpoint_host(endpoint):
+    url=urlsplit(endpoint)
+    if url.scheme!='https' or not url.hostname or url.username or url.password:raise ValueError('HTTPS Overpass endpoints required')
+    return url.hostname
+
+
 class OverpassPool:
     _inflight={}
     def __init__(self,endpoints,budget,timeout=18,max_response_mib=10):
         self.endpoints=tuple(endpoints);self.budget=budget;self.timeout=timeout;self.max_response=int(max_response_mib*1024*1024);self.state_path=budget.path.with_name('overpass-backoff.json')
-        if not self.endpoints or any(urlsplit(x).scheme!='https' or not urlsplit(x).hostname or urlsplit(x).username or urlsplit(x).password for x in self.endpoints):raise ValueError('HTTPS Overpass endpoints required')
-        self.hosts={e:urlsplit(e).hostname for e in self.endpoints};self.attempts=deque(maxlen=20)
+        if not self.endpoints:raise ValueError('HTTPS Overpass endpoints required')
+        self.hosts={e:endpoint_host(e) for e in self.endpoints};self.attempts=deque(maxlen=20)
         with budget.lock:self.inflight=self._inflight.setdefault(str(budget.path.resolve()),set())
     def recent_attempts(self):
         with self.budget.lock:return list(self.attempts)
