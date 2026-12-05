@@ -494,3 +494,22 @@ def test_traffic_resume_invalidates_changed_path_dependencies(mode,fixed):
         assert resumed and fresh
         assert resumed.seconds==pytest.approx(fresh.seconds)
         assert resumed.individual_seconds==pytest.approx(fresh.individual_seconds)
+
+
+def test_fixed_taxi_identical_lower_nominal_and_verified_upper_reuse(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    a,b=xy(0),xy(100)
+    n=compile_network(osm([a,b],[((1,2),{'maxspeed':'36','oneway':'yes'})]))
+    starts=(src(n,a,'taxi'),);goal=prepare_target(n,ConnectorGuard(n),b,1.,taxi=True)
+    static=solve(n,starts,goal);calls=[]
+    original=scheduler.solve
+    def counted(*args,**kwargs):
+        calls.append(tuple(v.kind if v else None for v in kwargs.get('cost_views',())))
+        return original(*args,**kwargs)
+    monkeypatch.setattr(scheduler,'solve',counted)
+    result=evaluate(n,starts,goal,[True],FakeClient((Feature((a,b),'residential',.5,18.,False),)),static=static,tolerance=.01)
+    assert result.nominal and result.upper and result.lower
+    assert result.nominal.seconds==pytest.approx(20.)
+    assert result.upper.seconds==pytest.approx(result.lower.seconds)
+    assert not result.incomplete
+    assert ('lower',) not in calls

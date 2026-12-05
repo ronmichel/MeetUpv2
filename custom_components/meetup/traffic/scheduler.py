@@ -56,9 +56,27 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         if v.faster or v.kind=='upper' and zero_stop(static):return False
         if strict_fixed and (not all(isfinite(v.costs[a]) for a in v.states) or not all(isfinite(rate) for rows in v.pieces.values() for _,_,rate in rows)):return False
         return all(v.cost(a)==network.car.arc_base_time[a] and not v.pieces.get(a) for a in static_arcs)
-    memo=None
+    memo=None;witnesses={}
     def route(costs,**kwargs):
-        return solve(network,sources,target,cost_views=costs,cancel=cancel,coverage=coverage,**kwargs)
+        # A previous exact optimum survives a monotone cost increase
+        # outside its own route. Do not apply to strict parking changes
+        # or free-meeting models whose stop domains depend on evidence.
+        role=next((v.kind for v in costs if v is not None),None)
+        prior=witnesses.get(role)
+        if target is not None and not strict_fixed and not kwargs.get('parking_reference') and prior:
+            old,result=prior
+            if result is not None and result.group_lower is None:
+                valid=True
+                for a,b,r in zip(old,costs,result.routes):
+                    if a is None:continue
+                    changed={k for k in a.states.keys()|b.states.keys()
+                             if a.costs[k]!=b.costs[k] or a.pieces.get(k)!=b.pieces.get(k)}
+                    if changed.intersection(r.arcs) or any(b.costs[k]<a.costs[k] or a.pieces.get(k)!=b.pieces.get(k) for k in changed):
+                        valid=False;break
+                if valid:return result
+        result=solve(network,sources,target,cost_views=costs,cancel=cancel,coverage=coverage,**kwargs)
+        witnesses[role]=(costs,result)
+        return result
     def solve_views():
         nonlocal memo
         if memo is not None and memo[0]==observations:return memo[1]
@@ -73,12 +91,19 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         if lo is None and not monotone:
             lo=route(lv)
         nom=lo if lo is not None and same_costs(lv,nv) else static if static_usable(nv) else route(nv,group_tolerance=tolerance)
+        if lo is None and nom is not None and nom.group_lower is None and same_costs(lv,nv):lo=nom
         if strict_fixed:
             # Never move a strict-car park point merely because traffic is
             # unknown in the pessimistic view. Verify that same destination.
             reference=tuple(replace(p,nodes=(n,)) if p is not None else None for p,n in zip(nom.parkings,nom.parked_nodes)) if nom else None
             up=route(uv,parking_reference=reference) if reference else None
-        else:up=lo if lo is not None and same_costs(lv,uv) and not zero_stop(lo) else nom if same_costs(nv,uv) and not zero_stop(nom) else static if static_usable(uv) else route(uv,group_tolerance=tolerance)
+        else:
+            # A fully verified nominal optimum is also an upper optimum if
+            # every used arc has identical pessimistic cost.
+            verified=target is not None and nom is not None and nom.group_lower is None and all(
+                v is None or u.complete(r.arcs) and all(v.cost(a)==u.cost(a) and v.pieces.get(a)==u.pieces.get(a) for a in r.arcs)
+                for v,u,r in zip(nv,uv,nom.routes))
+            up=nom if verified else lo if lo is not None and same_costs(lv,uv) and not zero_stop(lo) else nom if same_costs(nv,uv) and not zero_stop(nom) else static if static_usable(uv) else route(uv,group_tolerance=tolerance)
         # A proof-only route is an optimistic traffic witness (and may
         # request evidence), but must never become nominal or upper.
         if lo is None and monotone and up is not None and up.seconds<=static.seconds+tolerance+1e-8 and (not strict_fixed or nom.parked_nodes==static.parked_nodes and nom.parkings==static.parkings):
