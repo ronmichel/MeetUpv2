@@ -655,12 +655,16 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     # One static label cache for all modes. Fixed walking already uses
     # the reverse target field and does not benefit from forward labels.
     has_ride=any(s.mode!='walking' for s in sources)
-    reusable=(not fixed or has_ride) and not _proof_boarding and _weights is None and _prepared is None and _overlay is None and parking_reference is None and all(v is None for v in views)
+    cacheable=(not fixed or has_ride) and not _proof_boarding and _weights is None and _prepared is None and _overlay is None
+    traffic_reusable=cacheable and fixed and has_ride and any(v is not None for v in views)
+    reusable=cacheable and parking_reference is None and all(v is None for v in views)
     resume_key=(tuple((s.mode,s.point,s.walking_mps,s.roots,s.group,s.free_radius) for s in sources),target,geometric)
-    memo=getattr(network,'_routing_resume',None) if reusable else None
+    traffic_key=tuple((v.kind,v.enabled) if v is not None else None for v in views)
+    traffic_cache=getattr(network,'_traffic_routing_resume',{}) if traffic_reusable else {}
+    memo=traffic_cache.get(traffic_key) if traffic_reusable else getattr(network,'_routing_resume',None) if reusable else None
     prior_result=None;resume_egress=[]
     if memo is not None and memo[0]==resume_key:
-        _,counts,old_splits,old_labels,old_result=memo
+        _,counts,old_splits,old_labels,old_result=memo[:5]
         ow,oc,oe,oa=counts;w,c=network.walk,network.car
         dw,dc,da=len(w.osm_id)-ow,len(c.osm_id)-oc,len(c.arc_edge)-oa
         def map_node(kind,n):
@@ -686,7 +690,25 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                     n=n+da if layer==RIDE and n>=oa else n if layer==RIDE else map_node('walk',n)
                     return lab.state(layer,n)
                 def map_ref(r):return Ref(map_state(r.state),r.tail) if r.state>=0 else r
+                invalid=set()
+                if traffic_reusable and views[i] is not None:
+                    old,new=memo[5][i],views[i]
+                    # Unknown defaults are unchanged within a cost role.
+                    # Invalidate every dependency of an affected ride arc,
+                    # including closures, speedups and partial intervals.
+                    changed={a for a in old.states.keys()|new.states.keys()
+                             if old.costs[a]!=new.costs[a] or old.pieces.get(a)!=new.pieces.get(a)}
+                    if changed:
+                        children=defaultdict(list)
+                        for state,r in prior.prev.items():
+                            if r.state>=0:children[r.state].append(state)
+                            if any(step[4] in changed for step in r.tail):invalid.add(state)
+                        stack=list(invalid)
+                        while stack:
+                            for child in children.get(stack.pop(),()):
+                                if child not in invalid:invalid.add(child);stack.append(child)
                 for state,r in prior.prev.items():
+                    if state in invalid:continue
                     new=map_state(state);lab.times[new]=prior.times[state];lab.prev[new]=map_ref(r)
                 if not fixed:
                     for (kind,n),(t,r) in prior.terminal.items():
@@ -806,10 +828,16 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     routes=prior_result.routes if rows is None else tuple(Route(t,lab.trace(ref)) for lab,(t,ref) in zip(labels,rows))
     forward=_forward_exits(network,overlay,labels,sources,views,proof_index,max(r.seconds for r in routes),cancel,target=target,routes=routes,potential=bool(potentials)) if proof_index is not None else ()
     result=Result(point,routes,settled[0],settled[1],cells,tuple(parkings),tuple(parked_nodes),forward=forward)
-    if reusable:
-        if sum(len(l.prev) for l in labels)<=250000 and sum(len(l.times) for l in labels)<=2000000:
+    if reusable or traffic_reusable:
+        cap=400000 if traffic_reusable else 2000000
+        if sum(len(l.prev) for l in labels)<=cap//8 and sum(len(l.times) for l in labels)<=cap:
             counts=(len(network.walk.osm_id),len(network.car.osm_id),len(network.walk.edge_len),len(network.car.arc_edge))
-            network._routing_resume=(resume_key,counts,overlay.splits,labels,(replace(result,forward=()),len(overlay.c_pieces)))
+            memo=(resume_key,counts,overlay.splits,labels,(replace(result,forward=()),len(overlay.c_pieces)))
+            if traffic_reusable:
+                if len(traffic_cache)>=3 and traffic_key not in traffic_cache:traffic_cache.pop(next(iter(traffic_cache)))
+                traffic_cache[traffic_key]=memo+(views,);network._traffic_routing_resume=traffic_cache
+            else:network._routing_resume=memo
+        elif traffic_reusable:traffic_cache.pop(traffic_key,None)
         else:network._routing_resume=None
     return result
 
