@@ -24,6 +24,14 @@ jobs:
         run: |
           python scripts/benchmark.py --side 161 --spacing 36
           python -m pytest -q -s tests/test_coordinator_performance.py
+      - if: matrix.python == '3.13'
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ronmichel/MeetUp
+          ref: d8234af5fc088dd717a3e3b9a24c0a7abda2dfb1
+          path: .legacy-benchmark
+      - if: matrix.python == '3.13'
+        run: python scripts/compare_legacy.py --old .legacy-benchmark --side 13 --people 2 4
   hassfest:
     runs-on: ubuntu-latest
     steps:
