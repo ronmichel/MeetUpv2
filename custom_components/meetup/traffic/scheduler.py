@@ -57,7 +57,8 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         if v is None:return True
         if v.faster or v.kind=='upper' and (zero_stop(static) or any(f and r.arcs and not network.car.arc_flags[r.arcs[-1]]&STOP for f,r in zip(flags,static.routes))):return False
         if strict_fixed and (not all(isfinite(v.costs[a]) for a in v.states) or not all(isfinite(rate) for rows in v.pieces.values() for _,_,rate in rows)):return False
-        return all(v.cost(a)==network.car.arc_base_time[a] and not v.pieces.get(a) for a in static_arcs)
+        return all(v.costs[a]==network.car.arc_base_time[a] and
+                   all(rate==v.costs[a] for _,_,rate in v.pieces.get(a,())) for a in static_arcs)
     def verified_route(result,nominal,pessimistic):
         # A non-stoppable arrival may rely on a finite legal outgoing
         # arc that is not part of the driven witness. Re-solve that case.
@@ -78,7 +79,8 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         role=next((v.kind for v in costs if v is not None),None)
         prior=witnesses.get(role)
         if not strict_fixed and not kwargs.get('parking_reference') and prior:
-            old,result=prior
+            old,result,old_limit=prior
+            if result is None and kwargs.get('max_seconds',inf)<=old_limit and same_costs(old,costs):return None
             if result is not None and result.group_lower is None:
                 valid=True
                 for a,b,r in zip(old,costs,result.routes):
@@ -89,7 +91,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
                         valid=False;break
                 if valid and result.seconds<=kwargs.get('max_seconds',inf)+1e-8:return result
         result=solve(network,sources,target,cost_views=costs,cancel=cancel,coverage=coverage,**kwargs)
-        witnesses[role]=(costs,result)
+        witnesses[role]=(costs,result,kwargs.get('max_seconds',inf))
         return result
     def solve_views():
         nonlocal memo

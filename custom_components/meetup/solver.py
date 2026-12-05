@@ -495,10 +495,16 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
         d=array('d',[inf])*len(g.osm_id);pred=array('i',[-1])*len(d);seeds={};roots=defaultdict(list);heap=[]
         def seed(n,t,k,arc,f):
             if t<d[n]:d[n]=t;seeds[n]=(k,arc,f);heappush(heap,(t,n))
+        upper=src.mode=='car' and view is not None and view.enabled and view.kind=='upper'
+        def verified_node(n):
+            from .csr_graph import row
+            return not upper or any(isfinite(costs[a]) for a in car.outgoing(n)) or any(isfinite(costs[a]) for a in row(car.node_in_offsets,car.node_in_arcs,n))
         for k,root in enumerate(src.roots):
             e=root.edge;f=root.fraction;u,v=g.endpoints(e);roots[e].append((k,root))
-            if f==0:seed(u,root.seconds,k,None,0.)
-            elif f==1:seed(v,root.seconds,k,None,1.)
+            if f==0:
+                if verified_node(u):seed(u,root.seconds,k,None,0.)
+            elif f==1:
+                if verified_node(v):seed(v,root.seconds,k,None,1.)
             else:
                 (a,af),(b,ab)=rates(src,costs,e)
                 if isfinite(a):seed(v,root.seconds+partial(costs,pieces,af,f,1.,a),k,af,1.)
@@ -655,8 +661,12 @@ def _simple_free_eligible(network,sources,views):
     extent=distance((min(g.lat),min(g.lon)),(max(g.lat),max(g.lon)))
     if span<extent*.25:return False
     if 'car' not in modes:return True
-    if any(v is not None and (v.kind=='upper' and v.enabled or any(not isfinite(t) for t in v.costs) or
-           any(not isfinite(rate) for rows in v.pieces.values() for _,_,rate in rows)) for v in views):return False
+    for v in views:
+        if v is None or not v.enabled:continue
+        # The verified graph may have wholly absent arcs. Any partially
+        # closed/unknown arc is still handled by the general split solver.
+        if v.kind!='upper' and any(not isfinite(t) for t in v.costs):return False
+        if any(not isfinite(v.costs[a]) or any(not isfinite(rate) for _,_,rate in rows) for a,rows in v.pieces.items()):return False
     allowed=getattr(c,'_simple_free',None)
     if allowed is None:
         from .csr_graph import STOP
@@ -726,8 +736,10 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             steps.extend(field.walk_path(n));routes.append(Route(t,tuple(steps)))
         empty=(None,)*len(sources)
         return Result(target.point,tuple(routes),0,0,None,empty,empty)
-    if not fixed and not _proof_boarding and _weights is None and _overlay is None and not isfinite(max_seconds) and geometric and use_grid and _simple_free_eligible(network,sources,views):
-        return _simple_free(network,sources,views,proof_index,cancel,reuse)
+    if not fixed and not _proof_boarding and _weights is None and _overlay is None and geometric and use_grid and _simple_free_eligible(network,sources,views):
+        upper=any(v is not None and v.enabled and v.kind=='upper' for v in views)
+        result=_simple_free(network,sources,views,proof_index,cancel,reuse and not upper)
+        return result if result is not None and result.seconds<=limit+EPS else None
     weights=_weights or (1,)*len(sources)
     if _prepared is not None:
         if not fixed:raise ValueError('prepared approach requires fixed target')

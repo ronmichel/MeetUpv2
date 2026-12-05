@@ -54,8 +54,10 @@ class TrafficCostView:
         self.faster=bool(faster)
     def cost(self,a,l=0.,r=1.):
         if r<=l:return 0.
+        pieces=self.pieces.get(a)
+        if not pieces:return (r-l)*self.costs[a]
         cursor=l;total=0.
-        for x,y,rate in self.pieces.get(a,()):
+        for x,y,rate in pieces:
             x=max(l,x);y=min(r,y)
             if y<=x:continue
             if x>cursor:total+=(x-cursor)*self.costs[a]

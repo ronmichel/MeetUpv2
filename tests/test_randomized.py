@@ -116,3 +116,24 @@ def test_dense_finite_piecewise_traffic_and_preferred_point(seed):
     wanted=solve(n,sources,goal,cost_views=views,geometric=False,use_grid=False,reuse=False)
     held=_simple_free(n,sources,views,None,None,True,preferred=goal)
     assert held and wanted and held.seconds==pytest.approx(wanted.seconds,abs=2e-5)
+
+
+@pytest.mark.parametrize('seed',range(20))
+def test_dense_verified_subgraph_agrees_with_general_upper_solver(seed):
+    from custom_components.meetup.solver import _simple_free
+    from custom_components.meetup.traffic.matching import TrafficCostView,Observation
+    from custom_components.meetup.tile_grid import interpolate
+    rng=random.Random(seed+9410);side=5;points=[xy(j*100,i*100) for i in range(side) for j in range(side)]
+    ways=[((i*side+j+1,b),{'maxspeed':'36'}) for i in range(side) for j in range(side)
+          for b in ([i*side+j+2] if j+1<side else [])+([i*side+j+side+1] if i+1<side else [])]
+    n=compile_network(osm(points,ways));g=ConnectorGuard(n)
+    sources=tuple(make_source(n,g,interpolate(points[a-1],points[b-1],rng.choice((0.,.37,1.))),mode,1.4,1.,0.)
+                  for mode,(a,b) in zip(('car','car','walking'),[rng.choice(ways)[0] for _ in range(3)]))
+    obs={a:Observation('unmonitored',1.,1.,1.) for a in range(len(n.car.arc_edge)) if rng.random()<.65}
+    view=TrafficCostView(n.car,obs,'upper');views=(view,view,None)
+    expected=solve(n,sources,cost_views=views,geometric=False,use_grid=False,reuse=False)
+    actual=_simple_free(n,sources,views,None,None,False)
+    assert (actual is None)==(expected is None)
+    if actual:
+        assert actual.seconds==pytest.approx(expected.seconds,abs=1e-6)
+        assert all(view.complete(r.arcs) for r in actual.routes[:2])
