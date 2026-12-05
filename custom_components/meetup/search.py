@@ -239,11 +239,12 @@ class SearchEngine:
             area=coverage.area;scores=meta.get('frontier_scores',{});target_tiles=set(meta.get('target_frontier_tiles',()))
             for k in coverage.frontier():
                 if area+tile_area(k)>max_area+1e-8:continue
-                snap=any(need and tile_distance(p.point,k)<=r+SAFETY for p,r,need in zip(positions,domains,snap_needed))
+                distances=tuple(tile_distance(p.point,k) for p in positions) if k not in scores else None
+                snap=any(need and (distances[i] if distances is not None else tile_distance(p.point,k))<=r+SAFETY for i,(p,r,need) in enumerate(zip(positions,domains,snap_needed)))
                 repair_distance=min((tile_distance(p,k) for p in component_points),default=inf)
                 repair_distances[k]=repair_distance
                 repair=k in target_tiles or repair_distance<=SAFETY
-                rank=scores[k] if k in scores else min(tile_distance(p.point,k) for p in positions)
+                rank=scores[k] if distances is None else min(distances)
                 candidates.append((0 if repair else 1 if snap else 2,rank,k))
             if component_points and candidates:
                 nearest=min(repair_distances.values())

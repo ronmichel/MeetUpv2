@@ -88,7 +88,9 @@ class Coverage:
     def contains(self,p):return point_tile(p) in self.keys
     @cached_property
     def area(self):return sum(map(tile_area,self.keys))
-    def frontier(self):return {j for k in self.keys for j in neighbors(k)}-self.keys
+    @cached_property
+    def _frontier(self):return frozenset(j for k in self.keys for j in neighbors(k))-self.keys
+    def frontier(self):return self._frontier
     @cached_property
     def _edges(self):
         sides=[]
