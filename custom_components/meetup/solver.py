@@ -434,7 +434,7 @@ def _boarding_exceptions(network):
 
 
 
-def _simple_free(network,sources,views,proof_index,cancel,reuse):
+def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None):
     """Exact independent node fields on unrestricted, stoppable road graphs.
 
     Source cuts remain continuous edge functions. Reuse an unchanged source's
@@ -455,25 +455,41 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse):
     reuse=reuse and capacity>0
     cache=getattr(network,'_free_fields',[]) if reuse else []
     fields=[];settled=0
+    def partial(costs,pieces,arc,l,r,total):
+        if arc not in pieces:return (r-l)*total
+        base,rows=pieces[arc];cursor=l;value=0.
+        for a,b,rate in rows:
+            a=max(a,l);b=min(b,r)
+            if b<=a:continue
+            value+=(a-cursor)*base+(b-a)*rate;cursor=b
+        return value+(r-cursor)*base
     def rates(src,costs,e):
         if src.mode=='walking':
             d=walk.edge_len[e]/src.walking_mps;flags=walk.edge_flags[e]
             return ((d if flags&FWD else inf,None),(d if flags&BWD else inf,None))
         return ((costs[fwd[e]],fwd[e]) if fwd[e]>=0 else (inf,None),
                 (costs[bwd[e]],bwd[e]) if bwd[e]>=0 else (inf,None))
-    cost_vectors={}
+    # Full arc distances are integrated once. Only genuinely nonuniform
+    # finite intervals require extra breakpoints for continuous meetings.
+    cost_vectors={};profiles=[]
     for src,view in zip(sources,views):
         if cancel:cancel()
-        costs=None
+        costs=None;pieces={}
         if src.mode=='car':
             if id(view) not in cost_vectors:
                 costs=car.arc_base_time if view is None else array('d',view.costs)
                 if view is not None:
-                    for a,rows in view.pieces.items():costs[a]=rows[0][2]
-                cost_vectors[id(view)]=costs
-            costs=cost_vectors[id(view)]
+                    for a,rows in view.pieces.items():
+                        base=view.costs[a]
+                        costs[a]=view.cost(a)
+                        if all(rate==base for _,_,rate in rows):continue
+                        if len(rows)==1 and rows[0][:2]==(0.,1.):continue
+                        pieces[a]=(base,rows)
+                cost_vectors[id(view)]=costs,pieces
+            costs,pieces=cost_vectors[id(view)]
+        profiles.append(pieces)
         key=(src.mode,src.point,src.walking_mps,src.roots)
-        hit=next((x for x in cache if x[0]==key and (x[1] is costs or x[1]==costs)),None)
+        hit=next((x for x in cache if x[0]==key and (x[1] is costs or x[1]==costs) and x[6]==pieces),None)
         if hit is not None:
             cache.remove(hit);cache.append(hit);fields.append(hit);continue
         d=array('d',[inf])*len(g.osm_id);pred=array('i',[-1])*len(d);seeds={};roots=defaultdict(list);heap=[]
@@ -485,8 +501,8 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse):
             elif f==1:seed(v,root.seconds,k,None,1.)
             else:
                 (a,af),(b,ab)=rates(src,costs,e)
-                if isfinite(a):seed(v,root.seconds+(1-f)*a,k,af,1.)
-                if isfinite(b):seed(u,root.seconds+f*b,k,ab,0.)
+                if isfinite(a):seed(v,root.seconds+partial(costs,pieces,af,f,1.,a),k,af,1.)
+                if isfinite(b):seed(u,root.seconds+partial(costs,pieces,ab,1-f,1.,b),k,ab,0.)
         while heap:
             t,n=heappop(heap)
             if t!=d[n]:continue
@@ -500,7 +516,7 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse):
                 for a in car.outgoing(n):
                     v=car.arc_v[a];nd=t+costs[a]
                     if nd<d[v]:d[v]=nd;pred[v]=a;heappush(heap,(nd,v))
-        hit=(key,costs,d,pred,seeds,roots);fields.append(hit)
+        hit=(key,costs,d,pred,seeds,roots,pieces);fields.append(hit)
         if reuse:cache.append(hit);del cache[:-capacity]
     if reuse:network._free_fields=cache
     best=None;U=inf;where=None
@@ -509,31 +525,46 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse):
         t=max(times);score=(t,sum(times),p)
         if t<=U+EPS and (best is None or t<U-EPS or abs(t-U)<=EPS and score[1:]<best[1:]):
             best=score;U=t;where=(tuple(times),location)
-    for n,times in enumerate(zip(*(x[2] for x in fields))):
+    preferred_edges=None
+    if preferred is not None:
+        preferred_edges=defaultdict(set)
+        for a in preferred.attachments:preferred_edges[a.edge].add(a.fraction)
+    for n,times in (() if preferred_edges is not None else enumerate(zip(*(x[2] for x in fields)))):
         if cancel and n%512==0:cancel()
         if max(times)<=U+EPS and all(isfinite(t) for t in times):accept(times,g.point(n),n)
-    for e,(u,v,length) in enumerate(zip(g.edge_u,g.edge_v,g.edge_len)):
+    edges=range(len(g.edge_len)) if preferred_edges is None else sorted(preferred_edges)
+    for e in edges:
+        u,v=g.endpoints(e)
         if cancel and e%256==0:cancel()
         # A continuous arrival cannot precede both endpoints and all
         # on-edge roots. This rejects nearly all irrelevant regional edges.
         if any(min(field[2][u],field[2][v],min((a.seconds for _,a in field[5].get(e,())),default=inf))>U+EPS
                for field in fields):continue
-        cuts=sorted({0.,1.}|{a.fraction for field in fields for _,a in field[5].get(e,())})
+        cuts={0.,1.}|{a.fraction for field in fields for _,a in field[5].get(e,())}
         edge_rates=[rates(src,field[1],e) for src,field in zip(sources,fields)]
+        if preferred_edges is not None:cuts.update(preferred_edges[e])
+        for pieces,((_,af),(_,ab)) in zip(profiles,edge_rates):
+            cuts.update(f for l,r,_ in pieces.get(af,(0.,()))[1] for f in (l,r))
+            cuts.update(1-f for l,r,_ in pieces.get(ab,(0.,()))[1] for f in (l,r))
+        cuts=sorted(cuts)
         for l,r in zip(cuts,cuts[1:]):
             groups=[]
             for field,((a,af),(b,ab)) in zip(fields,edge_rates):
-                d=field[2];rows=[]
+                d=field[2];rows=[];costs=field[1];pieces=field[6]
                 if isfinite(a):
-                    rows.append(min([(d[u],a,u,0.,af)]+[(root.seconds-root.fraction*a,a,-k-1,root.fraction,af) for k,root in field[5].get(e,()) if root.fraction<=l],key=lambda x:x[0]))
+                    start=partial(costs,pieces,af,0.,l,a)
+                    slope=partial(costs,pieces,af,l,r,a)/(r-l) if af in pieces else a
+                    rows.append(min([(d[u]+start-slope*l,slope,u,0.,af)]+[(root.seconds+partial(costs,pieces,af,root.fraction,l,a)-slope*l,slope,-k-1,root.fraction,af) for k,root in field[5].get(e,()) if root.fraction<=l],key=lambda x:x[0]))
                 if isfinite(b):
-                    rows.append(min([(d[v]+b,-b,v,1.,ab)]+[(root.seconds+root.fraction*b,-b,-k-1,root.fraction,ab) for k,root in field[5].get(e,()) if root.fraction>=r],key=lambda x:x[0]))
+                    start=partial(costs,pieces,ab,0.,1-l,b)
+                    slope=partial(costs,pieces,ab,1-r,1-l,b)/(r-l) if ab in pieces else b
+                    rows.append(min([(d[v]+start+slope*l,-slope,v,1.,ab)]+[(root.seconds+partial(costs,pieces,ab,1-root.fraction,1-l,b)+slope*l,-slope,-k-1,root.fraction,ab) for k,root in field[5].get(e,()) if root.fraction>=r],key=lambda x:x[0]))
                 rows=[x for x in rows if isfinite(x[0])]
                 if not rows or min(min(x[0]+x[1]*l,x[0]+x[1]*r) for x in rows)>U+EPS:break
                 groups.append(rows)
             if len(groups)!=len(sources):continue
-            fractions={l,r}
-            for a,b in combinations([x for rows in groups for x in rows],2):
+            fractions={l,r} if preferred_edges is None else preferred_edges[e]&{l,r}
+            for a,b in combinations([x for rows in groups for x in rows],2) if preferred_edges is None else ():
                 if a[1]==b[1]:continue
                 f=(b[0]-a[0])/(a[1]-b[1])
                 if l<f<r:fractions.add(f)
@@ -545,7 +576,7 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse):
     if best is None:return None
     times,location=where;point=best[2];routes=[]
     for i,(src,field) in enumerate(zip(sources,fields)):
-        _,_,d,pred,seeds,_=field;mode='walk' if src.mode=='walking' else 'car'
+        _,_,d,pred,seeds,_,_=field;mode='walk' if src.mode=='walking' else 'car'
         def prefix(k):
             root=src.roots[k]
             return [('gps' if mode=='car' else 'walk',src.point,root.point,root.meters,None)] if root.meters>0 else []
@@ -569,7 +600,7 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse):
                 steps.append((mode,a,point,g.edge_len[e]*abs(f-start),arc))
         routes.append(Route(times[i],tuple(steps)))
     empty=(None,)*len(sources);forward=()
-    if proof_index is not None and (proof_index.walk or proof_index.car):
+    if preferred is None and proof_index is not None and (proof_index.walk or proof_index.car):
         caps=speed_caps(sources);values=[];prefixes=[]
         for i,(src,field) in enumerate(zip(sources,fields)):
             first={};opened=proof_index.walk if src.mode=='walking' else proof_index.car
@@ -588,6 +619,20 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse):
     return Result(point,tuple(routes),settled,0,None,empty,empty,forward=forward)
 
 
+def preferred_free(network,sources,target,views,cancel=None):
+    """Reuse complete free fields for a real previous-meeting witness."""
+    if not getattr(network,'_free_fields',None) or not _simple_free_eligible(network,sources,views):return None
+    modes={s.mode for s in sources}
+    if 'car' in modes and 'walking' in modes:
+        shared={(a.edge,a.fraction) for a in target.walk}&{(a.edge,a.fraction) for a in target.parking_cuts}
+        if not shared:return None
+        target=replace(target,walk=tuple(a for a in target.walk if (a.edge,a.fraction) in shared),parking_cuts=())
+    elif 'car' in modes:target=replace(target,walk=())
+    else:target=replace(target,parking_cuts=())
+    if not target.attachments:return None
+    return _simple_free(network,sources,views,None,cancel,True,preferred=target)
+
+
 def _simple_free_eligible(network,sources,views):
     # The dense fast path is worthwhile only on regional, not local queries.
     # No restriction, non-stoppable arrival, Taxi transfer or interval split
@@ -602,7 +647,7 @@ def _simple_free_eligible(network,sources,views):
     if span<extent*.25:return False
     if 'car' not in modes:return True
     if any(v is not None and (v.kind=='upper' and v.enabled or any(not isfinite(t) for t in v.costs) or
-           any(len(rows)!=1 or rows[0][0]!=0. or rows[0][1]!=1. or not isfinite(rows[0][2]) for rows in v.pieces.values())) for v in views):return False
+           any(not isfinite(rate) for rows in v.pieces.values() for _,_,rate in rows)) for v in views):return False
     allowed=getattr(c,'_simple_free',None)
     if allowed is None:
         from .csr_graph import STOP

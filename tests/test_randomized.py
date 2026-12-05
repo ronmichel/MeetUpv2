@@ -87,4 +87,32 @@ def test_regional_dense_fields_are_reused_only_for_unchanged_sources():
     assert reference and second.seconds==pytest.approx(reference.seconds,abs=1e-6)
     # A true partial interval must fall back to directed arc-state search.
     view=TrafficCostView(n.car,{0:Observation('vector',1.,1.,1.,((.2,.7,2.,2.,2.),))})
-    assert not _simple_free_eligible(n,moved,(view,)*4)
+    assert _simple_free_eligible(n,moved,(view,)*4)
+    from math import inf
+    closed=TrafficCostView(n.car,{0:Observation('vector',1.,1.,1.,((.2,.7,inf,inf,inf),))})
+    assert not _simple_free_eligible(n,moved,(closed,)*4)
+
+
+@pytest.mark.parametrize('seed',range(20))
+def test_dense_finite_piecewise_traffic_and_preferred_point(seed):
+    from custom_components.meetup.solver import _simple_free
+    from custom_components.meetup.traffic.matching import TrafficCostView,Observation
+    from custom_components.meetup.uncertainty import exact_target
+    from custom_components.meetup.tile_grid import interpolate
+    rng=random.Random(seed+8500);points=[xy(j*100,i*100) for i in range(4) for j in range(4)]
+    ways=[((i*4+j+1,b),{'maxspeed':str(rng.choice((30,60)))}) for i in range(4) for j in range(4)
+          for b in ([i*4+j+2] if j<3 else [])+([i*4+j+5] if i<3 else [])]
+    n=compile_network(osm(points,ways));g=ConnectorGuard(n)
+    sources=tuple(make_source(n,g,interpolate(points[a-1],points[b-1],.37),mode,1.4,1.,0.)
+                  for mode,(a,b) in zip(('car','car','walking'),[rng.choice(ways)[0] for _ in range(3)]))
+    view=TrafficCostView(n.car,{a:Observation('vector',1.,1.,1.,((.13,.56,2.,2.,2.),(.56,.91,1.5,1.5,1.5))) for a in rng.sample(range(len(n.car.arc_edge)),8)})
+    views=(view,view,None)
+    expected=solve(n,sources,cost_views=views,geometric=False,use_grid=False,reuse=False)
+    actual=_simple_free(n,sources,views,None,None,True)
+    assert actual and expected and actual.seconds==pytest.approx(expected.seconds,abs=1e-6)
+    for route in actual.routes:
+        if route.steps:assert distance(route.steps[-1][2],actual.point)<1e-5
+    goal=exact_target(n,g,actual.point)
+    wanted=solve(n,sources,goal,cost_views=views,geometric=False,use_grid=False,reuse=False)
+    held=_simple_free(n,sources,views,None,None,True,preferred=goal)
+    assert held and wanted and held.seconds==pytest.approx(wanted.seconds,abs=1e-6)

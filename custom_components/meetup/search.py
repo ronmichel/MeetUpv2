@@ -363,7 +363,9 @@ class SearchEngine:
             try:
                 goal=exact_target(self.network,self.guard,self.previous_point,cancel)
                 hold_limit=min(result.seconds,meta['conditional_lower_seconds'] if meta['conditional_map_within_tolerance'] else result.seconds)+tolerance
-                candidate=solve(self.network,sources,goal,cost_views=views,cancel=cancel,max_seconds=hold_limit,use_potential=False)
+                from .solver import preferred_free
+                candidate=preferred_free(self.network,sources,goal,views or (None,)*len(sources),cancel)
+                if candidate is None:candidate=solve(self.network,sources,goal,cost_views=views,cancel=cancel,max_seconds=hold_limit,use_potential=False)
                 upper_candidate=None
                 if traffic and candidate and all(not f or v.complete(r.arcs) for f,v,r in zip(enabled,views,candidate.routes)):
                     from .traffic.matching import TrafficCostView
