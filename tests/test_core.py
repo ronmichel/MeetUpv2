@@ -492,3 +492,17 @@ def test_fixed_car_forward_prefix_seeds_open_walking_suffix():
     cold=first_exit_lower(n,index,starts,target,r.seconds,two_sided=True)
     reused=first_exit_lower(n,index,starts,target,r.seconds,two_sided=True,forward=r.forward)
     assert cold<=reused+1e-6 and reused<=r.seconds+1e-6
+
+
+def test_physical_certificate_skips_all_optional_boundary_work(monkeypatch):
+    from custom_components.meetup import bounds
+    p=[xy(0),xy(100)]
+    n=compile_network(osm(p,[((1,2),{})]))
+    starts=tuple(src(n,q,'walking',1.) for q in p);r=solve(n,starts)
+    keys=frozenset(point_tile(x) for x in p)
+    coverage=Coverage(frozenset((y+i,x+j) for y,x in keys for i in (-1,0,1) for j in (-1,0,1)))
+    index=bounds.OpenIndex.build(n,coverage)
+    def forbidden(*args,**kw):raise AssertionError('optional proof should not run')
+    monkeypatch.setattr(bounds,'geographic_frontier',forbidden)
+    monkeypatch.setattr(bounds,'open_interior_lower',forbidden)
+    assert bounds.proof(n,index,starts,None,r,coverage,(1.,1.),1.)['within_tolerance']

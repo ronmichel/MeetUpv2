@@ -149,6 +149,7 @@ def snap_covered(network,index,sources,target,coverage,radii):
 
 def domain_distance(p,domains):
     """Chord lower bound to every sealed walking domain."""
+    if not domains:return 0.
     v=tuple(R*x for x in vector(p))
     return max((max(0.,sqrt(sum(max(a-x,x-b,0.)**2 for x,a,b in zip(v,lo,hi)))-1e-5) for lo,hi in domains),default=0.)
 
@@ -238,14 +239,10 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
     fixed=target is not None;static_proof=continuous is None
     free=tuple(r if s.mode=='car' else 0. for s,r in zip(sources,radii))
     air=physical_lower(sources,target,free);sealed=snap_covered(network,index,sources,target,coverage,radii)
-    geo=geographic_frontier(sources,target,coverage,free,per_source=fixed)
     zero=(0.,)*len(sources) if fixed else 0.
     U=result.seconds
     # The finite route is an upper witness. Arbitrary continuous transfer
     # positions need their own loaded-model lower, including junction limits.
-    exit_scores={k:[inf]*len(sources) for k in geo} if fixed else None
-    geo_min=tuple(min((v[i] for v in geo.values()),default=inf) for i in range(len(sources))) if fixed else min(geo.values(),default=inf)
-    sufficient=(max(min(t,v) for t,v in zip(result.individual_seconds,geo_min)) if fixed else geo_min)>=U-tolerance-1e-8
     target_frontier=();target_tiles=()
     target_sealed=True
     if fixed:
@@ -257,7 +254,11 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
         target_tiles=tuple(sorted({point_tile((p[0]+a,p[1]+b)) for p in target_frontier for a in (-2e-6,2e-6) for b in (-2e-6,2e-6)}&coverage.frontier()))
         target_sealed=target_sealed and not target_frontier
         sealed=sealed and target_sealed
-    physical_ready=continuous is None and air>=U-tolerance-1e-8 and air<=U+1e-7
+    physical_ready=sealed and static_proof and air>=U-tolerance-1e-8 and air<=U+1e-7
+    geo={} if physical_ready else geographic_frontier(sources,target,coverage,free,per_source=fixed)
+    exit_scores={k:[inf]*len(sources) for k in geo} if fixed else None
+    geo_min=tuple(min((v[i] for v in geo.values()),default=inf) for i in range(len(sources))) if fixed else min(geo.values(),default=inf)
+    sufficient=(max(min(t,v) for t,v in zip(result.individual_seconds,geo_min)) if fixed else geo_min)>=U-tolerance-1e-8
     if continuous is None and sealed and not physical_ready:
         from .solver import continuous_relaxation
         continuous=continuous_relaxation(network,sources,target,result,cancel=cancel,coverage=coverage)
