@@ -16,7 +16,7 @@ from .tile_grid import CAR_CAP,R,distance,interpolate,vector,cross,dot,unit
 from .csr_overlay import TransferOverlay
 from .ride_adapter import CarTaxiAdapter
 from .zone_approach import TargetSnap
-from .bounds import speed_caps,attachment_pair_lower
+from .bounds import speed_caps,attachment_pair_lower,domain_distance
 
 EPS=1e-8
 ACCESS,RIDE,EGRESS=0,1,2
@@ -220,13 +220,13 @@ def _forward_exits(network,overlay,labels,sources,views,index,U,cancel,*,target=
             if cancel and j%256==0:cancel()
             if t>=H:continue
             f=_meeting_exit(sources,caps,i,t,p) if target is None else t+distance(p,target.point)*(1-1e-9)/caps[i]
-            if target is not None and f<H:first.append((p,t))
+            if f<H:first.append((p,t))
             best=min(best,f)
         out.append(best)
     return weakref(network),tuple(sources),index,target,U,tuple((r.seconds,tuple(p)) for r,p in zip(routes,prefixes)),tuple(out)
 
 
-def first_exit_lower(network,index,sources,target,U,*,max_visits=None,cancel=None,per_source=False,exit_scores=None,two_sided=False,forward=()):
+def first_exit_lower(network,index,sources,target,U,*,max_visits=None,cancel=None,per_source=False,exit_scores=None,two_sided=False,forward=(),domains=()):
     """Conditional first-incidence bound; optional cell scores are ranking only."""
     from .csr_graph import UNRESTRICTED,row
     from .tile_grid import point_tile
@@ -236,7 +236,7 @@ def first_exit_lower(network,index,sources,target,U,*,max_visits=None,cancel=Non
         owner,old_sources,old_index,old_target,horizon,firsts,values=forward
         if owner() is network and old_sources==tuple(sources) and old_index==index and target==old_target and U<=horizon+EPS:
             reused=tuple(None if t is None else min(t,U) if isfinite(t) else inf for t in values);prefixes=firsts
-            if target is None and all(t is not None for t in reused):return reused if per_source else min(reused,default=inf)
+            if target is None and not domains and all(t is not None for t in reused):return reused if per_source else min(reused,default=inf)
     overlay=TransferOverlay(network,tuple(a for s in sources for a in s.roots)+(target.attachments if target else ()))
     w,c=network.walk,network.car;nw=overlay.node_count('walk');size=nw+overlay.node_count('car')
     if max_visits is None:max_visits=max(400000,size)
@@ -266,6 +266,10 @@ def first_exit_lower(network,index,sources,target,U,*,max_visits=None,cancel=Non
                 H,first=prefixes[i];H=min(H,U)
                 for p,t in first:rank(i,p,t+distance(p,target.point)*(1-1e-9)/caps[i])
                 if two_sided and best<H:best=pair_bound(src,first,best,H,True)
+            elif domains and best<U:
+                H,first=prefixes[i]
+                domain_bound=min((max(_meeting_exit(sources,caps,i,t,p),t+domain_distance(p,domains)/caps[i]) for p,t in first),default=U)
+                best=max(best,min(U,domain_bound))
             results.append(best);continue
         allow_walk=src.mode!='car' or target is not None
         allow_car=src.mode!='walking'
@@ -292,7 +296,7 @@ def first_exit_lower(network,index,sources,target,U,*,max_visits=None,cancel=Non
             kind,n=('walk',k) if k<nw else ('car',k-nw)
             if opened[k]:
                 p=overlay.point(kind,n)
-                if target is None:f=_meeting_exit(sources,caps,i,t,p)
+                if target is None:f=max(_meeting_exit(sources,caps,i,t,p),t+domain_distance(p,domains)/caps[i])
                 best=min(best,f)
                 if two_sided and target is not None:first.append((p,t))
                 rank(i,p,f)

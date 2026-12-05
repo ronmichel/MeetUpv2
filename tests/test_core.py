@@ -459,3 +459,20 @@ def test_continuous_taxi_regular_edges_need_no_second_solve():
     n=compile_network(osm([a,b],[((1,2),{})]))
     starts=(src(n,a,'taxi'),src(n,b,'taxi'));r=solve(n,starts)
     assert r and continuous_relaxation(n,starts,None,r) is r
+
+
+def test_walk_horizon_seals_open_component_and_bounds_other_first_exit():
+    from custom_components.meetup.bounds import OpenIndex,closed_walk_lower,domain_distance
+    p=[xy(0),xy(100),xy(1000)]
+    n=compile_network(osm(p,[((1,2,3),{})]))
+    starts=(src(n,p[0],'walking',1.),src(n,p[2],'car',1.))
+    keys=frozenset(point_tile(x) for x in p)
+    coverage=Coverage(frozenset((y+i,x+j) for y,x in keys for i in (-1,0,1) for j in (-1,0,1)))
+    index=OpenIndex((n.walk.osm_id.index(3),),(n.car.osm_id.index(3),))
+    domains=[]
+    closed_walk_lower(n,index,starts,coverage,(0.,0.),horizon=200.,domains=domains)
+    assert domains
+    assert 790.<domain_distance(p[2],domains)<=800.+1e-6
+    domains.clear()
+    closed_walk_lower(n,index,starts,coverage,(0.,0.),horizon=1100.,domains=domains)
+    assert not domains
