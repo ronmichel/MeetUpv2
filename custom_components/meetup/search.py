@@ -10,7 +10,7 @@ from .csr_graph import compile_network,routing_element
 from .connector import ConnectorGuard
 from .snapping import make_source,walking_component,recovery_walk_roots,SnapError
 from .zone_approach import prepare_target
-from .solver import solve,preferred_free
+from .solver import solve
 from .bounds import OpenIndex,proof,outside_for_result,sealed_unreachable
 from .traffic.scheduler import evaluate,TrafficSession,TrafficTimeLimit,recover_blocked,verified_route
 from .uncertainty import estimate,unavailable,exact_target
@@ -367,8 +367,7 @@ class SearchEngine:
             try:
                 goal=exact_target(self.network,self.guard,self.previous_point,cancel)
                 hold_limit=min(result.seconds,meta['conditional_lower_seconds'] if meta['conditional_map_within_tolerance'] else result.seconds)+tolerance
-                candidate=preferred_free(self.network,sources,goal,views or (None,)*len(sources),cancel)
-                if candidate is None:candidate=solve(self.network,sources,goal,cost_views=views,cancel=cancel,max_seconds=hold_limit,use_potential=False)
+                candidate=solve(self.network,sources,goal,cost_views=views,cancel=cancel,max_seconds=hold_limit,use_potential=False)
                 upper_candidate=None
                 if traffic and candidate and all(not f or v.complete(r.arcs) for f,v,r in zip(enabled,views,candidate.routes)):
                     upper=TrafficCostView(self.network.car,traffic.observations,'upper')

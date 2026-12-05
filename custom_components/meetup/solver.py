@@ -433,7 +433,7 @@ def _boarding_exceptions(network):
 
 
 
-def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None,field_cache=None,values_only=False,upper=inf):
+def _simple_free(network,sources,views,proof_index,cancel,reuse,*,field_cache=None,values_only=False,upper=inf):
     """Exact independent node fields on unrestricted, stoppable road graphs.
 
     Source cuts remain continuous edge functions. Reuse an unchanged source's
@@ -570,17 +570,12 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
         score=(t,total,p)
         if best is None or t<U-EPS or abs(t-U)<=EPS and score[1:]<best[1:]:
             best=score;U=t;where=(tuple(times),location)
-    preferred_edges=None
-    if preferred is not None:
-        preferred_edges=defaultdict(set)
-        for a in preferred.attachments:preferred_edges[a.edge].add(a.fraction)
-    for n,times in (() if preferred_edges is not None else enumerate(zip(*(x[2] for x in fields)))):
+    for n,times in enumerate(zip(*(x[2] for x in fields))):
         if cancel and n%512==0:cancel()
         if max(times)<=U+EPS and all(isfinite(t) for t in times):accept(times,n)
-    edges=range(len(g.edge_len)) if preferred_edges is None else sorted(preferred_edges)
     root_edges={e for field in fields for e in field[5]}
     values=[field[2] for field in fields]
-    for e in edges:
+    for e in range(len(g.edge_len)):
         u,v=g.endpoints(e)
         if cancel and e%256==0:cancel()
         # Almost all regional edges have no source cut. Reject using just
@@ -592,7 +587,6 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
                  for field in fields):continue
         cuts={0.,1.}|{a.fraction for field in fields for _,a in field[5].get(e,())}
         edge_rates=[rates(src,field[1],e) for src,field in zip(sources,fields)]
-        if preferred_edges is not None:cuts.update(preferred_edges[e])
         for field,((_,af),(_,ab)) in zip(fields,edge_rates):
             pieces=field[6]
             cuts.update(f for l,r,_ in pieces.get(af,(0.,()))[1] for f in (l,r))
@@ -614,8 +608,7 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
                 if not rows or min(min(x[0]+x[1]*l,x[0]+x[1]*r) for x in rows)>U+EPS:break
                 groups.append(rows)
             if len(groups)!=len(sources):continue
-            fractions={l,r} if preferred_edges is None else preferred_edges[e]&{l,r}
-            if preferred_edges is None:fractions.update(crossing_fractions((x[:2] for rows in groups for x in rows),l,r))
+            fractions={l,r,*crossing_fractions((x[:2] for rows in groups for x in rows),l,r)}
             for f in fractions:
                 chosen=tuple(min(rows,key=lambda x:x[0]+x[1]*f) for rows in groups)
                 times=tuple(x[0]+x[1]*f for x in chosen)
@@ -649,7 +642,7 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
                 steps.append((mode,a,point,g.edge_len[e]*abs(f-start),arc))
         routes.append(Route(times[i],tuple(steps)))
     empty=(None,)*len(sources);forward=()
-    if preferred is None and proof_index is not None and (proof_index.walk or proof_index.car):
+    if proof_index is not None and (proof_index.walk or proof_index.car):
         caps=speed_caps(sources);values=[];prefixes=[]
         for i,(src,field) in enumerate(zip(sources,fields)):
             first={};opened=proof_index.walk if src.mode=='walking' else proof_index.car
@@ -666,28 +659,6 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
             prefixes.append((routes[i].seconds,tuple(first.items()),()))
         forward=(weakref(network),tuple(sources),proof_index,None,U,tuple(prefixes),tuple(values))
     return Result(point,tuple(routes),settled,0,None,empty,empty,forward=forward)
-
-
-def preferred_free(network,sources,target,views,cancel=None):
-    """Reuse complete free fields for a real previous-meeting witness."""
-    if not getattr(network,'_free_fields',None) or not _simple_free_eligible(network,sources,views):return None
-    modes={s.mode for s in sources}
-    if 'car' in modes and 'walking' in modes:
-        shared={(a.edge,a.fraction) for a in target.walk}&{(a.edge,a.fraction) for a in target.parking_cuts}
-        if not shared:return None
-        target=replace(target,walk=tuple(a for a in target.walk if (a.edge,a.fraction) in shared),parking_cuts=())
-    elif 'car' in modes:target=replace(target,walk=())
-    else:target=replace(target,parking_cuts=())
-    if not target.attachments:return None
-    result=_simple_free(network,sources,views,None,cancel,True,preferred=target)
-    if result is None:return None
-    # Keep the published point exactly, and charge the tiny projection
-    # discrepancy as a connector (never an unaccounted change of target).
-    d=distance(result.point,target.point)
-    if d>EXACT_METERS:return None
-    if d==0:return result
-    routes=tuple(Route(r.seconds+d/src.walking_mps,r.steps+(('walk',result.point,target.point,d,None),)) for src,r in zip(sources,result.routes))
-    return replace(result,point=target.point,routes=routes)
 
 
 def _simple_free_eligible(network,sources,views):
