@@ -553,9 +553,9 @@ def test_fixed_walk_target_field_reused_for_directed_fractional_starts():
         assert result and reference
         assert result.seconds==pytest.approx(reference.seconds,abs=1e-6)
         assert result.routes[0].meters==pytest.approx(reference.routes[0].meters,abs=1e-6)
-        assert n._walking_target_field.target==goal
-        if q==xy(20):field=n._walking_target_field
-        else:assert n._walking_target_field is field
+        assert n._walking_target_fields[-1].target==goal
+        if q==xy(20):field=n._walking_target_fields[-1]
+        else:assert n._walking_target_fields[-1] is field
 
 
 def test_loaded_fixed_car_speed_heuristic_matches_physical_search():

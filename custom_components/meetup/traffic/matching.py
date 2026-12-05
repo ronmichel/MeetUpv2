@@ -250,7 +250,7 @@ class Matcher:
                 conflict=False
                 nearby=tuple(self.network.car_index.radius(middle,12.))
                 if len(probes)<9:probes.append((middle,tuple(sorted(e for e,_,_,_ in nearby))))
-                for e,_,_,d in nearby:
+                for e,_,_,_ in nearby:
                     if e==c.arc_edge[arc]:continue
                     if set(c.endpoints(e))&{c.arc_u[arc],c.arc_v[arc]}:continue
                     for other in c.arcs(e):

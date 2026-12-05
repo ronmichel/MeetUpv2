@@ -260,18 +260,16 @@ class TargetSnap:
                 and all(strictly_covered(p,coverage.keys) for p in parking.frontier))
 
 
-def walking_field(network,target,cancel=None,*,cache=True):
+def walking_field(network,target,cancel=None):
     """Reuse the directed target field independently of moving start cuts."""
     fields=getattr(network,'_walking_target_fields',[])
     field=next((x for x in fields if x.target==target),None)
     if field is None:
         from .csr_overlay import TransferOverlay
         field=TargetSnap(TransferOverlay(network,target.attachments),target,cancel)
-    if cache:
-        if field in fields:fields.remove(field)
-        fields.append(field)
-        capacity=max(1,min(9,240000//max(1,len(network.walk.osm_id))))
-        del fields[:-capacity];network._walking_target_fields=fields
-        network._walking_target_field=field
+    if field in fields:fields.remove(field)
+    fields.append(field)
+    capacity=max(1,min(9,240000//max(1,len(network.walk.osm_id))))
+    del fields[:-capacity];network._walking_target_fields=fields
     field.cancel=cancel
     return field

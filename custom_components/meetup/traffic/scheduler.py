@@ -34,7 +34,7 @@ class TrafficSession:
     failure:str|None=None
 
 
-def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_fetch=lambda:True,cache_only=False,cancel=None,max_requests=20,time_budget=15.,session=None,coverage=None):
+def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_only=False,cancel=None,max_requests=20,time_budget=15.,session=None,coverage=None):
     if len(flags)!=len(sources):raise ValueError('traffic/source dimension')
     session=session or TrafficSession(client.begin())
     run=session.run
@@ -196,7 +196,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
     # Refresh expired previous-witness tiles only if the new static
     # witness also needs them. Use the same session, request and time cap.
     warm_failure=None
-    if not session.prefetched and session.preferred and not cache_only and run.requests<max_requests and monotonic()-start<time_budget and before_fetch():
+    if not session.prefetched and session.preferred and not cache_only and run.requests<max_requests and monotonic()-start<time_budget:
         session.prefetched=True
         warm={k:v for k,v in needs(static).items() if k[1] in session.preferred}
         if warm:warm_failure=acquire(warm)
@@ -221,7 +221,6 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,before_f
         if not needed:reason=session.failure or 'unobserved_or_ambiguous_path';break
         if warm_failure and (warm_failure!='request_budget' or strategy not in ('hybrid','raster_first')):reason=warm_failure;break
         if run.requests>=max_requests or monotonic()-start>=time_budget:reason='refresh_limit';break
-        if not before_fetch():reason='osm_first';break
         reason=acquire(needed)
         if reason and (reason!='request_budget' or strategy not in ('hybrid','raster_first')):break
     # acquire() already rematched every affected observation, even if a

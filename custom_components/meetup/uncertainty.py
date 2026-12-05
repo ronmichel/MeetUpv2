@@ -39,9 +39,9 @@ def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_
     def check():
         if cancel:cancel()
         if clock()>=deadline:raise SensitivityBudgetExceeded
-    def evaluate(srcs,goal,views,prepared=None):
+    def evaluate(srcs,views):
         nonlocal calls
-        check();calls+=1;r=solve(network,srcs,goal,cost_views=views,cancel=check,use_potential=False,_prepared=prepared,reuse=False);check()
+        check();calls+=1;r=solve(network,srcs,cost_views=views,cancel=check,use_potential=False,reuse=False);check()
         if r is None:raise SnapError('incomplete_scenarios')
         return r
     try:
@@ -70,7 +70,7 @@ def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_
             # Walkers share the same target-only directed reverse field.
             walkers=[(k,s) for k,s in items.items() if s.mode=='walking']
             if walkers:
-                field=walking_field(network,goal,check,cache=True);calls+=1
+                field=walking_field(network,goal,check);calls+=1
                 for k,s in walkers:
                     t=min(field.walk_attachment(a,s.walking_mps)[0] for a in s.roots)
                     if not isfinite(t):raise SnapError('incomplete_scenarios')
@@ -125,7 +125,7 @@ def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_
             dense=_simple_free_eligible(network,sources,views)
             scratch=list(getattr(network,'_free_fields',())) if dense else []
             nominal=optimum or result
-            if nominal.group_lower is not None:nominal=evaluate(tuple(replace(s,group=None) for s in sources),None,views)
+            if nominal.group_lower is not None:nominal=evaluate(tuple(replace(s,group=None) for s in sources),views)
             for q in cases:
                 check()
                 if q==points:opt=nominal
@@ -134,7 +134,7 @@ def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_
                     if dense and _simple_free_eligible(network,srcs,views):
                         calls+=1;opt=_simple_free(network,srcs,views,None,check,True,field_cache=scratch)
                         if opt is None:raise SnapError('incomplete_scenarios')
-                    else:opt=evaluate(srcs,None,views)
+                    else:opt=evaluate(srcs,views)
                 optimal.append(opt.seconds);displacement=max(displacement,distance(result.point,opt.point))
         check()
         return dict(uncertainty_status='estimated',uncertainty_scenarios=len(cases),uncertainty_solves=calls,

@@ -14,6 +14,7 @@ from itertools import combinations
 from math import floor,inf,isfinite,sqrt
 from .tile_grid import CAR_CAP,R,distance,interpolate,vector,cross,dot,unit
 from .csr_overlay import TransferOverlay
+from .csr_graph import STOP
 from .ride_adapter import CarTaxiAdapter
 from .zone_approach import TargetSnap,walking_field
 from .bounds import speed_caps,attachment_pair_lower,domain_distance
@@ -455,7 +456,7 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
     reuse=reuse and capacity>0
     cache=(field_cache if field_cache is not None else getattr(network,'_free_fields',[])) if reuse else []
     fields=[];settled=0
-    def partial(costs,pieces,arc,l,r,total):
+    def partial(pieces,arc,l,r,total):
         if arc not in pieces:return (r-l)*total
         base,rows=pieces[arc];cursor=l;value=0.
         for a,b,rate in rows:
@@ -471,7 +472,7 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
                 (costs[bwd[e]],bwd[e]) if bwd[e]>=0 else (inf,None))
     # Full arc distances are integrated once. Only genuinely nonuniform
     # finite intervals require extra breakpoints for continuous meetings.
-    cost_vectors={};profiles=[];changes={}
+    cost_vectors={};changes={}
     for src,view in zip(sources,views):
         if cancel:cancel()
         costs=None;pieces={}
@@ -487,7 +488,6 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
                         pieces[a]=(base,rows)
                 cost_vectors[id(view)]=costs,pieces
             costs,pieces=cost_vectors[id(view)]
-        profiles.append(pieces)
         key=(src.mode,src.point,src.walking_mps,src.roots)
         hit=next((x for x in cache if x[0]==key and (x[1] is costs or x[1]==costs) and x[6]==pieces),None)
         if hit is not None:
@@ -506,8 +506,8 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
                 if verified_node(v):seed(v,root.seconds,k,None,1.)
             else:
                 (a,af),(b,ab)=rates(src,costs,e)
-                if isfinite(a):seed(v,root.seconds+partial(costs,pieces,af,f,1.,a),k,af,1.)
-                if isfinite(b):seed(u,root.seconds+partial(costs,pieces,ab,1-f,1.,b),k,ab,0.)
+                if isfinite(a):seed(v,root.seconds+partial(pieces,af,f,1.,a),k,af,1.)
+                if isfinite(b):seed(u,root.seconds+partial(pieces,ab,1-f,1.,b),k,ab,0.)
         # A previous shortest-path tree remains a collection of real
         # paths. Repair increased tree arcs and changed root seeds; then
         # propagate decreases. Only finite full-arc graphs share fields.
@@ -593,7 +593,8 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
         cuts={0.,1.}|{a.fraction for field in fields for _,a in field[5].get(e,())}
         edge_rates=[rates(src,field[1],e) for src,field in zip(sources,fields)]
         if preferred_edges is not None:cuts.update(preferred_edges[e])
-        for pieces,((_,af),(_,ab)) in zip(profiles,edge_rates):
+        for field,((_,af),(_,ab)) in zip(fields,edge_rates):
+            pieces=field[6]
             cuts.update(f for l,r,_ in pieces.get(af,(0.,()))[1] for f in (l,r))
             cuts.update(1-f for l,r,_ in pieces.get(ab,(0.,()))[1] for f in (l,r))
         cuts=sorted(cuts)
@@ -602,13 +603,13 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
             for field,((a,af),(b,ab)) in zip(fields,edge_rates):
                 d=field[2];rows=[];costs=field[1];pieces=field[6]
                 if isfinite(a):
-                    start=partial(costs,pieces,af,0.,l,a)
-                    slope=partial(costs,pieces,af,l,r,a)/(r-l) if af in pieces else a
-                    rows.append(min([(d[u]+start-slope*l,slope,u,0.,af)]+[(root.seconds+partial(costs,pieces,af,root.fraction,l,a)-slope*l,slope,-k-1,root.fraction,af) for k,root in field[5].get(e,()) if root.fraction<=l],key=lambda x:x[0]))
+                    start=partial(pieces,af,0.,l,a)
+                    slope=partial(pieces,af,l,r,a)/(r-l) if af in pieces else a
+                    rows.append(min([(d[u]+start-slope*l,slope,u,0.,af)]+[(root.seconds+partial(pieces,af,root.fraction,l,a)-slope*l,slope,-k-1,root.fraction,af) for k,root in field[5].get(e,()) if root.fraction<=l],key=lambda x:x[0]))
                 if isfinite(b):
-                    start=partial(costs,pieces,ab,0.,1-l,b)
-                    slope=partial(costs,pieces,ab,1-r,1-l,b)/(r-l) if ab in pieces else b
-                    rows.append(min([(d[v]+start+slope*l,-slope,v,1.,ab)]+[(root.seconds+partial(costs,pieces,ab,1-root.fraction,1-l,b)+slope*l,-slope,-k-1,root.fraction,ab) for k,root in field[5].get(e,()) if root.fraction>=r],key=lambda x:x[0]))
+                    start=partial(pieces,ab,0.,1-l,b)
+                    slope=partial(pieces,ab,1-r,1-l,b)/(r-l) if ab in pieces else b
+                    rows.append(min([(d[v]+start+slope*l,-slope,v,1.,ab)]+[(root.seconds+partial(pieces,ab,1-root.fraction,1-l,b)+slope*l,-slope,-k-1,root.fraction,ab) for k,root in field[5].get(e,()) if root.fraction>=r],key=lambda x:x[0]))
                 rows=[x for x in rows if isfinite(x[0])]
                 if not rows or min(min(x[0]+x[1]*l,x[0]+x[1]*r) for x in rows)>U+EPS:break
                 groups.append(rows)
@@ -1122,7 +1123,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                 strict=src.mode=='car'
                 # A physically reached stoppable position is a real
                 # terminal. It is not a zero-distance ride state.
-                if any(network.car.arc_flags[x]&4 for x in network.car.arcs(a.edge)) or fixed and strict and n in parkings[i].nodes:
+                if any(network.car.arc_flags[x]&STOP for x in network.car.arcs(a.edge)) or fixed and strict and n in parkings[i].nodes:
                     stop(i,n,a.seconds,ref)
                 for arc in depart(i,n,strict):drive(i,arc,a.seconds,ref)
 
@@ -1178,7 +1179,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             for _,key in sorted((x[cell] for x in coarse),reverse=True):
                 if key[0]=='walk':bridge(key,2000)
                 if isfinite(U):break
-    if not fixed and any(src.mode=='taxi' for src in sources):
+    if allow_probe:
         if use_grid:box_distance,cells=_grid(overlay,labels,sources,U,cancel=cancel)
         heap.clear()
         for i,state in resume_egress:
