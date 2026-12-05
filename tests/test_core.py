@@ -699,3 +699,13 @@ def test_dense_repair_moved_root_matches_fresh_directed_fields(mode):
             cold=_simple_free(n,starts,views,None,None,False)
             assert warm and cold and warm.individual_seconds==pytest.approx(cold.individual_seconds,abs=1e-6)
             assert distance(warm.point,cold.point)<1e-4
+
+def test_taxi_reuses_unchanged_source_with_stable_splits():
+    points=[xy(0),xy(500),xy(1000)]
+    n=compile_network(osm(points,[((1,2,3),{'maxspeed':'36'})]))
+    b=src(n,points[-1],'taxi',10.)
+    for x in (-4.,-6.,-2.):
+        sources=(src(n,xy(x),'taxi',10.),b)
+        warm=solve(n,sources)
+        cold=solve(n,sources,reuse=False)
+        assert warm and cold and warm.individual_seconds==pytest.approx(cold.individual_seconds,abs=1e-6)

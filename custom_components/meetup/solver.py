@@ -1043,20 +1043,21 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             if all(row is not None for row in rows):
                 prior_result=replace(old_result,routes=tuple(rows),forward=(),group_lower=None)
                 U=prior_result.seconds
-    if memo is not None and memo[0]==resume_key:
+    if memo is not None and memo[0][1:]==resume_key[1:] and len(memo[0][0])==len(sources):
         _,counts,old_splits,old_labels,incumbent,piece_count,old_views=memo
+        same=tuple(a==b for a,b in zip(memo[0][0],resume_key[0]));unchanged=all(same)
         ow,oc,oe,oa=counts;w,c=network.walk,network.car
         dw,dc,da=len(w.osm_id)-ow,len(c.osm_id)-oc,len(c.arc_edge)-oa
         def map_node(kind,n):
             base,delta=(ow,dw) if kind=='walk' else (oc,dc)
             return n+delta if n>=base else n
-        if min(dw,dc,da)>=0 and all(
+        if any(same) and min(dw,dc,da)>=0 and all(
             len(overlay.splits[kind])==len(old_splits[kind]) and all(
                 overlay.splits[kind].get(e)==tuple((f,map_node(kind,n)) for f,n in cuts)
                 for e,cuts in old_splits[kind].items())
             for kind in ('walk','car')
         ) and overlay.arc_count-len(c.arc_edge)==piece_count:
-            if incumbent is not None and (prior_result is None or incumbent.seconds<=U):prior_result=incumbent;U=prior_result.seconds
+            if unchanged and incumbent is not None and (prior_result is None or incumbent.seconds<=U):prior_result=incumbent;U=prior_result.seconds
             changed_walk={n for e in range(oe,len(w.edge_len)) for n in w.endpoints(e)}
             changed_car=set()
             if has_ride:
@@ -1065,6 +1066,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                 changed_car.update(n for n in range(oc) if network.car_to_walk_node[n]>=ow)
                 changed_walk.update(n for n in range(ow) if network.walk_to_car_node[n]>=oc or network.walk_to_car_node[n] in changed_car)
             for i,(lab,prior) in enumerate(zip(labels,old_labels)):
+                if not same[i]:continue
                 def map_state(state):
                     layer,n=prior.decode(state)
                     n=n+da if layer==RIDE and n>=oa else n if layer==RIDE else map_node('walk',n)
@@ -1090,7 +1092,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                 for state,r in prior.prev.items():
                     if state in invalid:continue
                     new=map_state(state);lab.times[new]=prior.times[state];lab.prev[new]=map_ref(r)
-                if not fixed and not dynamic:
+                if not fixed and not dynamic and unchanged:
                     for (kind,n),(t,r) in prior.terminal.items():
                         key=overlay.terminal(kind,map_node(kind,n))
                         lab.record(key,t,map_ref(r))
@@ -1105,7 +1107,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                         # useful. Re-open all real egress seeds in phase 2.
                         resume_egress.append((i,state));continue
                     changed=overlay.arc(n)[2] in changed_car if layer==RIDE else n in changed_walk
-                    if fixed or dynamic or changed:
+                    if fixed or dynamic or changed or not unchanged:
                         f=priority(i,layer,n,t)
                         if f<=horizon(i)+EPS and isfinite(f):heappush(heap,(f,i,state,t))
 
