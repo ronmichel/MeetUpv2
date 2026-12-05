@@ -377,3 +377,20 @@ def test_reverse_potential_horizon_preserves_all_smaller_costs():
     for kind in ('walk','car'):
         for i in range(overlay.node_count(kind)):
             assert limited(kind,i)==pytest.approx(min(15.,full(kind,i)))
+
+
+def test_closed_walk_domain_bounds_continuous_meeting_and_open_fallback():
+    from custom_components.meetup.bounds import OpenIndex,closed_walk_lower,physical_lower
+    from dataclasses import replace
+    points=[xy(0),xy(20),xy(1000)]
+    n=compile_network(osm(points,[((1,2),{'highway':'footway'}),((2,3),{'foot':'no'})]))
+    starts=(src(n,points[0],'walking',1.),src(n,points[2],'car',1.))
+    keys=frozenset(point_tile(p) for p in points)
+    # Include adjacent cells to keep the fixture well away from seams.
+    coverage=Coverage(frozenset((y+i,x+j) for y,x in keys for i in (-1,0,1) for j in (-1,0,1)))
+    index=OpenIndex.build(n,coverage);free=(0.,0.)
+    lower=closed_walk_lower(n,index,starts,coverage,free)
+    assert lower>physical_lower(starts,free_radii=free)
+    result=solve(n,starts)
+    assert result is not None and lower<=result.seconds+1e-7
+    assert closed_walk_lower(n,replace(index,walk=(0,)),starts,coverage,free)==0.

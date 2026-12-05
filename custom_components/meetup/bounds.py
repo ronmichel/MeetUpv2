@@ -141,6 +141,48 @@ def snap_covered(network,index,sources,target,coverage,radii):
     return True
 
 
+def closed_walk_lower(network,index,sources,coverage,free,cancel=None,limit=12000):
+    """Conditional free-meeting bound from completely reachable foot domains.
+
+    A sealed walking participant must meet on its directed reachable
+    loaded edges. Cover every such edge (including interior root cuts)
+    by balls; the minimum over this superset is a lower bound, even
+    when another participant's route uses not-yet-loaded roads.
+    """
+    from .snapping import walking_component
+    g=network.walk;opened=set(index.walk);caps=speed_caps(sources);lower=0.
+    for src in sources:
+        if src.mode!='walking' or not src.roots:continue
+        nodes=set();edges=set();closed=True
+        for a in src.roots:
+            if a.graph!='walk':closed=False;break
+            ok,seen=walking_component(network,a,coverage,limit=limit,cancel=cancel,directed=True)
+            if not ok:closed=False;break
+            nodes.update(seen);edges.add(a.edge)
+            if len(nodes)>limit:closed=False;break
+        if not closed:continue
+        for n in nodes:
+            edges.update(e for _,e,_ in g.outgoing(n))
+            if len(edges)>2*limit:closed=False;break
+        # Do not use an overhanging root/edge as evidence of closure.
+        if not closed or any(u in opened or v in opened for u,v in map(g.endpoints,edges)):continue
+        best=inf
+        for i,e in enumerate(edges):
+            if cancel and i%128==0:cancel()
+            a,b=g.endpoints(e);length=g.edge_len[e]
+            # More samples strengthen the bound; balls still cover the
+            # entire continuous edge, not just its sampled positions.
+            parts=min(8,max(1,ceil(length/100.)))
+            radius=length/(2*parts)+SAFETY
+            for j in range(parts):
+                p=interpolate(g.point(a),g.point(b),(j+.5)/parts)
+                value=max(max(0.,distance(s.point,p)-r-radius)/v for s,r,v in zip(sources,free,caps))*(1-1e-9)
+                best=min(best,value)
+            if best<=lower:break
+        if isfinite(best):lower=max(lower,best)
+    return lower
+
+
 def outside_for_result(meta,result):
     """Fixed targets have independent source paths; free meetings do not."""
     values=meta.get('outside_source_lower_seconds')
@@ -174,6 +216,7 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
     from .solver import first_exit_lower
     graph=first_exit_lower(network,index,sources,target,U,cancel=cancel,per_source=fixed,exit_scores=exit_scores,two_sided=fixed) if sealed and not sufficient else zero
     complete=sealed
+    domain=closed_walk_lower(network,index,sources,coverage,free,cancel) if sealed and not fixed and not sufficient else 0.
     # Conditional stable attachments and complete-way incidence only.
     if fixed:
         outside_by_source=tuple(min(max(g,n),a) for g,n,a in zip(geo_min,graph,interior)) if sealed else zero
@@ -185,7 +228,7 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
         graph_value=min(graph)
     else:
         outside_by_source=None
-        outside=min(max(geo_min,graph),interior) if sealed else 0.
+        outside=max(domain,min(max(geo_min,graph),interior)) if sealed else 0.
         conditional=min(U,max(air,outside)) if sealed else min(U,air)
         scores=geo;hints={};graph_value=graph
     if result.group_lower is not None:
@@ -195,6 +238,7 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
     certified=sealed and complete and air<=U+1e-7 and U-conditional<=tolerance+1e-8
     return dict(lower_bound_seconds=min(U,air),optimality_gap_seconds=max(0.,U-air),
                 conditional_lower_seconds=conditional,conditional_gap_seconds=max(0.,U-conditional),
+                closed_walk_lower_seconds=domain,
                 graph_outside_lower_seconds=graph_value if isfinite(graph_value) else None,graph_outside_complete=complete,
                 outside_lower_seconds=outside if isfinite(outside) else None,outside_infinite=not isfinite(outside),
                 outside_source_lower_seconds=tuple(v if isfinite(v) else None for v in outside_by_source) if fixed else None,
