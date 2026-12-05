@@ -163,7 +163,8 @@ def test_legacy_independent_directed_graph_oracle(seed,count,cases):
         upper=max(expected) if fixed else expected
         if not isfinite(upper):assert r is None
         else:
-            assert r is not None, (case,nodes,links,points,speeds,sources,goal,expected)
+            if r is None:print('FIXED_COUNTEREXAMPLE',repr((case,nodes,links,points,speeds,sources,goal,expected)),flush=True)
+            assert r is not None
             assert r.seconds==pytest.approx(upper,abs=1e-6)
             if fixed:assert r.individual_seconds==pytest.approx(expected,abs=1e-6)
 

@@ -1,0 +1,115 @@
+"""Legacy access, connector and grid contracts, expressed on V2's CSR."""
+import pytest
+from custom_components.meetup.csr_graph import compile_network, directions, speed, FWD, BWD, STOP
+from custom_components.meetup.connector import ConnectorGuard
+from custom_components.meetup.snapping import make_source, safe_walk, safe_stops, SnapError
+from custom_components.meetup.solver import solve
+from custom_components.meetup.tile_grid import CAR_CAP, point_tile, tile_bbox, neighbors, distance
+from custom_components.meetup.zone_approach import prepare_target
+from test_core import xy, osm
+
+
+@pytest.mark.parametrize('point',[(48.,11.),(-33.,151.),(0.,0.),(84.,170.)])
+def test_legacy_xyz_alignment_and_children(point):
+    y,x=point_tile(point);s,w,n,e=tile_bbox((y,x))
+    assert s<=point[0]<=n and w<=point[1]<=e
+    assert point_tile(((s+n)/2,(w+e)/2))==(y,x)
+    assert tile_bbox((2*y,2*x),14)[1]==w
+    assert tile_bbox((2*y+1,2*x+1),14)[3]==e
+    assert tile_bbox((2*y,2*x),14)[2]==n
+    assert tile_bbox((2*y+1,2*x+1),14)[0]==s
+    assert set(neighbors((y,x)))=={(y+dy,x+dx) for dy in (-1,0,1) for dx in (-1,0,1) if dy or dx}
+
+
+@pytest.mark.parametrize('tags,forward,backward',[
+    ({'highway':'residential'},30,30),
+    ({'highway':'primary','maxspeed':'50 mph'},80.4672,80.4672),
+    ({'highway':'motorway','maxspeed':'200'},CAR_CAP*3.6,CAR_CAP*3.6),
+    ({'highway':'residential','maxspeed':'30','maxspeed:backward':'20'},30,20),
+    ({'highway':'primary','maxspeed':'de:urban'},50,50),
+    ({'highway':'primary','maxspeed':'de:rural'},100,100),
+])
+def test_legacy_speed_units_and_direction(tags,forward,backward):
+    assert speed(tags,True)*3.6==pytest.approx(forward)
+    assert speed(tags,False)*3.6==pytest.approx(backward)
+
+
+@pytest.mark.parametrize('tags,walking,car',[
+    ({'highway':'residential','oneway':'yes'},FWD|BWD,FWD),
+    ({'highway':'residential','oneway':'-1'},FWD|BWD,BWD),
+    ({'highway':'residential','oneway:foot':'-1'},BWD,FWD|BWD),
+    ({'highway':'motorway_link','oneway':'no'},0,FWD|BWD),
+    ({'highway':'residential','oneway':'yes','oneway:vehicle':'no'},FWD|BWD,FWD|BWD),
+    ({'highway':'path','foot:conditional':'no @ (sunset-sunrise)'},0,0),
+    ({'highway':'footway','oneway:foot':'reversible'},0,0),
+    ({'highway':'path','foot':'no','foot:forward':'yes'},FWD,0),
+    ({'highway':'service','access':'private','motorcar':'yes'},0,FWD|BWD),
+    ({'highway':'residential','access':'unknown'},0,0),
+    ({'highway':'residential','access:conditional':'no @ (Mo-Fr)'},0,0),
+    ({'highway':'residential','motorroad':'yes','foot':'yes'},0,FWD|BWD),
+    ({'highway':'motorway','foot':'yes'},0,FWD),
+    ({'highway':'motorway_link','foot':'yes'},0,FWD),
+    ({'highway':'trunk','foot':'yes'},FWD|BWD,FWD|BWD),
+    ({'highway':'service','service':'driveway'},FWD|BWD,0),
+    ({'highway':'service','service':'driveway','motorcar':'yes'},FWD|BWD,FWD|BWD),
+])
+def test_legacy_compiled_access_and_directions(tags,walking,car):
+    n=compile_network(osm([xy(0),xy(100)],[((1,2),tags)]))
+    assert (n.walk.edge_flags[0] if n.walk.edge_flags else 0)==walking
+    actual=0
+    for f in n.car.arc_flags:actual|=f&(FWD|BWD)
+    assert actual==car
+
+
+def test_legacy_strict_car_ignores_footway_and_private_vehicle_road():
+    pts=[(0.,0.),(0.,.002),(.0002,0.),(.0002,.002),(.0001,0.),(.0001,.002)]
+    n=compile_network(osm(pts,[((1,2),{'highway':'footway'}),((3,4),{}),((5,6),{'motor_vehicle':'private'})]))
+    p=(0.,.001);g=ConnectorGuard(n)
+    car=make_source(n,g,p,'car',1.,100.)
+    assert n.car.edge_way[car.roots[0].edge]==101
+    assert car.roots[0].meters>20 and car.roots[0].seconds==0
+    assert safe_walk(n,g,p,100.)[0].meters<.001
+
+
+def test_legacy_motorway_crossing_rejected_but_bridge_routable():
+    pts=[(-.001,0.),(.001,0.),(-.001,.0001),(.001,.0001),(-.001,-.0004),(.001,-.0004)]
+    n=compile_network(osm(pts,[((1,2),{'highway':'motorway'}),((3,4),{'highway':'footway'}),((5,6),{'highway':'footway'})]))
+    g=ConnectorGuard(n);p=(0.,-.00005)
+    roots=safe_walk(n,g,p,100.)
+    assert roots and all(n.walk.edge_way[a.edge]==102 for a in roots)
+    assert roots[0].meters>30
+    assert not safe_walk(n,g,p,20.)
+    pts=pts[:2]+[(0.,-.001),(0.,.001)]
+    n=compile_network(osm(pts,[((1,2),{'highway':'motorway'}),((3,4),{'highway':'footway','bridge':'yes','layer':'1'})]))
+    s=tuple(make_source(n,ConnectorGuard(n),p,'walking',1.,1.) for p in pts[2:])
+    r=solve(n,s);assert r and r.seconds>100
+
+
+def test_legacy_fence_paid_connectors_and_uncertified_target_fallback():
+    pts=[(-.001,0.),(.001,0.),(-.001,.0001),(.001,.0001)]
+    n=compile_network(osm(pts,[((1,2),{'highway':'','barrier':'fence'}),((3,4),{})]))
+    g=ConnectorGuard(n);p=(0.,-.00005)
+    assert not safe_walk(n,g,p,100.) and not safe_stops(n,g,p,100.)
+    with pytest.raises(SnapError):make_source(n,g,p,'taxi',1.,100.)
+    goal=prepare_target(n,g,p,100.)
+    # V2 intentionally offers a labelled, paid last-resort estimate.
+    assert goal.air_fallback
+
+
+def test_legacy_locked_gate_blocks_traversal():
+    pts=[(0.,-.001),(0.,0.),(0.,.001)]
+    data=osm(pts,[((1,2,3),{})]);data[1]['tags']={'barrier':'gate','locked':'yes','foot':'yes','motorcar':'yes'}
+    n=compile_network(data)
+    assert not n.car.arc_edge
+    assert not n.walk.edge_len or solve(n,tuple(make_source(n,ConnectorGuard(n),p,'walking',1.,100.) for p in (pts[0],pts[2]))) is None
+
+
+def test_legacy_osm_access_and_bridge_topology():
+    n=compile_network(osm([(0.,i*.001) for i in range(5)],[
+        ((1,2),{'highway':'footway'}),((2,3),{'foot':'no'}),
+        ((3,4),{'highway':'service','access':'private','foot':'yes','oneway:foot':'yes'}),
+        ((4,5),{'highway':'motorway'})]))
+    assert len(n.walk.edge_len)==2
+    assert list(n.walk.edge_flags)==[FWD|BWD,FWD]
+    for a,f in enumerate(n.car.arc_flags):
+        if n.car.edge_way[n.car.arc_edge[a]]==103:assert not f&STOP
