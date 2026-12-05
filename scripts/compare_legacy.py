@@ -18,12 +18,12 @@ PHASES=('cold','unchanged','moved')
 TOLERANCE=10.
 
 
-def cases(people,regional=False):
+def cases(people,regional=False,scenario=None):
     if regional:
         for mode in ('walking','car','taxi'):
             modes=(mode,)*(people-1)+('stationary',)
-            yield modes,False
-            if mode!='walking':yield modes,True
+            for traffic in (False,True) if mode!='walking' else (False,):
+                if scenario is None or scenario==mode+('-traffic' if traffic else ''):yield modes,traffic
         return
     seen=set()
     for fixed in (False,True):
@@ -92,13 +92,14 @@ def regional_fixture(side,spacing,people):
     return data,meta
 
 
-def legacy_worker(old,side,people,output,regional=False,spacing=140.):
+def legacy_worker(old,side,people,output,regional=False,spacing=140.,scenario=None):
     sys.path[:0]=[str(old/'scripts'),str(old/'tests')]
     from benchmark_full_refresh import grid,record,get_coordinator,CoordinatorProximityTests,init_modes,KEY
     from test_traffic import FakeClient,Feature
     from tile_test.tile_grid import xyz
     if regional:
         raw,meta=regional_fixture(side,spacing,people);starts,moved=meta['starts'],meta['moved']
+        print('FIXTURE',json.dumps({k:v for k,v in meta.items() if k not in ('tiles','starts','moved','features')}),flush=True)
     else:raw,starts,moved=grid(side,12.,people);meta={}
     # Both versions receive the same speed observation on one directed road.
     nodes={x['id']:(x['lat'],x['lon']) for x in raw['elements'] if x['type']=='node'}
@@ -112,7 +113,7 @@ def legacy_worker(old,side,people,output,regional=False,spacing=140.):
             for k in {xyz(a),xyz(b)}:feature_tiles.setdefault(('vector',k),[]).extend((Feature((a,b),road,.5,20.,False,True),Feature((b,a),road,.5,20.,False,True)))
     rows=[]
     async def run():
-        for modes,traffic in cases(people,regional):
+        for modes,traffic in cases(people,regional,scenario):
             with tempfile.TemporaryDirectory() as td:
                 points=list(starts)
                 c=init_modes(CoordinatorProximityTests().coordinator(td,points,meta.get('accuracy',[5.]*people),raw),people)
@@ -160,11 +161,12 @@ def legacy_worker(old,side,people,output,regional=False,spacing=140.):
                                     routing_seconds=elapsed-timing.get('sensitivity_seconds',0.),**timing))
                     except Exception as exc:
                         rows.append(dict(modes=modes,traffic=traffic,phase=phase,error=repr(exc)))
+                    if regional:print('LEGACY',json.dumps(rows[-1]),flush=True)
     asyncio.run(run())
     output.write_text(json.dumps(dict(raw=raw if not regional else None,starts=starts,moved=moved,key=KEY,feature=feature,rows=rows,**{'region':meta})))
 
 
-def modern(data,people):
+def modern(data,people,scenario=None):
     sys.path[:0]=[str(ROOT),str(ROOT/'tests')]
     from custom_components.meetup.proximity import Position
     from custom_components.meetup.search import SearchEngine
@@ -179,7 +181,7 @@ def modern(data,people):
     from threading import RLock
     from time import monotonic
     key=tuple(data['key']);rows=[];region=data.get('region',{});regional=bool(region)
-    for modes,traffic in cases(people,regional):
+    for modes,traffic in cases(people,regional,scenario):
         with tempfile.TemporaryDirectory() as td:
             disk=TileDisk(td)
             tiles=region.get('tiles',[(key,data['raw']['elements'] if data['raw'] else ())])
@@ -235,6 +237,7 @@ def modern(data,people):
                                         routing_seconds=elapsed-timing.get('sensitivity',0.),sensitivity_seconds=timing.get('sensitivity',0.),proof_ready_seconds=timing.get('proof_ready_seconds',elapsed),phases={k:v for k,v in timing.items() if k!='proof_ready_seconds'}))
                     except Exception as exc:
                         rows.append(dict(modes=modes,traffic=traffic,phase=phase,error=repr(exc)))
+                    if regional:print('MODERN',json.dumps(rows[-1]),flush=True)
     return rows
 
 
@@ -245,10 +248,11 @@ def main():
     parser.add_argument('--people',type=int,nargs='+',choices=(2,3,4),default=[2,4])
     parser.add_argument('--legacy-worker',type=Path)
     parser.add_argument('--regional',action='store_true')
+    parser.add_argument('--scenario',choices=('walking','car','car-traffic','taxi','taxi-traffic'))
     parser.add_argument('--spacing',type=float,default=140.)
     args=parser.parse_args()
     if args.legacy_worker:
-        legacy_worker(args.old,args.side,args.people[0],args.legacy_worker,args.regional,args.spacing);return
+        legacy_worker(args.old,args.side,args.people[0],args.legacy_worker,args.regional,args.spacing,args.scenario);return
     errors=0
     for people in args.people:
         with tempfile.TemporaryDirectory() as td:
@@ -256,10 +260,11 @@ def main():
             command=[sys.executable,__file__,'--old',str(args.old.resolve()),'--side',str(args.side),
                      '--people',str(people),'--legacy-worker',str(output),'--spacing',str(args.spacing)]
             if args.regional:command.append('--regional')
+            if args.scenario:command.extend(('--scenario',args.scenario))
             subprocess.run(command,check=True)
             data=json.loads(output.read_text());region=data.get('region',{})
             if region:print('REGIONAL',json.dumps({k:v for k,v in region.items() if k not in ('tiles','starts','moved','features')}),flush=True)
-            new=modern(data,people)
+            new=modern(data,people,args.scenario)
             for old,current in zip(data['rows'],new,strict=True):
                 assert tuple(old['modes'])==current['modes'] and old['traffic']==current['traffic'] and old['phase']==current['phase']
                 comparable=old.get('certified') and current.get('certified')
