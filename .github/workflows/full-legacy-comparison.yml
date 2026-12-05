@@ -4,6 +4,9 @@ on:
     branches: [hotfix/v0.7.7]
     paths: ['custom_components/meetup/**', 'tests/**', 'scripts/**', '.github/workflows/full-legacy-comparison.yml']
   workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:

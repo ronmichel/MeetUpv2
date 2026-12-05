@@ -372,10 +372,10 @@ def compile_network(elements,previous=None,*,profile='both'):
     def extend(n,rows,g,prefix,reverse=False):
         base=(getattr(g,prefix[0]),getattr(g,prefix[1])) if g is not None else None
         return csr(n,rows,reverse,base)
-    def walk_rows(reverse=False,incident=False):
-        return [(n,e) for e in range(start,len(wu)) for n,bit in (((wv[e],FWD),(wu[e],BWD)) if reverse else ((wu[e],FWD),(wv[e],BWD))) if incident or wf[e]&bit]
-    walk=WalkCSR(wi,wl,wo,wu,wv,wd,wf,ww,*extend(len(wi),walk_rows(),old_walk,('adj_offsets','adj_edges')),
-                 *extend(len(wi),walk_rows(reverse=True),old_walk,('rev_offsets','rev_edges')),*extend(len(wi),walk_rows(incident=True),old_walk,('incidence_offsets','incidence_edges')))
+    walk=WalkCSR(wi,wl,wo,wu,wv,wd,wf,ww,
+        *extend(len(wi),[(n,e) for e in range(start,len(wu)) for n,bit in ((wu[e],FWD),(wv[e],BWD)) if wf[e]&bit],old_walk,('adj_offsets','adj_edges')),
+        *extend(len(wi),[(n,e) for e in range(start,len(wu)) for n,bit in ((wv[e],FWD),(wu[e],BWD)) if wf[e]&bit],old_walk,('rev_offsets','rev_edges')),
+        *extend(len(wi),[(n,e) for e in range(start,len(wu)) for n in (wu[e],wv[e])],old_walk,('incidence_offsets','incidence_edges')))
     ci,cl,co,cu,cv,cd,cf,cw=graph_data('car');lengths.clear()
     ae=array('I');au=array('I');av=array('I');al=array('d');at=array('d');ar=array('B');af=array('B')
     start=0

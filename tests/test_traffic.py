@@ -564,3 +564,28 @@ def test_cleanup_shared_interval_cost_handles_infinite_base_without_nan():
     assert interval_cost(inf,pieces,.25,.25)==0.
     assert interval_cost(inf,pieces,0.,.75)==inf
     assert interval_cost(8.,pieces,0.,1.)==10.
+
+def test_verified_strict_car_upper_reuses_route_and_rematches_moved_gps(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    a,b=xy(0),xy(100)
+    n=compile_network(osm([a,b],[((1,2),{'maxspeed':'36','oneway':'yes'})]))
+    goal=prepare_target(n,ConnectorGuard(n),b,1.)
+    client=FakeClient((Feature((a,b),'residential',.5,18.,False),))
+    for k in Matcher.shared(n,client).tiles(0):client.run.snapshot['vector',k]=client.features
+    original=scheduler.solve;calls=[]
+    def counted(*args,**kwargs):
+        calls.extend(v.kind for v in kwargs.get('cost_views',()) if v is not None)
+        return original(*args,**kwargs)
+    monkeypatch.setattr(scheduler,'solve',counted)
+    for x in (0.,5.):
+        starts=(src(n,xy(x),'car',1.),)
+        result=evaluate(n,starts,goal,[True],client,static=solve(n,starts,goal),tolerance=.01)
+        assert result.upper and result.nominal and not result.incomplete
+        assert result.upper.seconds==pytest.approx(result.nominal.seconds,abs=1e-6)
+        assert result.nominal.seconds==pytest.approx((100.-x)/5.,abs=1e-5)
+    assert 'upper' not in calls
+    # Fresh evidence must supersede the warm observation, not its old speed.
+    fast=FakeClient((Feature((a,b),'residential',1.,36.,False),))
+    for k in Matcher.shared(n,fast).tiles(0):fast.run.snapshot['vector',k]=fast.features
+    refreshed=evaluate(n,starts,goal,[True],fast,static=solve(n,starts,goal),tolerance=.01)
+    assert refreshed.nominal.seconds==pytest.approx(9.5,abs=1e-5)
