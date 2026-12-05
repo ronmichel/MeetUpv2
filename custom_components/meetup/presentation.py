@@ -45,7 +45,7 @@ def schedule(data,stationary,previous=None,now=None):
 def publish(result,positions,mobile,proof,traffic=None):
     times=[0.]*len(positions);paths=[None]*len(positions);lengths=[0.]*len(positions)
     for i,r in zip(mobile,result.routes):times[i]=r.seconds;paths[i]=r.geojson;lengths[i]=r.meters/1000
-    out={k:v for k,v in proof.items() if k not in ('frontier_scores','target_frontier','target_frontier_tiles')}
+    out={k:v for k,v in proof.items() if k not in ('frontier_scores','frontier_hints','target_frontier','target_frontier_tiles')}
     certified=bool(proof.get('within_tolerance'))
     status=('optimal_model' if (proof.get('conditional_gap_seconds') or 0.)<=1e-8 else 'within_tolerance') if certified else 'estimate'
     out.update(status=status,route_available=True,estimate=not certified,latitude=result.point[0],longitude=result.point[1],travel_seconds=result.seconds,
