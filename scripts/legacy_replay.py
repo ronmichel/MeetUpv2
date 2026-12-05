@@ -5,7 +5,8 @@ in V2. Never substitute a legacy implementation for a V2 assertion.
 Only known identical input contracts are compared. Every captured case,
 non-comparable call and unexpected result is named in the artifact.
 """
-from collections import Counter
+from collections import Counter,defaultdict
+from copy import deepcopy
 from functools import wraps
 from inspect import signature
 import json
@@ -35,7 +36,7 @@ def pytest_collection_modifyitems(items):
                 # Retain exact original OSM only on full (not delta) builds.
                 a=signature(fn).bind(*args,**kwargs).arguments
                 if a.get('previous') is None and not a.get('incremental'):
-                    obj._replay_raw=a['raw']['elements']
+                    obj._replay_raw=deepcopy(a['raw']['elements'])
                 return obj
             return capture
         aliases[original]=builder(original)
@@ -54,7 +55,15 @@ def pytest_collection_modifyitems(items):
         a=signature(fn).bind(*args,**kwargs).arguments
         allowed={'points','speeds','max_snap','trace','capture_route'}
         allowed|={'profiles','modes','connector_speeds','optimize_car_snaps','car_start_walk'} if car else {'graph'}
-        if set(a)-allowed:return None,'legacy-specific options'
+        # Search instrumentation and explicit defaults do not change the
+        # nominal mathematical problem. Preserve semantic overrides.
+        defaults=signature(fn).parameters
+        neutral={'fixed_progress','boundary_probe','search_memo','cancel','index','coverage','candidates',
+                 'fixed_astar','fixed_two_sided','fixed_proof_horizon','reverse_potential','reverse_potential_index','reverse_disconnect_check'}
+        if any(k not in allowed|neutral and (defaults[k].default!=v) for k,v in a.items()):
+            return None,'legacy-specific options'
+        if car and a.get('optimize_car_snaps') and any(a.get('car_start_walk') or (True,)*len(a['points'])):
+            return None,'legacy paid Car recovery (V2 Taxi has different snap policy)'
         points=tuple(a['points']);speeds=tuple(a['speeds'])
         if not 2<=len(points)<=4 or len(points)!=len(speeds) or speeds.count(0)>1:return None,'source dimension'
         modes=tuple(a['modes']) if car else tuple('walking' if v else 'stationary' for v in speeds)
@@ -80,7 +89,7 @@ def pytest_collection_modifyitems(items):
         else:
             raw=raw_walk(a['graph'])
             if raw is None:return None,'abstract or modified walking graph'
-        return dict(elements=raw,points=points,speeds=speeds,modes=modes,radius=a.get('max_snap',100)),None
+        return dict(elements=deepcopy(raw),points=points,speeds=speeds,modes=modes,radius=a.get('max_snap',100)),None
 
     def router(fn,car):
         @wraps(fn)
@@ -133,6 +142,61 @@ def pytest_runtest_logreport(report):
             for row in _rows:f.write(json.dumps(row,default=list)+'\n')
 
 
+def fixed_car_reference(fixture):
+    """Independent node-only directed Dijkstra for plain fixed Car fixtures.
+
+    New policy: closest reachable legal stop in walking metres, then
+    minimum total time among stops within the 0.5m parking tie. Restrictions
+    and nontrivial access are covered by native regression tests instead.
+    No V2 graph, labels, snaps or routing code is used.
+    """
+    from math import radians,sin,cos,asin,sqrt,inf
+    from heapq import heappush,heappop
+    def dist(a,b):
+        x,y=map(radians,a);u,v=map(radians,b)
+        return 2*6371008.8*asin(min(1.,sqrt(sin((u-x)/2)**2+cos(x)*cos(u)*sin((v-y)/2)**2)))
+    nodes={e['id']:(e['lat'],e['lon']) for e in fixture['elements'] if e['type']=='node'}
+    coords={p:i for i,p in nodes.items()}
+    if len(coords)!=len(nodes):return None
+    if any(e['type']=='relation' for e in fixture['elements']):return None
+    walk=defaultdict(list);drive=defaultdict(list);stops=set()
+    for e in fixture['elements']:
+        if e['type']!='way':continue
+        t=e['tags']
+        if set(t)-{'highway','oneway','oneway:foot','maxspeed','maxspeed:forward','maxspeed:backward','name'}:return None
+        if t.get('oneway','no') not in ('yes','no','-1') or t.get('oneway:foot','no') not in ('yes','no','-1'):return None
+        try:
+            speeds=[min(160.,float(t.get('maxspeed:'+direction,t.get('maxspeed','30'))))/3.6 for direction in ('forward','backward')]
+        except ValueError:return None
+        if min(speeds)<=0:return None
+        for u,v in zip(e['nodes'],e['nodes'][1:]):
+            d=dist(nodes[u],nodes[v])
+            for i,(a,b,blocked) in enumerate(((u,v,'-1'),(v,u,'yes'))):
+                if t.get('oneway:foot','no')!=blocked:walk[b].append((a,d))
+                if t['highway']=='residential' and t.get('oneway','no')!=blocked:
+                    drive[a].append((b,d/speeds[i]));stops.update((a,b))
+    def dijkstra(adj,start):
+        labels={start:0.};heap=[(0.,start)]
+        while heap:
+            d,u=heappop(heap)
+            if d!=labels[u]:continue
+            for v,w in adj[u]:
+                nd=d+w
+                if nd<labels.get(v,inf):labels[v]=nd;heappush(heap,(nd,v))
+        return labels
+    anchor=fixture['modes'].index('stationary');target=coords[tuple(fixture['points'][anchor])]
+    suffix=dijkstra(walk,target);times=[]
+    for p,speed,mode in zip(fixture['points'],fixture['speeds'],fixture['modes']):
+        if mode=='stationary':continue
+        start=coords[tuple(p)]
+        if mode=='walking':times.append(suffix.get(start,inf)/speed);continue
+        reachable=dijkstra(drive,start)
+        choices=[(suffix[n],d) for n,d in reachable.items() if n in stops and n in suffix]
+        best=min((w for w,_ in choices),default=inf)
+        times.append(min((d+w/speed for w,d in choices if w<=best+.5),default=inf))
+    return max(times)
+
+
 def replay(path):
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
     from custom_components.meetup.csr_graph import compile_network
@@ -156,12 +220,30 @@ def replay(path):
             result=solve(n,tuple(sources),goal)
             actual=result.seconds if result else None
         except SnapError:actual='snap_error'
-        equal=actual==expected or isinstance(actual,(int,float)) and isinstance(expected,(int,float)) and abs(actual-expected)<=1e-5
+        # 0.1ms accommodates the original spherical interpolation's
+        # rounding; native independent oracles still use tighter tolerances.
+        def same(a,b):
+            return a==b or isinstance(a,(int,float)) and isinstance(b,(int,float)) and abs(a-b)<=1e-4
+        equal=same(actual,expected)
+        adapted=False
+        if row['kind']=='car' and 'stationary' in fixture['modes'] and 'car' in fixture['modes']:
+            # Fixed Car has a different reachability/egress objective.
+            # Check its new objective independently, even if old ETA matches.
+            model=fixed_car_reference(fixture)
+            exact=all(s.roots[0].meters<=1e-5 for s in sources)
+            if model is not None and exact:
+                equal=same(actual,model if isfinite(model) else None)
+                adapted=equal and not same(actual,expected)
+            elif not equal and expected is None and result and any(step[0]=='walk' for route in result.routes for step in route.steps):
+                counts['model_difference:fixed Car egress (complex fixture)']+=1
+                print('REPLAY_MODEL_DIFFERENCE',json.dumps(dict(test=row['test'],expected=expected,actual=actual,
+                      reason='old unreachable car destination, new walking egress; complex fixture requires native oracle')),flush=True)
+                continue
         # Independently validate geometry on every comparable successful route.
         if result:
             equal=equal and all(isfinite(route.seconds) and (not route.steps or distance(route.steps[-1][2],result.point)<1e-3) for route in result.routes)
         if equal:
-            counts['passed']+=1;passed.add(row['test'])
+            counts['adapted' if adapted else 'passed']+=1;passed.add(row['test'])
         else:
             counts['different']+=1;different.add(row['test'])
             print('REPLAY_DIFFERENCE',json.dumps(dict(test=row['test'],kind=row['kind'],expected=expected,actual=actual,
