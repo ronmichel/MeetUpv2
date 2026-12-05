@@ -498,7 +498,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     def better(t,rows,p):
         nonlocal best,U
         score=(t,sum(x[0]*w for x,w in zip(rows,weights)),p)
-        if best is None or t<U-EPS or abs(t-U)<=EPS and score[1:]<best[0][1:]:
+        if t<=U+EPS and (best is None or t<U-EPS or abs(t-U)<=EPS and score[1:]<best[0][1:]):
             best=(score,tuple(rows));U=t
 
     def bridge(key,limit):
@@ -607,6 +607,58 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         if stoppable and not fixed:piece(i,'car',network.car.arc_edge[orig],l,r,t,cost,ref,step[1],step[2],step[3],orig)
         offer(i,RIDE,a,t+cost,Ref(ref.state,ref.tail+(step,)))
 
+    # Reuse legal static ride/access/egress labels only after an append
+    # preserving old turns, root identity and every virtual split.
+    ride_reusable=_weights is None and _prepared is None and _overlay is None and parking_reference is None and all(v is None for v in views) and any(s.mode!='walking' for s in sources)
+    ride_key=(tuple((s.mode,s.point,s.walking_mps,s.roots,s.group,s.free_radius) for s in sources),target,geometric)
+    ride_memo=getattr(network,'_ride_resume',None) if ride_reusable else None
+    prior_result=None;resume_egress=[]
+    if ride_memo is not None and ride_memo[0]==ride_key:
+        _,counts,old_splits,old_labels,old_result=ride_memo
+        ow,oc,oe,oa=counts;w,c=network.walk,network.car
+        dw,dc,da=len(w.osm_id)-ow,len(c.osm_id)-oc,len(c.arc_edge)-oa
+        def map_node(kind,n):
+            base,delta=(ow,dw) if kind=='walk' else (oc,dc)
+            return n+delta if n>=base else n
+        if min(dw,dc,da)>=0 and all(
+            len(overlay.splits[kind])==len(old_splits[kind]) and all(
+                overlay.splits[kind].get(e)==tuple((f,map_node(kind,n)) for f,n in cuts)
+                for e,cuts in old_splits[kind].items())
+            for kind in ('walk','car')
+        ) and overlay.arc_count-len(c.arc_edge)==old_result[1]:
+            if not fixed:prior_result=old_result[0];U=prior_result.seconds
+            changed_walk={n for e in range(oe,len(w.edge_len)) for n in w.endpoints(e)}
+            changed_car=set(c.arc_u[oa:])
+            # New shared OSM nodes are new transfer/terminal possibilities.
+            changed_car.update(n for n in range(oc) if network.car_to_walk_node[n]>=ow)
+            changed_walk.update(n for n in range(ow) if network.walk_to_car_node[n]>=oc or network.walk_to_car_node[n] in changed_car)
+            for i,(lab,prior) in enumerate(zip(labels,old_labels)):
+                def map_state(state):
+                    layer,n=prior.decode(state)
+                    n=n+da if layer==RIDE and n>=oa else n if layer==RIDE else map_node('walk',n)
+                    return lab.state(layer,n)
+                def map_ref(r):return Ref(map_state(r.state),r.tail) if r.state>=0 else r
+                for state,r in prior.prev.items():
+                    new=map_state(state);lab.times[new]=prior.times[state];lab.prev[new]=map_ref(r)
+                if not fixed:
+                    for (kind,n),(t,r) in prior.terminal.items():
+                        key=overlay.terminal(kind,map_node(kind,n))
+                        lab.record(key,t,map_ref(r))
+                    lab.pieces.update((k,[replace(l,ref=map_ref(l.ref)) for l in ls]) for k,ls in prior.pieces.items())
+                    lab.alight={map_node('walk',n):(t,map_ref(r)) for n,(t,r) in prior.alight.items()}
+                    lab.access_settled={map_node('walk',n) for n in prior.access_settled}
+                for count,(state,r) in enumerate(lab.prev.items()):
+                    if cancel and count%256==0:cancel()
+                    layer,n=lab.decode(state);t=lab.times[state]
+                    if not fixed and layer==EGRESS:
+                        # The new grid can make previously pruned egress
+                        # useful. Re-open all real egress seeds in phase 2.
+                        resume_egress.append((i,state));continue
+                    changed=overlay.arc(n)[2] in changed_car if layer==RIDE else n in changed_walk
+                    if fixed or changed:
+                        f=priority(i,layer,n,t)
+                        if isfinite(f) and f<=horizon(i)+EPS:heappush(heap,(f,i,state,t))
+
     # Reuse a completed pedestrian minimax prefix on a verified append.
     # All old virtual cuts retain their edge/fraction identities.
     reusable=not fixed and _weights is None and all(s.mode=='walking' for s in sources)
@@ -696,6 +748,10 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     if not fixed and any(src.mode=='taxi' for src in sources):
         if use_grid:box_distance,cells=_grid(overlay,labels,sources,U,cancel=cancel)
         heap.clear()
+        for i,state in resume_egress:
+            lab=labels[i];layer,n=lab.decode(state);t=lab.times[state]
+            f=priority(i,layer,n,t)
+            if isfinite(f) and f<=U+EPS and t<lab.times[lab.state(ACCESS,n)]:heappush(heap,(f,i,state,t))
         for i,lab in enumerate(labels):
             if sources[i].mode!='taxi':continue
             for n,(t,ref) in lab.alight.items():
@@ -720,13 +776,21 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         if any(x is None for x in fixed_best):return None
         point=target.point;rows=tuple(fixed_best)
     else:
-        if best is None:return None
-        point=best[0][2];rows=best[1]
+        if prior_result is not None and (best is None or abs(prior_result.seconds-U)<=EPS and (sum(prior_result.individual_seconds),prior_result.point)<best[0][1:]):
+            point=prior_result.point;rows=None;U=prior_result.seconds
+        elif best is not None:point=best[0][2];rows=best[1]
+        else:return None
     if reusable and best is not None and sum(len(l.prev) for l in labels)<=250000:
         network._walk_resume=(sources,geometric,len(network.walk.osm_id),len(network.walk.edge_len),overlay.splits['walk'],labels,best)
-    routes=tuple(Route(t,lab.trace(ref)) for lab,(t,ref) in zip(labels,rows))
+    routes=prior_result.routes if rows is None else tuple(Route(t,lab.trace(ref)) for lab,(t,ref) in zip(labels,rows))
     forward=_forward_exits(network,overlay,labels,sources,views,proof_index,U,cancel) if not fixed and proof_index is not None else ()
-    return Result(point,routes,settled[0],settled[1],cells,tuple(parkings),tuple(parked_nodes),forward=forward)
+    result=Result(point,routes,settled[0],settled[1],cells,tuple(parkings),tuple(parked_nodes),forward=forward)
+    if ride_reusable:
+        if sum(len(l.prev) for l in labels)<=250000 and sum(len(l.times) for l in labels)<=2000000:
+            counts=(len(network.walk.osm_id),len(network.car.osm_id),len(network.walk.edge_len),len(network.car.arc_edge))
+            network._ride_resume=(ride_key,counts,overlay.splits,labels,(replace(result,forward=()),len(overlay.c_pieces)))
+        else:network._ride_resume=None
+    return result
 
 
 def fixed_car_batch(network,sources,target,view=None,cancel=None):

@@ -412,3 +412,23 @@ def test_free_forward_labels_reused_for_map_exit(mode):
     # A different graph generation or open set cannot use the snapshot.
     other=OpenIndex((1,),(1,))
     assert first_exit_lower(n,other,starts,None,result.seconds,max_visits=0,forward=result.forward)==first_exit_lower(n,other,starts,None,result.seconds,max_visits=0)
+
+
+@pytest.mark.parametrize('mode',['car','taxi'])
+@pytest.mark.parametrize('fixed',[False,True])
+def test_incremental_ride_labels_match_cold_after_shortcut(mode,fixed):
+    points=[xy(0),xy(50),xy(100,180),xy(150),xy(200)]
+    raw=osm(points,[((1,2,3,4,5),{}),((2,4),{})])
+    base=compile_network(raw[:-1]);starts=tuple(src(base,p,mode,1.) for p in (points[:1] if fixed else (points[0],points[-1])))
+    goal=prepare_target(base,ConnectorGuard(base),points[-1],1.,taxi=mode=='taxi') if fixed else None
+    before=solve(base,starts,goal);assert before and base._ride_resume is not None
+    extended=compile_network(raw[-1:],base);cold=compile_network(raw)
+    assert extended._ride_resume is base._ride_resume
+    resumed=solve(extended,starts,goal);fresh=solve(cold,starts,goal)
+    assert resumed and fresh
+    assert resumed.seconds==pytest.approx(fresh.seconds,abs=1e-7)
+    assert resumed.seconds<before.seconds
+    assert resumed.individual_seconds==pytest.approx(fresh.individual_seconds,abs=1e-7)
+    # Any newly imported restriction invalidates the ride memo.
+    rel={'type':'relation','id':7,'tags':{'type':'restriction','restriction':'no_left_turn'},'members':[{'type':'way','role':'from','ref':100},{'type':'node','role':'via','ref':2},{'type':'way','role':'to','ref':101}]}
+    assert getattr(compile_network([rel],extended),'_ride_resume',None) is None
