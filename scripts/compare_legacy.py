@@ -51,6 +51,82 @@ def row(modes,traffic,phase,elapsed,result,requests,tiles):
                 latitude=result.get('latitude'),longitude=result.get('longitude'))
 
 
+def car_audit(result,elements):
+    """Independently price the published road geometry on this fixture.
+
+    Audit outside measured refresh time. Dijkstra uses raw OSM directions
+    and maxspeed, without either routing implementation or snap selection.
+    """
+    from math import radians,sin,cos,asin,sqrt,inf
+    from heapq import heappush,heappop
+    from collections import defaultdict
+    def dist(a,b):
+        x,y=map(radians,a);u,v=map(radians,b)
+        return 2*6371008.8*asin(min(1.,sqrt(sin((u-x)/2)**2+cos(x)*cos(u)*sin((v-y)/2)**2)))
+    nodes={x['id']:(x['lat'],x['lon']) for x in elements if x['type']=='node'}
+    coords={tuple(round(v,10) for v in p):i for i,p in nodes.items()}
+    edges={};incident=defaultdict(list);adj=defaultdict(list)
+    for way in elements:
+        if way['type']!='way':continue
+        u,v=way['nodes'];t=way['tags'];length=dist(nodes[u],nodes[v]);speed=float(t['maxspeed'])/3.6
+        e=(u,v,length,speed,t['highway'],t.get('oneway')!='-1',t.get('oneway')!='yes')
+        edges[u,v]=e;edges[v,u]=e;incident[u].append(e);incident[v].append(e)
+        if e[5]:adj[u].append((v,length/speed))
+        if e[6]:adj[v].append((u,length/speed))
+    def node(p):return coords.get(tuple(round(x,10) for x in p))
+    def match(a,b):
+        u,v=node(a),node(b)
+        candidates=(edges[u,v],) if (u,v) in edges else incident.get(u if u is not None else v,())
+        for e in candidates:
+            x,y,d,_,_,_,_=e
+            if all(abs(dist(nodes[x],p)+dist(p,nodes[y])-d)<.03 for p in (a,b)):
+                return e,dist(nodes[x],a)/d,dist(nodes[x],b)/d
+        return None
+    geometry=result.get('paths') or result.get('route_geometry')
+    def features(obj):
+        if isinstance(obj,dict):
+            if obj.get('type')=='Feature':yield obj
+            else:
+                for v in obj.get('features',()):yield from features(v)
+        elif isinstance(obj,(list,tuple)):
+            for v in obj:yield from features(v)
+    by_road=defaultdict(float);seconds=0.;walking=0.;unmatched=illegal=0;first=last=None;start=end=None
+    for f in features(geometry):
+        mode=f['properties'].get('mode')
+        points=[(y,x) for x,y in f['geometry']['coordinates']]
+        for a,b in zip(points,points[1:]):
+            if mode!='car':
+                if mode!='gps' and f['properties'].get('charged',True):walking+=dist(a,b)/ (5/3.6)
+                continue
+            hit=match(a,b)
+            if hit is None:unmatched+=1;continue
+            e,l,h=hit;u,v,d,speed,road,forward,backward=e
+            if h>l and not forward or h<l and not backward:illegal+=1
+            by_road[road]+=dist(a,b);seconds+=dist(a,b)/speed
+            if first is None:first=(e,l);start=a
+            last=(e,h);end=b
+    reference=None
+    if first and last and not unmatched and not illegal:
+        def endpoints(p,hit,reverse=False):
+            e,f=hit;u,v,d,speed,_,forward,backward=e
+            n=node(p)
+            if n is not None:return [(n,0.)]
+            return [(v,(1-f)*d/speed) for _ in (0,) if (backward if reverse else forward)]+[(u,f*d/speed) for _ in (0,) if (forward if reverse else backward)]
+        ends=dict(endpoints(end,last,True));values={};heap=[];best=inf
+        for n,t in endpoints(start,first):values[n]=t;heappush(heap,(t,n))
+        while heap:
+            t,n=heappop(heap)
+            if t!=values[n]:continue
+            if t>=best:break
+            if n in ends:best=min(best,t+ends[n])
+            for v,cost in adj[n]:
+                if t+cost<values.get(v,inf):values[v]=t+cost;heappush(heap,(t+cost,v))
+        if best<inf:reference=best
+    return dict(repriced_drive_seconds=seconds,walking_seconds=walking,road_meters=dict(by_road),
+                independent_drive_optimum=reference,unmatched_segments=unmatched,illegal_segments=illegal,
+                start=start,end=end,eta_minus_repriced=(result.get('travel_seconds') or 0.)-seconds-walking)
+
+
 def regional_fixture(side,spacing,people):
     """Regional multi-tile grid with local roads, arterials and one-way links."""
     from tile_test.tile_grid import point_tile
@@ -162,6 +238,8 @@ def legacy_worker(old,side,people,output,regional=False,spacing=140.,scenario=No
                                     routing_seconds=elapsed-timing.get('sensitivity_seconds',0.),**timing))
                     except Exception as exc:
                         rows.append(dict(modes=modes,traffic=traffic,phase=phase,error=repr(exc)))
+                    if regional and modes==('car','stationary') and not traffic and 'error' not in rows[-1]:
+                        rows[-1]['car_audit']=car_audit(result,raw['elements'])
                     if regional:print('LEGACY',json.dumps(rows[-1]),flush=True)
     asyncio.run(run())
     output.write_text(json.dumps(dict(raw=raw if not regional else None,starts=starts,moved=moved,key=KEY,feature=feature,rows=rows,**{'region':meta})))
@@ -249,6 +327,9 @@ def modern(data,people,scenario=None):
                                         routing_seconds=elapsed-timing.get('sensitivity',0.),sensitivity_seconds=timing.get('sensitivity',0.),proof_ready_seconds=timing.get('proof_ready_seconds',elapsed),phases={k:v for k,v in timing.items() if k!='proof_ready_seconds'}))
                     except Exception as exc:
                         rows.append(dict(modes=modes,traffic=traffic,phase=phase,error=repr(exc)))
+                    if regional and modes==('car','stationary') and not traffic and 'error' not in rows[-1]:
+                        elements={(e['type'],e['id']):e for _,part in tiles for e in part}
+                        rows[-1]['car_audit']=car_audit(result,elements.values())
                     if regional:print('MODERN',json.dumps(rows[-1]),flush=True)
     return rows
 
