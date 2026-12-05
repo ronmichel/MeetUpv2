@@ -2,7 +2,7 @@ name: Regional end-to-end benchmark
 on:
   push:
     branches: [hotfix/v0.7.7]
-    paths: [scripts/compare_legacy.py, .github/workflows/regional-benchmark.yml]
+    paths: [scripts/compare_legacy.py, .github/workflows/regional-benchmark.yml, custom_components/meetup/solver.py, custom_components/meetup/uncertainty.py, custom_components/meetup/traffic/scheduler.py]
   workflow_dispatch:
 permissions:
   contents: read
