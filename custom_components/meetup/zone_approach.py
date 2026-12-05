@@ -4,10 +4,12 @@ from array import array
 from heapq import heappop,heappush
 from math import inf,isfinite,pi
 from .tile_grid import R,SAFETY,strictly_covered
-from .snapping import Attachment,safe_walk,safe_stops,SnapError
-from .csr_graph import STOP
+from .snapping import safe_walk,safe_stops,SnapError
+from .csr_graph import FWD,BWD
+from .csr_overlay import TransferOverlay
 
 TIE_METERS=.5
+EXACT_METERS=1e-5
 
 
 @dataclass(frozen=True)
@@ -15,50 +17,45 @@ class Target:
     point:tuple
     radius:float
     walk:tuple
-    exact_car:tuple
     parking_cuts:tuple
     recovered:bool=False
     meeting_only:bool=False
     air_fallback:bool=False
+    taxi_walk:tuple=()
     @property
-    def attachments(self):return self.walk+self.exact_car+self.parking_cuts
+    def attachments(self):return self.walk+self.parking_cuts+self.taxi_walk
 
 
-def prepare_target(network,guard,p,radius,*,zone=False,recovery=500.,cancel=None):
+def prepare_target(network,guard,p,radius,*,zone=False,recovery=500.,cancel=None,taxi=False):
     """One anchor; an unbounded loaded-map connector is an estimate."""
-    foot=safe_walk(network,guard,p,radius,cancel)
+    foot=safe_walk(network,guard,p,radius,cancel,nearest_only=not taxi)
     used=radius
     if not foot and zone and recovery>radius:
-        used=recovery;foot=safe_walk(network,guard,p,used,cancel)
+        used=recovery;foot=safe_walk(network,guard,p,used,cancel,nearest_only=not taxi)
     fallback=False
     if not foot and len(network.walk.edge_len):
         # The rare last resort scans the loaded graph, never the PBF extent.
-        r=min(pi*R,max(1.,2*used))
+        r=min(pi*R,max(1.,2*used)) if taxi else pi*R
         while not foot:
             if cancel:cancel()
-            foot=safe_walk(network,guard,p,r,cancel)
+            foot=safe_walk(network,guard,p,r,cancel,nearest_only=not taxi)
             if r>=pi*R:break
             r=min(pi*R,2*r)
-        if not foot:
-            foot=sorted((Attachment('walk',e,f,q,d,0.) for e,f,q,d in network.walk_index.radius(p,pi*R,cancel)),key=lambda a:(a.meters,a.edge,a.fraction))
+        if not foot:foot=safe_walk(network,None,p,pi*R,cancel,nearest_only=not taxi)
         fallback=bool(foot)
     direct_radius=max(min(radius,25.),foot[0].meters) if foot else radius
     direct=tuple(a for a in safe_stops(network,guard,p,direct_radius,cancel)
                  if a.meters<=1e-6 or network.car_to_walk_edge[a.edge]<0)
     if not foot and not direct:
-        direct=tuple(safe_stops(network,guard,p,pi*R,cancel)[:1])
-        if not direct:
-            c=network.car
-            candidates=(Attachment('car',e,f,q,d,0.) for e,f,q,d in network.car_index.radius(p,pi*R,cancel) if any(c.arc_flags[a]&STOP for a in c.arcs(e)))
-            nearest=min(candidates,key=lambda a:(a.meters,a.edge,a.fraction),default=None)
-            direct=(nearest,) if nearest else ()
-        fallback=bool(direct)
+        direct=tuple(safe_stops(network,guard,p,pi*R,cancel,nearest_only=True)
+                     or safe_stops(network,None,p,pi*R,cancel,nearest_only=True))
     if not foot and not direct:raise SnapError('no_target_snap')
     # A car-only map has no walking anchor; use its nearest stop as the
     # last-resort anchor, with the same charged connector.
     if not foot:
         direct=direct[:1];fallback=True
-    return Target(p,max(used,direct_radius),tuple(foot[:1]),tuple(a for a in direct if a.meters<=1e-6),direct,used>radius or fallback,False,fallback)
+    return Target(p,max(used,direct_radius),tuple(foot[:1]),direct,
+                  recovered=used>radius or fallback,air_fallback=fallback,taxi_walk=tuple(foot[1:]) if taxi else ())
 
 
 @dataclass(frozen=True)
@@ -66,6 +63,7 @@ class Parking:
     nodes:tuple
     checked_walk:tuple
     frontier:tuple=()
+    walk_meters:float=inf
 
 
 class TargetSnap:
@@ -83,10 +81,13 @@ class TargetSnap:
             n=overlay.node(a)
             if a.meters<self.meters[n]:
                 self.meters[n]=a.meters;self.goal[n]=a;heappush(self.heap,(a.meters,n))
-        for a in target.exact_car+target.parking_cuts:
+        self.taxi_goal=self.goal.copy()
+        for a in target.taxi_walk:
+            n=overlay.node(a)
+            if n not in self.taxi_goal or a.meters<self.taxi_goal[n].meters:self.taxi_goal[n]=a
+        for a in target.parking_cuts:
             n=overlay.node(a)
             if a.meters<self.direct.get(n,inf):self.direct[n]=a.meters
-        self.exact={n for n,d in self.direct.items() if d<=1e-6}
 
     @property
     def settled(self):return len(self.done)
@@ -111,6 +112,21 @@ class TargetSnap:
 
     def walk_time(self,node,speed):return self.ensure(node)/speed
 
+    def walk_attachment(self,a,speed):
+        """Exact access to a target-only field from any directed edge fraction."""
+        o=self.overlay;g=o.network.walk;e=a.edge
+        cuts=o.splits['walk'].get(e,((0.,g.edge_u[e]),(1.,g.edge_v[e])))
+        f=a.fraction
+        for j,(r,n) in enumerate(cuts):
+            if r==f:return a.seconds+self.walk_time(n,speed),n,0.
+            if r>f:
+                l,u=cuts[j-1];d=g.edge_len[e]
+                candidates=[]
+                if g.edge_flags[e]&FWD:candidates.append((n,(r-f)*d))
+                if g.edge_flags[e]&BWD:candidates.append((u,(f-l)*d))
+                return min(((a.seconds+length/speed+self.walk_time(v,speed),v,length) for v,length in candidates),default=(inf,-1,0.))
+        return inf,-1,0.
+
     def car_meters(self,node):
         d=self.direct.get(node,inf)
         w=self.overlay.other('car',node)
@@ -121,8 +137,8 @@ class TargetSnap:
             else:d=self.ensure(w)
         return d
 
-    def car_time(self,node,speed,strict=True):
-        if self.target.meeting_only and strict:return self.direct.get(node,inf)/speed
+    def car_time(self,node,speed):
+        if self.target.meeting_only:return self.direct.get(node,inf)/speed
         return self.car_meters(node)/speed
 
     def walk_path(self,node):
@@ -134,7 +150,11 @@ class TargetSnap:
             if a.meters>0:yield ('walk',a.point,self.target.point,a.meters,None)
 
     def car_path(self,node):
-        w=self.overlay.other('car',node);direct=self.direct.get(node,inf)
+        direct=self.direct.get(node,inf)
+        if self.target.meeting_only:
+            if 0<direct<inf:yield ('walk',self.overlay.point('car',node),self.target.point,direct,None)
+            return
+        w=self.overlay.other('car',node)
         if w>=0 and self.car_meters(node)==self.meters[w] and w in self.done:
             yield from self.walk_path(w)
         elif isfinite(direct) and direct>0:
@@ -142,20 +162,33 @@ class TargetSnap:
 
     def _reachable(self,arrivals,departures,view,coverage,trapped,limit=500):
         """True / False / unknown; exhaustion is a proof only in a sealed pocket."""
-        o=self.overlay;seen=set();stack=list(arrivals);frontier=set()
-        while stack:
-            a=stack.pop()
-            if a in seen or a in trapped:continue
+        o=self.overlay;seen=set();queued=set(trapped);heap=[]
+        if not departures:return False,()
+        roots=tuple({o.point('car',o.arc(a)[1]) for a in departures})
+        ranks={}
+        def push(a):
+            if a in queued:return
+            queued.add(a);n=o.arc(a)[1]
+            if n not in ranks:
+                y,x=o.point('car',n)
+                ranks[n]=min((y-p[0])**2+(x-p[1])**2 for p in roots)
+            heappush(heap,(ranks[n],a))
+        for a in arrivals:push(a)
+        while heap:
+            _,a=heappop(heap)
             if a in departures:return True,()
             if len(seen)>=limit:return None,()
             seen.add(a)
             if self.cancel and len(seen)%128==0:self.cancel()
-            for n in o.arc(a)[1:3]:
-                p=o.point('car',n)
-                if coverage is None or not strictly_covered(p,coverage.keys):frontier.add(p)
-            stack.extend(b for b in o.reverse_turns(a) if b not in seen and isfinite(o.arc_cost(b,view)))
+            for b in o.reverse_turns(a):
+                if b not in queued and (view is None or isfinite(o.arc_cost(b,view))):push(b)
         trapped.update(seen)
-        return False,tuple(sorted(frontier))
+        return False,tuple(sorted(self._frontier(seen,coverage)))
+
+    def _frontier(self,arcs,coverage):
+        o=self.overlay
+        points={o.point('car',n) for a in arcs for n in o.arc(a)[1:3]}
+        return {p for p in points if coverage is None or not strictly_covered(p,coverage.keys)}
 
     def select(self,source,view=None,coverage=None,*,reachable=None):
         """Nearest legal reachable stop, lexicographic in remaining walk.
@@ -164,20 +197,20 @@ class TargetSnap:
         the main forward router to try that point. On failure it supplies
         its already-reached ride states and this same heap resumes.
         """
+        if self.target.meeting_only:
+            return Parking(tuple(sorted(n for n,d in self.direct.items() if d<=EXACT_METERS)),())
         o=self.overlay;c=o.network.car
         roots={o.node(a) for a in source.roots if a.graph=='car'}
         departures={a for n in roots for a in o.car_out(n) if isfinite(o.arc_cost(a,view))}
         main=any(c.gps_components[c.edge_u[a.edge]]==c.main_component_id for a in source.roots if a.graph=='car')
         direct=sorted((d,n) for n,d in self.direct.items())
-        if self.target.meeting_only:
-            return Parking(tuple(sorted(self.exact)),())
         if not departures:
             # Zero-drive egress: a blocked vehicle can leave on foot from
             # its actual snapped position, even on a non-stoppable arc.
             choices=[(self.car_meters(n),n) for n in roots]
             d=min((x[0] for x in choices),default=inf)
             return Parking(tuple(n for cost,n in choices if isfinite(cost) and cost<=d+TIE_METERS),
-                           tuple(o.point('walk',n) for cost,n in self.order if cost<=d+TIE_METERS))
+                           tuple(o.point('walk',n) for cost,n in self.order if cost<=d+TIE_METERS),walk_meters=d)
         best=inf;nodes=set();checked=[];frontier=set();visited=set();trapped=set();j=k=0
         def consider(d,n):
             nonlocal best
@@ -213,21 +246,30 @@ class TargetSnap:
                 j+=1;w=witem[1];checked.append(o.point('walk',w))
                 n=o.other('walk',w)
                 if n>=0:consider(d,n)
-        if reachable is not None:
-            for a in reachable:
-                for n in o.arc(a)[1:3]:
-                    q=o.point('car',n)
-                    if coverage is None or not strictly_covered(q,coverage.keys):frontier.add(q)
-        return Parking(tuple(sorted(nodes)),tuple(checked),tuple(sorted(frontier)))
+        if reachable is not None:frontier.update(self._frontier(reachable,coverage))
+        return Parking(tuple(sorted(nodes)),tuple(checked),tuple(sorted(frontier)),best)
 
     @staticmethod
     def sealed(target,parking,coverage):
         if target.air_fallback:return False
-        d=max((a.meters for a in target.walk+target.parking_cuts),default=0.)
+        d=max((a.meters for a in target.attachments),default=0.)
         # Only the selected anchor radius and actual checked reverse prefix
         # matter, not the total driving time or the entire walking graph.
-        return (coverage.clearance(target.point)>max(target.radius,d)+SAFETY
-                and all(strictly_covered(p,coverage.keys) for p in parking.checked_walk)
+        clearance=coverage.clearance(target.point)
+        return (clearance>max(target.radius,d)+SAFETY
+                and (parking.walk_meters+TIE_METERS+SAFETY<clearance or all(strictly_covered(p,coverage.keys) for p in parking.checked_walk))
                 and all(strictly_covered(p,coverage.keys) for p in parking.frontier))
 
 
+def walking_field(network,target,cancel=None):
+    """Reuse the directed target field independently of moving start cuts."""
+    fields=getattr(network,'_walking_target_fields',[])
+    field=next((x for x in fields if x.target==target),None)
+    if field is None:
+        field=TargetSnap(TransferOverlay(network,target.attachments),target,cancel)
+    if field in fields:fields.remove(field)
+    fields.append(field)
+    capacity=max(1,min(9,240000//max(1,len(network.walk.osm_id))))
+    del fields[:-capacity];network._walking_target_fields=fields
+    field.cancel=cancel
+    return field

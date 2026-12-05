@@ -1,6 +1,6 @@
 """Deterministic paid connectors and strict-car GPS correction; no branch ledger."""
-from dataclasses import dataclass
-from .csr_graph import STOP,GPS,row
+from dataclasses import dataclass,replace
+from .csr_graph import STOP,GPS,FWD,BWD,row
 from .tile_grid import distance,strictly_covered
 
 
@@ -12,7 +12,6 @@ class Attachment:
     point:tuple
     meters:float
     seconds:float
-    fallback:bool=False
 
 
 @dataclass(frozen=True,slots=True)
@@ -31,79 +30,100 @@ class SnapError(ValueError):
     pass
 
 
-def safe_walk(network,guard,p,radius,cancel=None):
-    return sorted((Attachment('walk',e,f,q,d,0.) for e,f,q,d in network.walk_index.radius(p,radius,cancel) if guard.permits(p,q)),key=lambda a:(a.meters,a.edge,a.fraction))
+def _attachments(network,kind,guard,p,radius,cancel,nearest):
+    index=getattr(network,kind+'_index')
+    def accept(e,q):
+        return (kind=='walk' or any(network.car.arc_flags[a]&STOP for a in network.car.arcs(e))) and (guard is None or guard.permits(p,q))
+    def fallback(e):
+        # A barrier may block the perpendicular connector but not a safe
+        # endpoint of the same road. Keep actual distance, never bypass it.
+        for f,n in enumerate(index.graph.endpoints(e)):
+            q=index.graph.point(n);d=distance(p,q)
+            if d<=radius+1e-7 and accept(e,q):yield e,float(f),q,d
+    if nearest:
+        hit=index.nearest(p,radius,accept,cancel,fallback=fallback if guard is not None and guard.segments else None)
+        return [Attachment(kind,*hit,0.)] if hit else []
+    hits=(hit for h in index.radius(p,radius,cancel)
+          for hit in ((h,) if accept(h[0],h[2]) else fallback(h[0]) if guard is not None and guard.segments else ()))
+    return [Attachment(kind,*hit,0.) for hit in sorted(hits,key=snap_rank)]
 
 
-def safe_stops(network,guard,p,radius,cancel=None):
-    return sorted((Attachment('car',e,f,q,d,0.) for e,f,q,d in network.car_index.radius(p,radius,cancel)
-                   if any(network.car.arc_flags[a]&STOP for a in network.car.arcs(e)) and guard.permits(p,q)),key=lambda a:(a.meters,a.edge,a.fraction))
+def safe_walk(network,guard,p,radius,cancel=None,*,nearest_only=False):
+    return _attachments(network,'walk',guard,p,radius,cancel,nearest_only)
 
 
-def strict_car(network,p,radius,wide,*,fallback=False,cancel=None,previous=None):
-    car=network.car
-    candidates=[]
-    for e,f,q,d in network.car_index.radius(p,wide,cancel):
-        if not any(car.arc_flags[a]&GPS for a in car.arcs(e)):continue
-        component=car.gps_components[car.edge_u[e]]
-        if component>=0:candidates.append((component,d,e,f,q))
-    if not candidates:raise SnapError('no_public_vehicle_snap')
-    # Compare discovered public network lengths within the bounded domain,
-    # not distance to the destination or size of the PBF file.
-    c,d,e,f,q=min(candidates,key=lambda x:(-car.component_lengths[x[0]],round(x[1],2) if previous is not None else x[1],distance(x[4],previous) if previous is not None else 0.,x[1],x[2],x[3]))
-    competitors=tuple(sorted({x[0] for x in candidates if x[0]!=c}))
-    return Source(p,'car',0.,(Attachment('car',e,f,q,d,0.,fallback),),wide if d>radius else radius,competitors,d>radius)
+def safe_stops(network,guard,p,radius,cancel=None,*,nearest_only=False):
+    return _attachments(network,'car',guard,p,radius,cancel,nearest_only)
+
+
+def snap_rank(hit,previous=None):
+    e,f,q,d=hit
+    return (round(d,2),distance(q,previous),d,e,f) if previous is not None else (d,e,f)
+
+
+def strict_car(network,p,radius,wide,*,cancel=None,previous=None):
+    car=network.car;index=network.car_index
+    def component(e):return car.gps_components[car.edge_u[e]]
+    def public(e,q=None):return component(e)>=0 and any(car.arc_flags[a]&GPS for a in car.arcs(e))
+    def rank(*hit):return snap_rank(hit,previous)
+    competitors=()
+    if len(car.component_lengths)==1:
+        hit=index.nearest(p,wide,public,cancel,rank=rank,tie=.011 if previous is not None else 0.)
+    else:
+        # Prefer the longest discovered public component, then the snap rank.
+        candidates=[h for h in index.radius(p,wide,cancel) if public(h[0])]
+        hit=min(candidates,key=lambda h:(-car.component_lengths[component(h[0])],*rank(*h)),default=None)
+        if hit:competitors=tuple(sorted({component(h[0]) for h in candidates}-{component(hit[0])}))
+    if hit is None:raise SnapError('no_public_vehicle_snap')
+    e,f,q,d=hit
+    return Source(p,'car',0.,(Attachment('car',e,f,q,d,0.),),wide if d>radius else radius,competitors,d>radius)
 
 
 def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,cancel=None,previous=None):
-    from dataclasses import replace
     if not 1/3.6<=walking_mps<=12/3.6:raise ValueError('walking speed outside 1–12 km/h')
     if radius<0 or car_recovery<0:raise ValueError('negative snap radius')
     if mode=='car':return replace(strict_car(network,p,radius,radius+car_recovery,cancel=cancel,previous=previous),walking_mps=walking_mps)
     if mode not in ('walking','taxi'):raise ValueError('invalid mobile mode')
-    foot=safe_walk(network,guard,p,radius,cancel)
-    direct=safe_stops(network,guard,p,min(radius,25.),cancel)[:1] if mode=='taxi' else []
-    roots=foot[:1]+direct
-    if not roots and mode=='taxi':
-        # A legal stop within max_snap is still a physical, paid approach.
-        roots=safe_stops(network,guard,p,radius,cancel)[:1]
-    if roots:
-        return Source(p,mode,walking_mps,tuple(replace(a,seconds=a.meters/walking_mps) for a in roots))
+    foot=safe_walk(network,guard,p,radius,cancel,nearest_only=mode=='walking')
+    roots=foot[:1]
     if mode=='taxi':
-        # Do not reinterpret a guarded-out nearby path/stop as GPS drift.
-        if any(network.walk_index.radius(p,radius,cancel)) or any(any(network.car.arc_flags[a]&STOP for a in network.car.arcs(e)) for e,_,_,_ in network.car_index.radius(p,radius,cancel)):
-            raise SnapError('no_safe_walk_snap')
-        vehicle=strict_car(network,p,radius,radius+car_recovery,fallback=True,cancel=cancel,previous=previous)
-        return replace(vehicle,mode='taxi',walking_mps=walking_mps,recovered=True)
-    raise SnapError('no_safe_walk_snap')
+        direct=safe_stops(network,guard,p,min(radius,10.) if foot else radius,cancel)
+        roots=foot+[a for a in direct if not foot or a.meters<10.]
+    if not roots:raise SnapError('no_safe_walk_snap')
+    return Source(p,mode,walking_mps,tuple(replace(a,seconds=a.meters/walking_mps) for a in roots))
 
 
-def walking_component(network,attachment,coverage,*,limit=10000,cancel=None):
-    """A closed-component proof uses undirected physical incidence, not one-way reachability."""
-    g=network.walk;seen=set();stack=list(g.endpoints(attachment.edge))
+def walking_component(network,attachment,coverage,*,limit=None,cancel=None,directed=False,reverse=False):
+    """Sealed physical component, or sealed directed snap reachability."""
+    g=network.walk;seen=set();a,b=g.endpoints(attachment.edge);f=attachment.fraction;flags=g.edge_flags[attachment.edge]
+    stack=[n for n,allowed in ((a,f<=0 or flags&(FWD if reverse else BWD)),(b,f>=1 or flags&(BWD if reverse else FWD))) if allowed] if directed else [a,b]
     while stack:
         if cancel:cancel()
         u=stack.pop()
         if u in seen:continue
         seen.add(u)
-        if len(seen)>limit or not strictly_covered(g.point(u),coverage.keys):return False,seen
-        for e in row(g.incidence_offsets,g.incidence_edges,u):
-            a,b=g.endpoints(e);stack.append(b if a==u else a)
+        if (limit is not None and len(seen)>limit) or not strictly_covered(g.point(u),coverage.keys):return False,seen
+        if directed:stack.extend(v for v,_,_ in g.outgoing(u,reverse))
+        else:
+            for e in row(g.incidence_offsets,g.incidence_edges,u):
+                a,b=g.endpoints(e);stack.append(b if a==u else a)
     return True,seen
 
 
-def recovery_walk_roots(network,guard,attachment,p,radius,coverage,cancel=None):
+def recovery_walk_roots(network,guard,attachment,p,radius,coverage,cancel=None,*,reverse=False):
     """One nearest candidate per sealed component; stop at an open one.
 
     A normal open component needs map repair, not another speculative snap.
     """
-    closed,seen=walking_component(network,attachment,coverage,cancel=cancel)
+    closed,seen=walking_component(network,attachment,coverage,cancel=cancel,directed=True,reverse=reverse)
     if not closed:return ()
     out=[]
     for a in safe_walk(network,guard,p,radius,cancel):
         if cancel:cancel()
-        if any(n in seen for n in network.walk.endpoints(a.edge)):continue
-        closed,nodes=walking_component(network,a,coverage,cancel=cancel)
+        if a==attachment:continue
+        if all(n in seen for n in network.walk.endpoints(a.edge)):continue
+        closed,nodes=walking_component(network,a,coverage,cancel=cancel,directed=True,reverse=reverse)
+        if closed and nodes<=seen:continue
         seen.update(nodes);out.append(a)
         if not closed:break
     return tuple(out)

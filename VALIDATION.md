@@ -1,6 +1,6 @@
-# Initial validation and remaining specification work
+# Validation history and remaining specification work
 
-This is a locally tested initial implementation, not a claim that every line of the architecture specification is complete or that real-world routing is production ready.
+The historical package descriptions below describe their respective implementation stages, not necessarily the current release. In v0.8.0 the earlier strict-Car emergency fallback in Taxi is removed; every nonzero Taxi access connector is paid. See `RELEASE_NOTES_0.8.0.md` and the current README for release scope. Real-world routing and unconditional optimality are not certified.
 
 ## Measured locally
 
@@ -67,3 +67,12 @@ Distinct nearby source projections are tested for walking, car and taxi, with in
 ## Package 5 — slow logging, diagnostics and HACS
 
 Tests inject a deterministic clock and verify no fast/disabled writes, per-phase totals, atomic log publication, rotation to 20 files, config fallback after media failure, exception preservation and strict privacy allowlists. Logging is optional and isolated from solver code. HACS validation is added to CI alongside strict Hassfest, with no ignored checks on main. Before merge, verify the checked-out MIT license directly because the upstream license check reads default-branch repository metadata; only that metadata check is skipped outside main. Topics must be configured in GitHub repository settings (e.g. `home-assistant`, `hacs`, `custom-integration`). Native HA diagnostics UI, filesystem behavior on the target installation and 48-hour soak remain field tests. Slow logs intentionally contain aggregate timings rather than replayable private routing inputs.
+
+
+## AP6 — continuous on-topology transfer certificate
+
+For a fixed terminal coordinate, split each shared physical edge at its OSM vertices, selected source/target attachments and every pinned traffic interval boundary. On each resulting segment the allowed walking and directed ride costs are affine in distance. For a fixed itinerary, the boarding/alighting fractions obey interval and ordering inequalities. A linear objective attains its infimum at a vertex of that polytope: at an endpoint, at the terminal fraction, or at coincident transfer fractions. Coincident transfers can eliminate a zero-distance/loop ride, and terminal transfers are represented by the existing continuous arrival lines. The minimum over each participant's affine arrival lines, followed by the maximum over participants, is piecewise affine; endpoints and all line intersections suffice for its minimum.
+
+There is a junction exception: moving boarding to the end of an incoming stoppable shared edge can collapse the first ride piece while retaining a legal turn onto a non-stoppable outgoing edge. The production Taxi solver deliberately does not create zero-distance ride states. The proof-only relaxation permits exactly these limiting departures; it does not change Taxi access, boarding, nominal route, or verified upper witness. Moving alighting to the start of the final stoppable piece is already supported by the legal outgoing-turn stop. Closure boundaries are split and infinite costs are never traversed. The proof-only route can underestimate an attainable route, which is safe for a lower bound.
+
+The map certificate combines the loaded continuous lower with the separate relaxed first-exit lower using a minimum (independently per source for fixed targets), not the finite route's upper time. Traffic also uses the continuous relaxation only for its lower witness and traffic-evidence scheduling. A structural gap can prevent certification; it must not be hidden by publishing the relaxed route. The argument is conditional on the compiled shared-edge topology, stable paid attachments, supported directions/restrictions, pinned piecewise-constant costs and the complete-way incidence premise. It is not a proof of arbitrary off-network transfers or unconditional real-world optimality.

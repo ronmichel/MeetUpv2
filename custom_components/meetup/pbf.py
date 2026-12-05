@@ -12,7 +12,7 @@ from threading import Lock,Thread,Event
 from contextlib import closing
 from time import monotonic
 from .tiles import canonical
-from .tile_grid import segment_hits
+from .tile_grid import segment_hits,segment_hits_tile
 from .csr_graph import car_restriction,_WAY_TAGS,_NODE_TAGS,selected_way
 
 
@@ -231,7 +231,7 @@ def extract_tile(db,bbox,cancel=None):
         if not refs<=found.keys():raise ValueError('incomplete_extract')
         for i,(ids,t) in decoded.items():
             points=[(found[k]['lon'],found[k]['lat']) for k in ids]
-            if not any(w<=x<=e and s<=y<=n for x,y in points) and not any(abs(a[0]-b[0])>180 or segment_hits(a,b,bbox) for a,b in zip(points,points[1:])):continue
+            if not any(w<=x<=e and s<=y<=n for x,y in points) and not any(segment_hits_tile(a,b,bbox) for a,b in zip(points,points[1:])):continue
             ways[i]=way_element(i,ids,t)
             nodes.update((k,found[k]) for k in ids)
     rel_ids={r for _,r in rows_for(db,'members',ways,'way',cancel)}
@@ -251,7 +251,7 @@ def extract_tile(db,bbox,cancel=None):
 
 
 class PBFIndex:
-    SCHEMA=6
+    SCHEMA=7
     _lock=Lock()
     _building=set()
     _retry={}
@@ -268,7 +268,7 @@ class PBFIndex:
         if signature!=self._coverage_stat:
             digest=sha256(self.coverage.read_bytes()).hexdigest()
             shapes=polygons(self.coverage)
-            self.shapes=shapes;self._coverage_digest=digest;self._coverage_stat=signature
+            self.shapes=shapes;self._coverage_digest=digest;self._coverage_stat=signature;self._coverage_cache={}
     def close(self):self._cancel.set()
     def _check(self):
         if self._cancel.is_set():raise InterruptedError('PBF indexing cancelled')
@@ -294,7 +294,11 @@ class PBFIndex:
         self._refresh_coverage();st=self.pbf.stat()
         return sha256(canonical([self.SCHEMA,str(self.pbf.resolve()),st.st_size,st.st_mtime_ns,self._coverage_digest])).hexdigest()
     def covers(self,bbox):
-        self._refresh_coverage();return covered(bbox,self.shapes)
+        self._refresh_coverage();cache=self._coverage_cache
+        if bbox not in cache:
+            if len(cache)>=4096:cache.clear()
+            cache[bbox]=covered(bbox,self.shapes)
+        return cache[bbox]
     def status(self):
         with self._lock:
             if str(self.index.resolve()) in self._building:return 'building'

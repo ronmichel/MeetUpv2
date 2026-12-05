@@ -192,8 +192,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     result['map_reason']=prior_reason
                     if prior_reason in ('request_budget','download_budget'):result['status']='waiting_for_osm_budget'
                 if generation!=self._generation:raise SearchSuperseded
-                if self.changed(snap,self.snapshot()):
-                    if self.snapshot() is None:return self.waiting()
+                latest=self.snapshot()
+                if self.changed(snap,latest):
+                    if latest is None:return self.waiting()
                     if not result.get('route_available') and self.data and self.data.get('route_available'):
                         return schedule({**self.data,'gps_snapshot_superseded':True},[p.stationary for p in self._last_input[0]] if self._last_input else [p.stationary for p in snap[0]],self.data)
                     result['gps_snapshot_superseded']=True

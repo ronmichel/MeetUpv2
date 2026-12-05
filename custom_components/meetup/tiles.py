@@ -71,10 +71,11 @@ class TileDisk:
             if data['schema']!=CACHE_SCHEMA or tuple(data['key'])!=tuple(key):return None
             return TileRecord(tuple(key),tuple(data['elements']),float(data['fetched']),data['source'],data.get('source_version',''))
         except (OSError,ValueError,TypeError,KeyError,EOFError):return None
-    def write(self,record):
+    def write(self,record,*,prune=True):
         data=dict(schema=CACHE_SCHEMA,key=record.key,elements=record.elements,fetched=record.fetched,source=record.source,source_version=record.source_version)
         with self.lock:
-            atomic_write(self.path(record.key),gzip.compress(canonical(data),compresslevel=1,mtime=0));self.prune((record.key,))
+            atomic_write(self.path(record.key),gzip.compress(canonical(data),compresslevel=1,mtime=0))
+            if prune:self.prune((record.key,))
     def clear(self):
         import shutil
         with self.lock:
@@ -114,31 +115,37 @@ class TileProvider:
 
     def _pbf_tiles(self,keys,*,cancel=None,deadline=None):
         if not keys:return
-        boxes={tile_bbox(k):k for k in keys}
+        boxes={tile_bbox(k):k for k in keys};written=None
         try:
             eligible=takewhile(lambda _:deadline is None or time.monotonic()<deadline,boxes)
             with closing(self.pbf.tile_many(eligible,cancel=cancel)) as batch:
                 for box,row,version in batch:
                     if row is None or isinstance(row,ValueError):_LOGGER.warning('Local PBF tile unavailable (%s)',str(row) if str(row) in ('incomplete_extract','incomplete_restriction_members') else 'outside_or_invalid');continue
                     record=TileRecord(boxes[box],row,time.time(),'pbf',version)
-                    self.disk.write(record);yield record
+                    self.disk.write(record,prune=False);written=record.key;yield record
         except (OSError,ValueError) as exc:
             _LOGGER.warning('Local PBF batch unavailable (%s); using Overpass fallback',str(exc) if str(exc) in ('incomplete_extract','PBF index pending','PBF changed during tile read','PBF index unavailable') else type(exc).__name__)
+
+        finally:
+            if written is not None:self.disk.prune((written,))
 
     def _remote(self,keys,*,cancel=None,deadline=None,version=''):
         keys=tuple(keys)
         extras=tuple(k for k in rectangle(keys) if k not in keys and not self.disk.path(k).exists())
         data=self.overpass.fetch_batch(keys+extras,cancel=cancel,deadline=deadline)
-        fetched=time.time();records=[]
-        for key in keys+extras:
-            required=key in keys
-            with self.disk.lock:
-                if not required and self.disk.path(key).exists():continue
-                record=TileRecord(key,tuple(data[key]),fetched,'overpass',version if required else '')
-                try:self.disk.write(record)
-                except OSError:
-                    if required:raise
-                if required:records.append(record)
+        fetched=time.time();records=[];written=None
+        with self.disk.lock:
+            try:
+                for key in keys+extras:
+                    required=key in keys
+                    if not required and self.disk.path(key).exists():continue
+                    record=TileRecord(key,tuple(data[key]),fetched,'overpass',version if required else '')
+                    try:self.disk.write(record,prune=False);written=key
+                    except OSError:
+                        if required:raise
+                    if required:records.append(record)
+            finally:
+                if written is not None:self.disk.prune((written,))
         return records
 
     def get_many(self,keys,*,cache_only=False,cancel=None,deadline=None):
