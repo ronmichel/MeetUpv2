@@ -467,12 +467,8 @@ def compile_network(elements,previous=None,*,profile='both'):
     if previous is not None:
         # A rebuilt restriction table can invalidate old ride witnesses.
         if previous.clean and network.clean:
-            memo=getattr(previous,'_routing_resume',None)
-            if memo is not None and (turn_base is not None or all(s[0]=='walking' for s in memo[0][0])):
-                network._routing_resume=memo
-            if turn_base is not None and hasattr(previous,'_traffic_routing_resume'):
-                network._traffic_routing_resume=previous._traffic_routing_resume.copy()
-        cached=getattr(previous,'_traffic_matcher',None)
-        if cached is not None and previous.clean and network.clean:
-            network._traffic_matcher=(cached[0],cached[1].for_append(network))
+            network._routing_cache={k:m for k,m in getattr(previous,'_routing_cache',{}).items()
+                                    if turn_base is not None or k is None and all(s[0]=='walking' for s in m[0][0])}
+            cached=getattr(previous,'_traffic_matcher',None)
+            if cached is not None:network._traffic_matcher=(cached[0],cached[1].for_append(network))
     return network

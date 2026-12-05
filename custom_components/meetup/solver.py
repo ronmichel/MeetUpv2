@@ -677,19 +677,17 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             orig,_,_,l,r,_,_=overlay.arc(a);piece(i,'car',network.car.arc_edge[orig],l,r,t,cost,ref,step[1],step[2],step[3],orig)
         offer(i,RIDE,a,t+cost,Ref(ref.state,ref.tail+(step,)),f)
 
-    # One static label cache for all modes. Fixed walking already uses
-    # the reverse target field and does not benefit from forward labels.
+    # One bounded cache: static labels and at most three traffic roles.
     has_ride=any(s.mode!='walking' for s in sources)
-    cacheable=(not fixed or has_ride) and not _proof_boarding and _weights is None and _prepared is None and _overlay is None
-    traffic_reusable=cacheable and has_ride and any(v is not None for v in views)
-    reusable=cacheable and parking_reference is None and all(v is None for v in views)
+    dynamic=any(v is not None for v in views)
+    cacheable=(not fixed or has_ride) and not _proof_boarding and _weights is None and _prepared is None and _overlay is None and (has_ride if dynamic else parking_reference is None)
     resume_key=(tuple((s.mode,s.point,s.walking_mps,s.roots,s.group,s.free_radius) for s in sources),target,geometric)
-    traffic_key=tuple((v.kind,v.enabled) if v is not None else None for v in views)
-    traffic_cache=getattr(network,'_traffic_routing_resume',{}) if traffic_reusable else {}
-    memo=traffic_cache.get(traffic_key) if traffic_reusable else getattr(network,'_routing_resume',None) if reusable else None
+    role=tuple((v.kind,v.enabled) if v is not None else None for v in views) if dynamic else None
+    cache=getattr(network,'_routing_cache',{})
+    memo=cache.get(role) if cacheable else None
     prior_result=None;resume_egress=[]
     if memo is not None and memo[0]==resume_key:
-        _,counts,old_splits,old_labels,old_result=memo[:5]
+        _,counts,old_splits,old_labels,incumbent,piece_count,old_views=memo
         ow,oc,oe,oa=counts;w,c=network.walk,network.car
         dw,dc,da=len(w.osm_id)-ow,len(c.osm_id)-oc,len(c.arc_edge)-oa
         def map_node(kind,n):
@@ -700,8 +698,8 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                 overlay.splits[kind].get(e)==tuple((f,map_node(kind,n)) for f,n in cuts)
                 for e,cuts in old_splits[kind].items())
             for kind in ('walk','car')
-        ) and overlay.arc_count-len(c.arc_edge)==old_result[1]:
-            if not fixed and not traffic_reusable:prior_result=old_result[0];U=prior_result.seconds
+        ) and overlay.arc_count-len(c.arc_edge)==piece_count:
+            if incumbent is not None:prior_result=incumbent;U=prior_result.seconds
             changed_walk={n for e in range(oe,len(w.edge_len)) for n in w.endpoints(e)}
             changed_car=set()
             if has_ride:
@@ -716,8 +714,8 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                     return lab.state(layer,n)
                 def map_ref(r):return Ref(map_state(r.state),r.tail) if r.state>=0 else r
                 invalid=set()
-                if traffic_reusable and views[i] is not None:
-                    old,new=memo[5][i],views[i]
+                if views[i] is not None:
+                    old,new=old_views[i],views[i]
                     # Unknown defaults are unchanged within a cost role.
                     # Invalidate every dependency of an affected ride arc,
                     # including closures, speedups and partial intervals.
@@ -735,7 +733,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                 for state,r in prior.prev.items():
                     if state in invalid:continue
                     new=map_state(state);lab.times[new]=prior.times[state];lab.prev[new]=map_ref(r)
-                if not fixed and not traffic_reusable:
+                if not fixed and not dynamic:
                     for (kind,n),(t,r) in prior.terminal.items():
                         key=overlay.terminal(kind,map_node(kind,n))
                         lab.record(key,t,map_ref(r))
@@ -750,7 +748,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                         # useful. Re-open all real egress seeds in phase 2.
                         resume_egress.append((i,state));continue
                     changed=overlay.arc(n)[2] in changed_car if layer==RIDE else n in changed_walk
-                    if fixed or traffic_reusable or changed:
+                    if fixed or dynamic or changed:
                         f=priority(i,layer,n,t)
                         if f<=horizon(i)+EPS and isfinite(f):heappush(heap,(f,i,state,t))
 
@@ -854,21 +852,20 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     routes=prior_result.routes if rows is None else tuple(Route(t,lab.trace(ref)) for lab,(t,ref) in zip(labels,rows))
     forward=_forward_exits(network,overlay,labels,sources,views,proof_index,max(r.seconds for r in routes),cancel,target=target,routes=routes,potential=bool(potentials)) if proof_index is not None and (proof_index.walk or proof_index.car) else ()
     result=Result(point,routes,settled[0],settled[1],cells,tuple(parkings),tuple(parked_nodes),forward=forward)
-    if reusable or traffic_reusable:
-        cap=400000 if traffic_reusable else 2000000
+    if cacheable:
+        cap=400000 if dynamic else 2000000
         if sum(len(l.prev) for l in labels)<=cap//8 and sum(len(l.times) for l in labels)<=cap:
             counts=(len(network.walk.osm_id),len(network.car.osm_id),len(network.walk.edge_len),len(network.car.arc_edge))
-            memo=(resume_key,counts,overlay.splits,labels,(replace(result,forward=()),len(overlay.c_pieces)))
-            if traffic_reusable:
-                # The next traffic snapshot regenerates all terminal
-                # evidence and affine pieces from surviving path labels.
+            incumbent=replace(result,forward=()) if not fixed and not dynamic else None
+            if dynamic:
+                # Traffic snapshots regenerate terminals from surviving labels.
                 for lab in labels:
                     lab.terminal.clear();lab.pieces.clear();lab.alight.clear();lab.access_settled.clear()
-                if len(traffic_cache)>=3 and traffic_key not in traffic_cache:traffic_cache.pop(next(iter(traffic_cache)))
-                traffic_cache[traffic_key]=memo+(views,);network._traffic_routing_resume=traffic_cache
-            else:network._routing_resume=memo
-        elif traffic_reusable:traffic_cache.pop(traffic_key,None)
-        else:network._routing_resume=None
+                roles=[k for k in cache if k is not None]
+                if len(roles)>=3 and role not in cache:cache.pop(roles[0])
+            cache[role]=(resume_key,counts,overlay.splits,labels,incumbent,len(overlay.c_pieces),views)
+            network._routing_cache=cache
+        else:cache.pop(role,None)
     return result
 
 

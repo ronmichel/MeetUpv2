@@ -484,7 +484,7 @@ def test_traffic_resume_invalidates_changed_path_dependencies(mode,fixed):
     n=compile_network(raw);s=tuple(src(n,q,mode,1.) for q in (p[:1] if fixed else (p[0],p[2])))
     target=prepare_target(n,ConnectorGuard(n),p[2],1.,taxi=mode=='taxi') if fixed else None
     base=solve(n,s,target,cost_views=(TrafficCostView(n.car,{},'nominal'),)*len(s))
-    assert base and n._traffic_routing_resume
+    assert base and any(k is not None for k in n._routing_cache)
     a=base.routes[0].arcs[0]
     for observations in ({a:Observation('vector',3.,3.,3.)},{a:Observation('closed')},{}):
         view=TrafficCostView(n.car,observations,'nominal')
