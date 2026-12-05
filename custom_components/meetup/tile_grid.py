@@ -35,6 +35,10 @@ def interpolate(p,q,f):
     return coord(tuple((sin((1-f)*angle)*x+sin(f*angle)*y)/sin(angle) for x,y in zip(a,b)))
 
 def project(p,a,b,*,length=None,pv=None):
+    # Identical coordinates are endpoints, not infinitesimal interior
+    # positions: a one-way edge must not strand a node-exact GPS root.
+    if p==a:return 0.,a,0.
+    if p==b:return 1.,b,0.
     if length is None:length=distance(a,b)
     if length<=1e-8:return 0.,a,distance(p,a)
     av,bv=vector(a),vector(b);pv=vector(p) if pv is None else pv

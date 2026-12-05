@@ -13,7 +13,7 @@ import random
 
 import pytest
 
-from custom_components.meetup.csr_graph import compile_network, FWD, BWD
+from custom_components.meetup.csr_graph import compile_network
 from custom_components.meetup.connector import ConnectorGuard
 from custom_components.meetup.snapping import make_source, SnapError
 from custom_components.meetup.solver import solve
@@ -56,7 +56,7 @@ def reference(n, nodes, links, sources, target=None):
             if backward:adj[b].append((a,length))
             # Identical positions are identical graph vertices, including
             # zero-length split pieces at an endpoint of a directed edge.
-            if length<=1e-8:
+            if f==g:
                 adj[a].append((b,0.));adj[b].append((a,0.))
     times=[]
     for i,s in enumerate(sources):
@@ -163,8 +163,7 @@ def test_legacy_independent_directed_graph_oracle(seed,count,cases):
         upper=max(expected) if fixed else expected
         if not isfinite(upper):assert r is None
         else:
-            if r is None:print('FIXED_COUNTEREXAMPLE',repr((case,nodes,links,points,speeds,sources,goal,expected)),flush=True)
-            assert r is not None
+            assert r is not None, (case,points,links)
             assert r.seconds==pytest.approx(upper,abs=1e-6)
             if fixed:assert r.individual_seconds==pytest.approx(expected,abs=1e-6)
 
@@ -204,3 +203,14 @@ def test_legacy_car_partial_fixed_and_mixed_profiles():
     assert r.routes[0].meters==pytest.approx(500.,abs=1e-5)
     r=solve(n,(make_source(n,g,BASE,'car',1.,100.),make_source(n,g,xy(500),'walking',1.,100.)),prepare_target(n,g,pts[1],100.))
     assert r.individual_seconds==pytest.approx((100.,500.),abs=1e-5)
+
+
+def test_legacy_exact_node_on_incoming_reverse_only_edge():
+    # An incoming projection used to create fraction 1-2ulp at an exact
+    # GPS node, preventing transfer onto its other legal outgoing road.
+    from custom_components.meetup.tile_grid import project
+    a,b,c=(0.,.002),(0.,.003),(.001,.003)
+    assert project(b,a,b)==(1.,b,0.)
+    n=graph([a,b,c],[(0,1,False,True),(1,2,True,False)])
+    result=solve(n,walk(n,[b],(1.,)),prepare_target(n,ConnectorGuard(n),c,100.))
+    assert result and result.seconds==pytest.approx(distance(b,c),abs=1e-6)

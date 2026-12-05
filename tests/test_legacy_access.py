@@ -57,7 +57,7 @@ def test_legacy_compiled_access_and_directions(tags,walking,car):
     n=compile_network(osm([xy(0),xy(100)],[((1,2),tags)]))
     assert (n.walk.edge_flags[0] if n.walk.edge_flags else 0)==walking
     actual=0
-    for f in n.car.arc_flags:actual|=f&(FWD|BWD)
+    for f in n.car.arc_flags:actual|=FWD if f&FWD else BWD
     assert actual==car
 
 
@@ -100,7 +100,9 @@ def test_legacy_locked_gate_blocks_traversal():
     pts=[(0.,-.001),(0.,0.),(0.,.001)]
     data=osm(pts,[((1,2,3),{})]);data[1]['tags']={'barrier':'gate','locked':'yes','foot':'yes','motorcar':'yes'}
     n=compile_network(data)
-    assert not n.car.arc_edge
+    # V2 preserves each legal approach but splits the blocked vertex.
+    assert len(n.car.component_lengths)==2
+    assert len(set(n.car.gps_components))==2
     assert not n.walk.edge_len or solve(n,tuple(make_source(n,ConnectorGuard(n),p,'walking',1.,100.) for p in (pts[0],pts[2]))) is None
 
 
