@@ -432,9 +432,10 @@ def _boarding_exceptions(network):
     return network._boarding_exceptions
 
 
-def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=True,geometric=True,use_potential=None,_prepared=None,coverage=None,parking_reference=None,_weights=None,group_tolerance=0.,_overlay=None,proof_index=None,_proof_boarding=False):
+def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=True,geometric=True,use_potential=None,_prepared=None,coverage=None,parking_reference=None,_weights=None,group_tolerance=0.,_overlay=None,proof_index=None,_proof_boarding=False,max_seconds=inf):
     """Exact on the compiled finite transfer topology; no geographic claim."""
     if not sources:raise ValueError('no mobile sources')
+    if max_seconds<0 or max_seconds!=max_seconds:raise ValueError('invalid route horizon')
     if cancel:cancel()
     sources=tuple(sources);fixed=target is not None
     if not 1<=len(sources)<=4:raise ValueError('one to four mobile sources required')
@@ -457,7 +458,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             mapping.append(keys[key])
         if len(unique)<len(sources) and (fixed or len(unique)>1):
             full_overlay=_prepared[0] if _prepared is not None else make_overlay(network,sources,target,views)
-            r=solve(network,[sources[i] for i in unique],target,cost_views=[views[i] for i in unique],cancel=cancel,use_grid=use_grid,geometric=geometric,use_potential=use_potential,_prepared=_prepared,coverage=coverage,parking_reference=tuple(parking_reference[i] for i in unique) if parking_reference is not None else None,_weights=tuple(mapping.count(i) for i in range(len(unique))),_overlay=full_overlay,_proof_boarding=_proof_boarding)
+            r=solve(network,[sources[i] for i in unique],target,cost_views=[views[i] for i in unique],cancel=cancel,use_grid=use_grid,geometric=geometric,use_potential=use_potential,_prepared=_prepared,coverage=coverage,parking_reference=tuple(parking_reference[i] for i in unique) if parking_reference is not None else None,_weights=tuple(mapping.count(i) for i in range(len(unique))),_overlay=full_overlay,_proof_boarding=_proof_boarding,max_seconds=max_seconds)
             if r is not None:
                 routes=tuple(_group_route(network,sources[unique[j]],s,r.routes[j],views[i]) for i,(s,j) in enumerate(zip(sources,mapping)))
                 if all(x is not None for x in routes):
@@ -474,7 +475,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                                 own=field.select(src,views[i],coverage)
                                 if own.nodes!=parkings[i].nodes or r.parked_nodes[j] not in own.nodes:valid=False;break
                                 parkings[i]=own
-                    if valid and (exact or max(x.seconds for x in routes)-r.seconds<=group_tolerance+EPS):
+                    if valid and max(x.seconds for x in routes)<=max_seconds+EPS and (exact or max(x.seconds for x in routes)-r.seconds<=group_tolerance+EPS):
                         return replace(r,routes=routes,parkings=tuple(parkings),parked_nodes=tuple(r.parked_nodes[j] for j in mapping),group_lower=None if exact else r.seconds)
             # Distinct components, blocked prefixes, excessive detours, or
             # no representative solution: use the original independent states.
@@ -482,7 +483,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         field=walking_field(network,target,cancel);routes=[]
         for src in sources:
             t,n,d,a=min(((*field.walk_attachment(a,src.walking_mps),a) for a in src.roots),key=lambda row:row[0])
-            if not isfinite(t):return None
+            if not isfinite(t) or t>max_seconds+EPS:return None
             steps=[]
             if a.meters>0:steps.append(('walk',src.point,a.point,a.meters,None))
             if d>0:steps.append(('walk',a.point,field.overlay.point('walk',n),d,None))
@@ -514,12 +515,23 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     caps=speed_caps(sources)
     # A tighter loaded-network speed is safe for exact local routing.
     # Keep physical-cap priorities whenever a boundary prefix is needed.
-    if fixed and any(src.mode=='car' and v is None for src,v in zip(sources,views)) and (proof_index is None or not (proof_index.car or proof_index.walk)):
+    if any(src.mode!='walking' for src in sources) and (proof_index is None or not (proof_index.car or proof_index.walk)):
         vmax=getattr(network.car,'_loaded_speed',None)
         if vmax is None:
             vmax=max((d/t for d,t in zip(network.car.arc_len,network.car.arc_base_time)),default=0.)
             network.car._loaded_speed=vmax
-        caps=tuple(max(src.walking_mps,vmax) if src.mode=='car' and v is None else cap for src,v,cap in zip(sources,views,caps))
+        def local_cap(src,view,cap):
+            if src.mode=='walking':return cap
+            if view is not None and view.kind=='upper' and view.enabled:
+                # The pessimistic graph has only observed finite driving
+                # intervals. Unknown arcs cannot carry an upper witness.
+                speeds=(network.car.arc_len[a]/rate for a in view.states
+                        for rate in (view.costs[a],*(x[2] for x in view.pieces.get(a,())))
+                        if 0<rate<inf)
+                return min(cap,max(src.walking_mps,max(speeds,default=0.))*(1+1e-9))
+            if view is None or not view.faster:return min(cap,max(src.walking_mps,vmax)*(1+1e-9))
+            return cap
+        caps=tuple(local_cap(src,v,cap) for src,v,cap in zip(sources,views,caps))
     potentials={}
     span=max(distance(s.point,target.point) for s in sources) if fixed else 0.
     if fixed and geometric and len(network.car.arc_edge)>=1000 and (use_potential is True or use_potential is None and span>=1500.):
@@ -540,7 +552,11 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     for src in sources if not fixed else ():
         center=src.roots[0].point
         balls.append((center,max(distance(center,a.point) for a in src.roots),min(a.seconds for a in src.roots)))
-    best=None;U=inf;fixed_best=[None]*len(sources);heap=[];settled=[0,0];box_distance=None
+    # Each physical node is reached by several arrival arcs and often by
+    # multiple people. Compute the distance to each source once per solve.
+    free_air={kind:tuple(array('d',[-1.])*overlay.node_count(kind) for _ in sources)
+              for kind in ('walk','car')} if not fixed and geometric else {}
+    best=None;U=max_seconds;fixed_best=[None]*len(sources);heap=[];settled=[0,0];box_distance=None
     coarse=[{} for _ in sources];probed=set();probes=0;allow_probe=not fixed and any(s.mode=='taxi' for s in sources)
 
     def priority(i,layer,n,t):
@@ -553,13 +569,19 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             h=values[node]/v;potential=potentials.get(sources[i].walking_mps)
             if potential is not None and (views[i] is None or not views[i].faster) and node<len(overlay.graph(kind).osm_id):h=max(h,potential(kind,node))
             return t+h
-        p=adapters[i].coord_of(n) if layer==RIDE else overlay.point('walk',n);f=t
+        kind,node=('car',overlay.arc_end(n)) if layer==RIDE else ('walk',n)
+        p=None;f=t;values=free_air[kind]
         for j,(center,r,start) in enumerate(balls):
-            if j!=i:f=max(f,(v*t+caps[j]*start+max(0.,distance(p,center)-r)*(1-1e-9))/(v+caps[j]))
-        if layer==EGRESS and box_distance:f=max(f,t+box_distance(p)/v)
+            if j==i:continue
+            ds=values[j];d=ds[node]
+            if d<0:
+                if p is None:p=overlay.point(kind,node)
+                d=max(0.,distance(p,center)-r)*(1-1e-9);ds[node]=d
+            f=max(f,(v*t+caps[j]*start+d)/(v+caps[j]))
+        if layer==EGRESS and box_distance:f=max(f,t+box_distance(p if p is not None else overlay.point(kind,node))/v)
         return f
 
-    def horizon(i):return fixed_best[i][0] if fixed and fixed_best[i] is not None else U
+    def horizon(i):return min(max_seconds,fixed_best[i][0]) if fixed and fixed_best[i] is not None else U
 
     def better(t,rows,p):
         nonlocal best,U
@@ -629,12 +651,16 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                 tail=None
             if not isfinite(extra):return
             total=t+extra
+            if total>max_seconds+EPS:return
             if fixed_best[i] is None or total<fixed_best[i][0]-EPS:
                 if tail is None:tail=tuple(approach.walk_path(n) if kind=='walk' else approach.car_path(n)) if extra>0 else ()
                 fixed_best[i]=(total,Ref(ref.state,ref.tail+tail))
                 if s.mode=='car':parked_nodes[i]=n
             return
-        key=overlay.terminal(kind,n);lab.record(key,t,ref)
+        key=overlay.terminal(kind,n)
+        old=lab.terminal.get(key)
+        if old is not None and old[0]<=t:return
+        lab.record(key,t,ref)
         if all(key in x.terminal for x in labels):
             rows=tuple(x.terminal[key] for x in labels);better(max(x[0] for x in rows),rows,overlay.point(*key))
         coarse_probe(i,key,t)
@@ -662,11 +688,16 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                     if old is None or t<old[0]:labels[i].alight[w]=(t,ref)
         terminal(i,'car',n,t,ref)
 
+    ride_entry=[array('d',[inf])*overlay.arc_count if not fixed and s.mode!='walking' else None for s in sources]
     def drive(i,a,t,ref,has_driven=False):
         adapter=adapters[i];cost=adapter.cost(a)
         if not isfinite(cost):return
         strict_fixed=fixed and sources[i].mode=='car'
         if not strict_fixed and overlay.stop(a) and has_driven:stop(i,overlay.arc(a)[1],t,ref)
+        if not fixed:
+            entries=ride_entry[i]
+            if t>=entries[a]:return
+            entries[a]=t
         f=None
         if fixed:
             if t+cost>=labels[i].times[labels[i].state(RIDE,a)] or t+cost>horizon(i)+EPS:return
@@ -680,7 +711,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     # One bounded cache: static labels and at most three traffic roles.
     has_ride=any(s.mode!='walking' for s in sources)
     dynamic=any(v is not None for v in views)
-    cacheable=(not fixed or has_ride) and not _proof_boarding and _weights is None and _prepared is None and _overlay is None and (has_ride if dynamic else parking_reference is None)
+    cacheable=not isfinite(max_seconds) and (not fixed or has_ride) and not _proof_boarding and _weights is None and _prepared is None and _overlay is None and (has_ride if dynamic else parking_reference is None)
     resume_key=(tuple((s.mode,s.point,s.walking_mps,s.roots,s.group,s.free_radius) for s in sources),target,geometric)
     role=tuple((v.kind,v.enabled) if v is not None else None for v in views) if dynamic else None
     cache=getattr(network,'_routing_cache',{})

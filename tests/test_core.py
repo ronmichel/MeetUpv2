@@ -633,3 +633,15 @@ def test_fixed_taxi_guided_batch_agrees_with_shared_reverse():
     expected=fixed_taxi_batch(n,starts,goal)
     assert solve(n,starts[:1],goal)
     assert fixed_taxi_batch(n,starts,goal)==pytest.approx(expected,abs=1e-6)
+
+
+@pytest.mark.parametrize('mode',['walking','car','taxi'])
+def test_bounded_route_horizon_is_exact_when_feasible(mode):
+    a,b=xy(0),xy(1000)
+    n=compile_network(osm([a,b],[((1,2),{'maxspeed':'36'})]))
+    sources=[src(n,a,mode,1.),src(n,b,mode,1.)]
+    for goal in (None,prepare_target(n,ConnectorGuard(n),xy(400),1.)):
+        exact=solve(n,sources,goal,geometric=False,use_grid=False)
+        assert exact and solve(n,sources,goal,max_seconds=exact.seconds-.01) is None
+        bounded=solve(n,sources,goal,max_seconds=exact.seconds+.01)
+        assert bounded and bounded.seconds==pytest.approx(exact.seconds,abs=1e-6)
