@@ -97,14 +97,20 @@ class Coverage:
     @lru_cache(maxsize=128)
     def clearance(self,p):
         if not self.contains(p):return 0.
-        best=inf
+        # Tile sides are parallels or meridians, so their spherical
+        # nearest point has a closed form. No sampled boundary approximation.
+        best=inf;phi=radians(p[0]);sp,cp=sin(phi),cos(phi)
         for _,a,b in self._edges:
-            length=R*radians(abs(b[1]-a[1]))*cos(radians(a[0])) if a[0]==b[0] else distance(a,b)
-            count=max(1,ceil(length/80));mid=((a[0]+b[0])/2,(a[1]+b[1])/2)
-            if distance(p,mid)-length/2>=best:continue
-            for i in range(count+1):
-                f=i/count;q=(a[0]+(b[0]-a[0])*f,a[1]+(b[1]-a[1])*f)
-                best=min(best,distance(p,q)-length/(2*count))
+            if a[0]==b[0]:
+                mid=(a[1]+b[1])/2
+                lon=mid+(p[1]-mid+180)%360-180
+                if a[1]<=lon<=b[1]:
+                    best=min(best,R*abs(phi-radians(a[0])));continue
+            else:
+                lat=degrees(atan2(sp,cp*cos(radians(p[1]-a[1]))))
+                if min(a[0],b[0])<=lat<=max(a[0],b[0]):
+                    best=min(best,distance(p,(lat,a[1])));continue
+            best=min(best,distance(p,a),distance(p,b))
         return max(0.,best-1e-5)
 
 

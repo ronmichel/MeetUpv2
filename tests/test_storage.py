@@ -409,3 +409,17 @@ def test_pbf_nonrouting_restriction_member_and_empty_way(tmp_path):
     path.write_bytes(blob(b'OSMData',field(1,st)+field(2,data)))
     idx=PBFIndex(path,tmp_path/'index.sqlite')
     assert {x['id'] for x in idx.tile((.4,.4,.6,.6))}=={1,2,3,100,101,300}
+
+
+def test_exact_tile_clearance_is_conservative_at_seams_and_high_latitude():
+    from custom_components.meetup.tile_grid import Coverage,point_tile,tile_bbox,distance
+    for p in ((48.1,11.3),(80.1,179.999),(-60.1,-179.999),(0.001,0.001)):
+        key=point_tile(p);coverage=Coverage(frozenset({key}))
+        clear=coverage.clearance(p)
+        assert clear>=0.
+        samples=[distance(p,(a[0]+f*(b[0]-a[0]),a[1]+f*(b[1]-a[1])))
+                 for _,a,b in coverage.sides() for f in (i/500 for i in range(501))]
+        assert clear<=min(samples)+1e-7
+        assert min(samples)-clear<10.
+        s,w,n,e=tile_bbox(key)
+        assert coverage.clearance(((s+n)/2,w))<1e-4
