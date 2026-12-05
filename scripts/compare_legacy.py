@@ -7,6 +7,7 @@ and the deliberately different Taxi snap policies are reported, not equated.
 import argparse
 import asyncio
 import json
+from itertools import combinations_with_replacement
 from pathlib import Path
 import subprocess
 import sys
@@ -18,7 +19,14 @@ PHASES=('cold','unchanged','moved')
 TOLERANCE=10.
 
 
-def cases(people,regional=False,scenario=None,goal='fixed'):
+def cases(people,regional=False,scenario=None,goal='fixed',extended=False):
+    if extended:
+        mobile=people-int(goal=='fixed')
+        for modes in combinations_with_replacement(('walking','car','taxi'),mobile):
+            modes=modes+('stationary',) if goal=='fixed' else modes
+            for traffic in (False,True) if any(m in ('car','taxi') for m in modes) else (False,):
+                yield modes,traffic
+        return
     if regional:
         seen=set()
         for mode in ('walking','car','taxi','mixed'):
@@ -130,7 +138,7 @@ def car_audit(result,elements):
                 start=start,end=end,eta_minus_repriced=(result.get('travel_seconds') or 0.)-seconds-walking)
 
 
-def regional_fixture(side,spacing,people,goal='fixed'):
+def regional_fixture(side,spacing,people,goal='fixed',route_km=None):
     """Regional multi-tile grid with local roads, arterials and one-way links."""
     from tile_test.tile_grid import point_tile
     from tile_test.routing import distance,bbox_area
@@ -140,6 +148,13 @@ def regional_fixture(side,spacing,people,goal='fixed'):
     base=(48.1,11.3);h=(side-1)/2
     points=[offset_point(offset_point(base,abs(j-h)*spacing,90 if j>=h else 270),abs(i-h)*spacing,0 if i>=h else 180)
             for i in range(side) for j in range(side)]
+    if route_km is None:lo=side//10;hi=side-1-lo
+    else:
+        # Nominal longest grid path (two orthogonal legs), with margin
+        # for GPS perturbation. Measure actual published lengths separately.
+        span=max(1,int((route_km*1000-100)/(2*spacing)))
+        if span>=side-2:raise ValueError('route distance exceeds grid')
+        lo=(side-1-span)//2;hi=lo+span
     ways=[];features=[];tiles={}
     for i in range(side):
         for j in range(side):
@@ -151,7 +166,8 @@ def regional_fixture(side,spacing,people,goal='fixed'):
                       'maxspeed':'80' if line%20==0 else '50' if line%10==0 else '30'}
                 if line%20 not in (0,10) and (line%11==3):tags['oneway']='yes' if line%2 else '-1'
                 ways.append(((k,b),tags))
-                if abs(i-side//10)<=2 and abs(j-side//10)<=2:
+                traffic_here=(abs(i-lo)<=2 and abs(j-lo)<=2) if route_km is None else any(abs(i-y)<=2 and abs(j-x)<=2 for y,x in ((lo,lo),(lo,hi),(hi,lo),(hi,hi),((lo+hi)//2,(lo+hi)//2)))
+                if traffic_here:
                     features.append((points[k-1],points[b-1],tags['highway'],float(tags['maxspeed'])/2))
     data=raw(points,ways);nodes=data['elements'][:len(points)];keys=[point_tile(p) for p in points]
     for way in data['elements'][len(points):]:
@@ -160,24 +176,24 @@ def regional_fixture(side,spacing,people,goal='fixed'):
             for ix in range(min(x,u),max(x,u)+1):
                 bucket=tiles.setdefault((iy,ix),{})
                 for n in (nodes[a-1],nodes[b-1],way):bucket[n['type'],n['id']]=n
-    lo=side//10;hi=side-1-lo
     indices=[(lo,lo),(lo,hi),(hi,lo)][:people-1]+[(hi,hi)]
     starts=[points[i*side+j] for i,j in indices];moved=starts.copy()
     starts[0]=offset_point(starts[0],4.,42.);moved[0]=offset_point(starts[0],35.,65.)
     area=sum(bbox_area(tile_bbox(k)) for k in tiles)
     meta=dict(regional=True,tiles=[[k,list(v.values())] for k,v in sorted(tiles.items())],area=area,
               starts=starts,moved=moved,features=features,goal=goal,accuracy=[12.]*(people-1)+[0. if goal=='fixed' else 12.],
-              nodes=len(points),roads=len(ways),tile_count=len(tiles),span_km=distance(starts[0],starts[-1])/1000)
+              nodes=len(points),roads=len(ways),tile_count=len(tiles),span_km=distance(starts[0],starts[-1])/1000,
+              nominal_route_km=2*(hi-lo)*spacing/1000,requested_route_km=route_km)
     return data,meta
 
 
-def legacy_worker(old,side,people,output,regional=False,spacing=140.,scenario=None,goal='fixed'):
+def legacy_worker(old,side,people,output,regional=False,spacing=140.,scenario=None,goal='fixed',route_km=None):
     sys.path[:0]=[str(old/'scripts'),str(old/'tests')]
     from benchmark_full_refresh import grid,record,get_coordinator,CoordinatorProximityTests,init_modes,KEY
     from test_traffic import FakeClient,Feature
     from tile_test.tile_grid import xyz
     if regional:
-        raw,meta=regional_fixture(side,spacing,people,goal);starts,moved=meta['starts'],meta['moved']
+        raw,meta=regional_fixture(side,spacing,people,goal,route_km);starts,moved=meta['starts'],meta['moved']
         print('FIXTURE',json.dumps({k:v for k,v in meta.items() if k not in ('tiles','starts','moved','features')}),flush=True)
     else:raw,starts,moved=grid(side,12.,people);meta={}
     # Both versions receive the same speed observation on one directed road.
@@ -192,7 +208,7 @@ def legacy_worker(old,side,people,output,regional=False,spacing=140.,scenario=No
             for k in {xyz(a),xyz(b)}:feature_tiles.setdefault(('vector',k),[]).extend((Feature((a,b),road,.5,speed,False,True),Feature((b,a),road,.5,speed,False,True)))
     rows=[]
     async def run():
-        for modes,traffic in cases(people,regional,scenario,goal):
+        for modes,traffic in cases(people,regional,scenario,goal,route_km is not None):
             with tempfile.TemporaryDirectory() as td:
                 points=list(starts)
                 c=init_modes(CoordinatorProximityTests().coordinator(td,points,meta.get('accuracy',[5.]*people),raw),people)
@@ -263,7 +279,7 @@ def modern(data,people,scenario=None):
     from threading import RLock
     from time import monotonic
     key=tuple(data['key']);rows=[];region=data.get('region',{});regional=bool(region)
-    for modes,traffic in cases(people,regional,scenario,region.get('goal','fixed')):
+    for modes,traffic in cases(people,regional,scenario,region.get('goal','fixed'),region.get('requested_route_km') is not None):
         with tempfile.TemporaryDirectory() as td:
             disk=TileDisk(td)
             tiles=region.get('tiles',[(key,data['raw']['elements'] if data['raw'] else ())])
@@ -347,10 +363,13 @@ def main():
     parser.add_argument('--regional',action='store_true')
     parser.add_argument('--scenario',choices=('walking','car','car-traffic','taxi','taxi-traffic','mixed','mixed-traffic'))
     parser.add_argument('--regional-goal',choices=('fixed','free'),default='fixed')
+    parser.add_argument('--route-km',type=float,choices=(5.,15.,30.),help='Exercise all unordered mode combinations on a regional graph at this nominal maximum path length')
+    parser.add_argument('--strict',action='store_true',help='Fail on any slower row, invalid route, or loss of proof/uncertainty')
     parser.add_argument('--spacing',type=float,default=140.)
     args=parser.parse_args()
+    if args.route_km is not None and (not args.regional or args.scenario or args.baseline):parser.error('--route-km requires --regional without --scenario or --baseline')
     if args.legacy_worker:
-        legacy_worker(args.old,args.side,args.people[0],args.legacy_worker,args.regional,args.spacing,args.scenario,args.regional_goal);return
+        legacy_worker(args.old,args.side,args.people[0],args.legacy_worker,args.regional,args.spacing,args.scenario,args.regional_goal,args.route_km);return
     errors=0;paired=[]
     for people in args.people:
         with tempfile.TemporaryDirectory() as td:
@@ -359,6 +378,7 @@ def main():
                      '--people',str(people),'--legacy-worker',str(output),'--spacing',str(args.spacing)]
             if args.regional:command.extend(('--regional','--regional-goal',args.regional_goal))
             if args.scenario:command.extend(('--scenario',args.scenario))
+            if args.route_km is not None:command.extend(('--route-km',str(args.route_km)))
             subprocess.run(command,check=True)
             data=json.loads(output.read_text());region=data.get('region',{})
             if region:print('REGIONAL',json.dumps({k:v for k,v in region.items() if k not in ('tiles','starts','moved','features')}),flush=True)
@@ -399,8 +419,13 @@ def main():
                              legacy_routing_s=a.get('routing_seconds'),v2_routing_s=b.get('routing_seconds'),
                              legacy_uncertainty=a.get('uncertainty_status'),v2_uncertainty=b.get('uncertainty_status'))
                         for a,b in valid if b['seconds']>a['seconds']])
+    invalid_routes=[dict(modes=b['modes'],traffic=b['traffic'],phase=b['phase'],status=b.get('status')) for a,b in valid if b.get('eta') is None or not b.get('route_geometry_present') or not b.get('path_km')]
+    report['invalid_routes']=invalid_routes
+    report['max_published_route_km']=max((max(b.get('path_km') or [0.]) for _,b in valid),default=0.)
     print('PERFORMANCE_SUMMARY',json.dumps(report),flush=True)
     if errors:raise SystemExit(f'{errors} paired benchmark rows failed')
+    if args.strict and (report['full_faster']!=report['cases'] or report['lost_certificate'] or report['lost_full_uncertainty'] or invalid_routes):
+        raise SystemExit('Strict end-to-end performance or correctness gate failed; see PERFORMANCE_SUMMARY')
 
 
 if __name__=='__main__':main()
