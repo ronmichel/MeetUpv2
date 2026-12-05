@@ -10,7 +10,7 @@ from .connector import ConnectorGuard
 from .snapping import make_source,walking_component,recovery_walk_roots,SnapError
 from .zone_approach import prepare_target
 from .solver import solve
-from .bounds import OpenIndex,proof,outside_for_result
+from .bounds import OpenIndex,proof,outside_for_result,sealed_unreachable
 from .traffic.scheduler import evaluate,TrafficSession,recover_blocked
 from .uncertainty import estimate,unavailable
 from .proximity import classify,nearby_groups
@@ -94,7 +94,8 @@ class SearchEngine:
             if self.target_memo is None or self.target_memo[0]!=target_key:
                 self.target_memo=(target_key,prepare_target(self.network,self.guard,p.point,radius,zone=p.zone,recovery=target_recovery,cancel=cancel,taxi=taxi))
             target=self.target_memo[1]
-        result=solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance,proof_index=self.open_index)
+        def route():return solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance,proof_index=self.open_index)
+        result=route()
         if result is None:
             # Add independent roots rather than replace them in a joint
             # branch ledger. A sealed normal component remains admissible.
@@ -108,12 +109,12 @@ class SearchEngine:
                     changed[i]=replace(src,roots=roots,recovered=True)
             if tuple(changed)!=sources:
                 sources=tuple(changed)
-                result=solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance,proof_index=self.open_index)
+                result=route()
             if result is None and target and target.walk and any(s.mode!='taxi' for s in sources) and coverage.clearance(target.point)>target.radius+SAFETY:
                 alternatives=recovery_walk_roots(self.network,self.guard,target.walk[0],target.point,target.radius,coverage,cancel,reverse=True)
                 if alternatives:
                     target=replace(target,walk=target.walk+alternatives,recovered=True)
-                    result=solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance,proof_index=self.open_index)
+                    result=route()
         row=(sources,target,result);self.static_memo=(key,row);return row
     def map_current(self):
         return all(self.provider.current(r) for r in self.records.values())
@@ -145,7 +146,7 @@ class SearchEngine:
             # frontier proof still decides which more distant tiles are needed.
             keep=seeds|Coverage(frozenset(seeds)).frontier()
             self.records={k:r for k,r in self.records.items() if k in keep};self._invalidate_graph_memos();self.map_span=span
-        if self.records and not any(k in self.records or k in Coverage(frozenset(self.records)).frontier() for k in seeds):
+        if self.records and seeds.isdisjoint(self.records.keys()|Coverage(frozenset(self.records)).frontier()):
             self.records={};self._invalidate_graph_memos();self.map_span=None
         if Coverage(frozenset(self.records)).area>max_area:self.records={};self._invalidate_graph_memos();self.map_span=None
         if self.map_span is None or not self.records:self.map_span=span
@@ -218,24 +219,23 @@ class SearchEngine:
                 if self.proof_memo is None or self.proof_memo[0]!=proof_key:
                     self.proof_memo=(proof_key,proof(self.network,self.open_index,sources,target,result,coverage,proof_key[1],tolerance,cancel))
                 meta=dict(self.proof_memo[1])
-            elif sources:
-                from .bounds import sealed_unreachable
-                if sealed_unreachable(self.network,self.open_index,sources,target,coverage,tuple(domains[i] for i in mobile),cancel):
-                    pending=False;reason='sealed_unreachable_conditional';break
-            candidates=[];competing={c for s in sources for c in s.competitor_components}
-            component_points=[self.network.car.point(n) for n in self.open_index.car if self.network.car.gps_components[n] in competing]+list(meta.get('target_frontier',()))
+            elif sources and sealed_unreachable(self.network,self.open_index,sources,target,coverage,tuple(domains[i] for i in mobile),cancel):
+                pending=False;reason='sealed_unreachable_conditional';break
+            # A sealed certificate already excludes mandatory snap/target repairs.
+            if session is None and result and meta.get('conditional_map_within_tolerance'):
+                pending=False;reason='conditional_map_bound';break
+            car=self.network.car;components={c for s in sources for c in s.competitor_components}
+            component_points=set(meta.get('target_frontier',()))
             if result is None:
-                selected={self.network.car.gps_components[self.network.car.edge_u[a.edge]] for s in sources for a in s.roots if a.graph=='car'}
-                component_points.extend(self.network.car.point(n) for n in self.open_index.car if self.network.car.gps_components[n] in selected)
+                components.update(car.gps_components[car.edge_u[a.edge]] for s in sources for a in s.roots if a.graph=='car')
                 open_walk=set(self.open_index.walk)
-                foot=[a for src in sources for a in src.roots if a.graph=='walk']
-                if target:foot.extend(target.walk)
-                for a in foot:
+                for a in [a for src in sources for a in src.roots if a.graph=='walk']+list(target.walk if target else ()):
                     closed,nodes=walking_component(self.network,a,coverage,cancel=cancel)
-                    if not closed:component_points.extend(self.network.walk.point(n) for n in nodes if n in open_walk)
+                    if not closed:component_points.update(self.network.walk.point(n) for n in nodes&open_walk)
+            component_points.update(car.point(n) for n in self.open_index.car if car.gps_components[n] in components)
+            candidates=[]
             snap_needed=[coverage.clearance(p.point)<=r+SAFETY for p,r in zip(positions,domains)]
             repair_distances={}
-            component_points=tuple(set(component_points))
             area=coverage.area;scores=meta.get('frontier_scores',{});target_tiles=set(meta.get('target_frontier_tiles',()))
             for k in coverage.frontier():
                 if area+tile_area(k)>max_area+1e-8:continue
@@ -307,8 +307,6 @@ class SearchEngine:
                     pending=False;reason='traffic_map_bound';break
                 if static_ready and result and meta.get('target_snap_sealed',True) and not traffic.incomplete and traffic.reason=='unobserved_or_ambiguous_path':
                     pending=False;optional_stop=True;reason='traffic_map_deferred';break
-            elif static_ready:
-                pending=False;reason='conditional_map_bound';break
             if not candidates:
                 pending=False;optional_stop=not bool(meta.get('conditional_map_within_tolerance'));reason=reason or 'area_limit_or_no_frontier';break
             if remaining<=0 or blocked or monotonic()>=expansion_deadline:
