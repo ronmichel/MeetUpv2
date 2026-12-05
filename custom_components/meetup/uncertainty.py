@@ -30,7 +30,7 @@ def exact_target(network,guard,p,cancel=None):
     walk=tuple(a for a in safe_walk(network,guard,p,1e-5,cancel) if a.meters<=1e-5)
     car=tuple(a for a in safe_stops(network,guard,p,1e-5,cancel) if a.meters<=1e-5)
     if not walk and not car:raise SnapError('meeting_not_exactly_on_graph')
-    return Target(p,0.,walk,car,(),meeting_only=True)
+    return Target(p,0.,walk,car,meeting_only=True)
 
 
 def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_recovery,cost_views=None,cancel=None,time_budget=.5,clock=monotonic,target_accuracy=0.):
@@ -68,8 +68,7 @@ def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_
             def batch(goal,items):
                 nonlocal calls
                 memo={}
-                # All pure walkers share one directed reverse field and one
-                # sparse union of their perturbed start cuts.
+                # Walkers share the same target-only directed reverse field.
                 walkers=[(k,s) for k,s in items.items() if s.mode=='walking']
                 if walkers:
                     field=walking_field(network,goal,check,cache=False);calls+=1

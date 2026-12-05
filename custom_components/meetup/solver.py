@@ -338,7 +338,7 @@ def fixed_potential(overlay,target,speed,*,limit=250000,cancel=None,allow_car=Tr
         if t<values[s] and t<horizon:values[s]=t;heappush(heap,(t,s))
     for a in target.walk+target.taxi_walk:offer(overlay.node(a),a.meters/speed*(1-1e-9))
     if allow_car:
-        for a in target.exact_car+target.parking_cuts:offer(w+overlay.node(a),a.meters/speed*(1-1e-9))
+        for a in target.parking_cuts:offer(w+overlay.node(a),a.meters/speed*(1-1e-9))
     while heap and settled<limit:
         t,s=heappop(heap)
         if t!=values[s]:continue

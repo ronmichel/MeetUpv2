@@ -96,7 +96,7 @@ def test_first_exit_fixed_astar_keeps_car_egress_one_way_and_taxi_relaxed():
     from custom_components.meetup.tile_grid import CAR_CAP
     a,b,c,d=(xy(x) for x in (0,100,200,300))
     n=compile_network(osm([a,b,c,d],[((1,2),{'maxspeed':'36'}),((2,3),{'highway':'footway'}),((3,4),{'maxspeed':'36'})]))
-    target=Target(xy(1000),0.,(),(),())
+    target=Target(xy(1000),0.,(),())
     car=src(n,a,'car');taxi=src(n,a,'taxi')
     walk_exit=OpenIndex((n.walk.osm_id.index(2),),())
     exact=first_exit_lower(n,walk_exit,[car],target,1000.)
@@ -441,7 +441,7 @@ def test_exit_hints_do_not_replace_geographic_lower_bound():
     a,b,c=xy(0),xy(100),xy(200)
     n=compile_network(osm([a,b,c],[((1,2,3),{'maxspeed':'36'})]))
     source=src(n,a,'car',1.)
-    target=Target(xy(1000),0.,(),(),())
+    target=Target(xy(1000),0.,(),())
     index=OpenIndex((),(n.car.osm_id.index(3),))
     key=point_tile(c);hints={key:[inf],(key[0]+1,key[1]):[inf]}
     exact=first_exit_lower(n,index,[source],target,1000.)

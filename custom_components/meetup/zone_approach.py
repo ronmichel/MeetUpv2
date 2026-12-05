@@ -15,14 +15,13 @@ class Target:
     point:tuple
     radius:float
     walk:tuple
-    exact_car:tuple
     parking_cuts:tuple
     recovered:bool=False
     meeting_only:bool=False
     air_fallback:bool=False
     taxi_walk:tuple=()
     @property
-    def attachments(self):return self.walk+self.exact_car+self.parking_cuts+self.taxi_walk
+    def attachments(self):return self.walk+self.parking_cuts+self.taxi_walk
 
 
 def prepare_target(network,guard,p,radius,*,zone=False,recovery=500.,cancel=None,taxi=False):
@@ -53,7 +52,8 @@ def prepare_target(network,guard,p,radius,*,zone=False,recovery=500.,cancel=None
     # last-resort anchor, with the same charged connector.
     if not foot:
         direct=direct[:1];fallback=True
-    return Target(p,max(used,direct_radius),tuple(foot[:1]),tuple(a for a in direct if a.meters<=1e-6),direct,used>radius or fallback,False,fallback,tuple(foot[1:]) if taxi else ())
+    return Target(p,max(used,direct_radius),tuple(foot[:1]),direct,
+                  recovered=used>radius or fallback,air_fallback=fallback,taxi_walk=tuple(foot[1:]) if taxi else ())
 
 
 @dataclass(frozen=True)
@@ -74,18 +74,18 @@ class TargetSnap:
         self.overlay=overlay;self.target=target;self.cancel=cancel
         self.meters=array('d',[inf])*overlay.node_count('walk')
         self.next={};self.heap=[];self.goal={};self.done=set();self.order=[]
-        self.direct={};self.taxi_goal={}
-        for a in target.walk+target.taxi_walk:
-            n=overlay.node(a)
-            if n not in self.taxi_goal or a.meters<self.taxi_goal[n].meters:self.taxi_goal[n]=a
+        self.direct={}
         for a in target.walk:
             n=overlay.node(a)
             if a.meters<self.meters[n]:
                 self.meters[n]=a.meters;self.goal[n]=a;heappush(self.heap,(a.meters,n))
-        for a in target.exact_car+target.parking_cuts:
+        self.taxi_goal=self.goal.copy()
+        for a in target.taxi_walk:
+            n=overlay.node(a)
+            if n not in self.taxi_goal or a.meters<self.taxi_goal[n].meters:self.taxi_goal[n]=a
+        for a in target.parking_cuts:
             n=overlay.node(a)
             if a.meters<self.direct.get(n,inf):self.direct[n]=a.meters
-        self.exact={n for n,d in self.direct.items() if d<=1e-6}
 
     @property
     def settled(self):return len(self.done)
@@ -197,7 +197,7 @@ class TargetSnap:
         main=any(c.gps_components[c.edge_u[a.edge]]==c.main_component_id for a in source.roots if a.graph=='car')
         direct=sorted((d,n) for n,d in self.direct.items())
         if self.target.meeting_only:
-            return Parking(tuple(sorted(self.exact)),())
+            return Parking(tuple(sorted(n for n,d in self.direct.items() if d<=1e-6)),())
         if not departures:
             # Zero-drive egress: a blocked vehicle can leave on foot from
             # its actual snapped position, even on a non-stoppable arc.
@@ -246,7 +246,7 @@ class TargetSnap:
     @staticmethod
     def sealed(target,parking,coverage):
         if target.air_fallback:return False
-        d=max((a.meters for a in target.walk+target.parking_cuts+target.taxi_walk),default=0.)
+        d=max((a.meters for a in target.attachments),default=0.)
         # Only the selected anchor radius and actual checked reverse prefix
         # matter, not the total driving time or the entire walking graph.
         clearance=coverage.clearance(target.point)
