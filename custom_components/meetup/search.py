@@ -44,29 +44,32 @@ class SearchEngine:
         self.key=None;self.network=None;self.guard=None;self.open_index=None;self.static_memo=None;self.proof_memo=None;self._prepared_dirty=False;self._compiled_records={}
     def clear(self):
         self.records.clear();self.provider.disk.protect(());self._invalidate_graph_memos();self.previous_point=None;self.previous_modes=None;self.previous_vehicle.clear();self.map_span=None;self.near_groups=();self._optional_probe=None;self.witness_tiles.clear();self.provider.disk.clear();self.provider.repair_after.clear();self.prepared.clear()
-    def activate(self,cancel=None):
+    def activate(self,cancel=None,*,car_only=False):
         self.provider.disk.protect(self.records)
         key=records_key(self.records)
-        if self.key==key:return
+        if self.key==key and (car_only or not self.network.car_only):return
         if cancel:cancel()
         mark('prepared_load')
         network=self.prepared.load(self.records) if self.network is None else None
+        if network is not None and network.car_only and not car_only:network=None
+        # Never discard an already materialized walking graph on a mode switch.
+        if self.network is not None and not self.network.car_only:car_only=False
         dirty=network is None;previous=None
         if dirty:
             mark('graph_compile')
             old=self._compiled_records
-            if self.network is not None and self.network.clean and old.keys()<=self.records.keys() and all(self.records[k].fingerprint==v for k,v in old.items()):
+            if self.network is not None and self.network.car_only==car_only and self.network.clean and old.keys()<=self.records.keys() and all(self.records[k].fingerprint==v for k,v in old.items()):
                 if not hasattr(self.network,'_raw_tables'):
                     tables={k:{} for k in ('node','way','relation')}
                     for k in sorted(old):
                         for x in self.records[k].elements:tables[x['type']].setdefault(x['id'],x)
                     self.network._raw_tables=tables
                 try:
-                    network=compile_network((x for k in sorted(self.records.keys()-old.keys()) for x in self.records[k].elements),self.network)
+                    network=compile_network((x for k in sorted(self.records.keys()-old.keys()) for x in self.records[k].elements),self.network,car_only=car_only)
                     previous=(self.network,self.open_index)
                 except ValueError as exc:
                     if str(exc)!='graph_delta_conflict':raise
-            if network is None:network=compile_network(x for _,r in sorted(self.records.items()) for x in r.elements)
+            if network is None:network=compile_network((x for _,r in sorted(self.records.items()) for x in r.elements),car_only=car_only)
             if cancel:cancel()
         mark('graph_activation')
         guard=ConnectorGuard(network,self.guard if previous is not None else None)
@@ -159,11 +162,12 @@ class SearchEngine:
             for k in self.witness_tiles:
                 z,x,y=k;s,w,n,e=tile_bbox((y,x),zoom=z)
                 if min(distance(p.point,((s+n)/2,(w+e)/2)) for p in positions)<=3000.:session.preferred.add(k)
+        car_only=anchor is None and all(positions[i].mode=='car' for i in mobile)
         optional_stop=False;pending=True;result=None;meta={};sources=();target=None;traffic=None;views=None;blocked=False;recovered_traffic=()
         while True:
             if cancel:cancel()
             mark('graph_activation')
-            coverage=Coverage(frozenset(self.records));self.activate(cancel)
+            coverage=Coverage(frozenset(self.records));self.activate(cancel,car_only=car_only)
             if repair_budget and not self.network.clean and any(x.startswith('conflicting_') for x in self.network.issues):
                 seen={};conflicts=set()
                 for k,record in self.records.items():

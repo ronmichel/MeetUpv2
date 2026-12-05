@@ -450,3 +450,26 @@ def test_exit_hints_do_not_replace_geographic_lower_bound():
     assert hints[(key[0]+1,key[1])]==[inf]
     for limit in (0,1,2,3):
         assert first_exit_lower(n,index,[source],target,1000.,max_visits=limit)<=exact+1e-8
+
+
+def test_car_only_map_defers_walking_and_materializes_on_mode_change(tmp_path):
+    a,b,c=xy(0),xy(100),xy(100,50)
+    key=point_tile(a)
+    raw=osm([a,b,c],[((1,2),{}),((2,3),{'highway':'footway'})])
+    disk=TileDisk(tmp_path);record=TileRecord(key,tuple(raw),time.time(),'test');disk.write(record)
+    prepared=PreparedDisk(tmp_path);engine=SearchEngine(TileProvider(disk),prepared)
+    engine.records={key:record};engine.activate(car_only=True)
+    partial=engine.network
+    assert partial.car_only and not partial.walk.edge_len
+    sources=tuple(src(partial,p,'car') for p in (a,b))
+    car=solve(partial,sources);assert car
+    prepared.save(engine.records,partial)
+    restored=prepared.load(engine.records)
+    assert restored.car_only and not restored.walk.edge_len
+    engine.activate()
+    assert not engine.network.car_only and len(engine.network.walk.edge_len)==2
+    full=solve(engine.network,tuple(src(engine.network,p,'car') for p in (a,b)))
+    assert full and full.seconds==pytest.approx(car.seconds)
+    assert solve(engine.network,tuple(src(engine.network,p,'walking') for p in (a,c)))
+    engine.activate(car_only=True)
+    assert not engine.network.car_only
