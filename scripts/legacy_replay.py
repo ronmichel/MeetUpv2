@@ -6,7 +6,6 @@ Only known identical input contracts are compared. Every captured case,
 non-comparable call and unexpected result is named in the artifact.
 """
 from collections import Counter,defaultdict
-from copy import deepcopy
 from functools import wraps
 from inspect import signature
 import json
@@ -35,8 +34,9 @@ def pytest_collection_modifyitems(items):
                 obj=fn(*args,**kwargs)
                 # Retain exact original OSM only on full (not delta) builds.
                 a=signature(fn).bind(*args,**kwargs).arguments
-                if a.get('previous') is None and not a.get('incremental'):
-                    obj._replay_raw=deepcopy(a['raw']['elements'])
+                caller=sys._getframe(1).f_globals.get('__name__','').rsplit('.',1)[-1]
+                if _current is not None and caller.startswith('test_') and a.get('previous') is None and not a.get('incremental'):
+                    obj._replay_raw=json.loads(json.dumps(a['raw']['elements']))
                 return obj
             return capture
         aliases[original]=builder(original)
@@ -89,7 +89,7 @@ def pytest_collection_modifyitems(items):
         else:
             raw=raw_walk(a['graph'])
             if raw is None:return None,'abstract or modified walking graph'
-        return dict(elements=deepcopy(raw),points=points,speeds=speeds,modes=modes,radius=a.get('max_snap',100)),None
+        return dict(elements=json.loads(json.dumps(raw)),points=points,speeds=speeds,modes=modes,radius=a.get('max_snap',100)),None
 
     def router(fn,car):
         @wraps(fn)
@@ -137,7 +137,7 @@ def pytest_runtest_setup(item):
 
 
 def pytest_runtest_logreport(report):
-    if report.when=='call' and report.passed and os.environ.get('MEETUP_LEGACY_CAPTURE'):
+    if type(report).__name__=='TestReport' and report.when=='call' and report.passed and os.environ.get('MEETUP_LEGACY_CAPTURE'):
         with open(os.environ['MEETUP_LEGACY_CAPTURE'],'a') as f:
             for row in _rows:f.write(json.dumps(row,default=list)+'\n')
 
