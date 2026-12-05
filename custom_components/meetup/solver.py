@@ -539,13 +539,18 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
         if cancel and n%512==0:cancel()
         if max(times)<=U+EPS and all(isfinite(t) for t in times):accept(times,g.point(n),n)
     edges=range(len(g.edge_len)) if preferred_edges is None else sorted(preferred_edges)
+    root_edges={e for field in fields for e in field[5]}
+    values=[field[2] for field in fields]
     for e in edges:
         u,v=g.endpoints(e)
         if cancel and e%256==0:cancel()
-        # A continuous arrival cannot precede both endpoints and all
-        # on-edge roots. This rejects nearly all irrelevant regional edges.
-        if any(min(field[2][u],field[2][v],min((a.seconds for _,a in field[5].get(e,())),default=inf))>U+EPS
-               for field in fields):continue
+        # Almost all regional edges have no source cut. Reject using just
+        # two array reads per person before allocating continuous lines.
+        horizon=U+EPS
+        if e not in root_edges:
+            if any(d[u]>horizon and d[v]>horizon for d in values):continue
+        elif any(min(field[2][u],field[2][v],min((a.seconds for _,a in field[5].get(e,())),default=inf))>horizon
+                 for field in fields):continue
         cuts={0.,1.}|{a.fraction for field in fields for _,a in field[5].get(e,())}
         edge_rates=[rates(src,field[1],e) for src,field in zip(sources,fields)]
         if preferred_edges is not None:cuts.update(preferred_edges[e])
@@ -655,13 +660,12 @@ def _simple_free_eligible(network,sources,views):
     modes={s.mode for s in sources}
     if 'taxi' in modes:return False
     w,c=network.walk,network.car;g=w if 'walking' in modes else c
-    if len(g.edge_len)<5000:return False
+    if len(g.edge_len)<300:return False
     span=max((distance(a.point,b.point) for a,b in combinations(sources,2)),default=0.)
-    if span<3000:return False
     extent=distance((min(g.lat),min(g.lon)),(max(g.lat),max(g.lon)))
     if span<extent*.25:return False
     if 'car' not in modes:return True
-    for v in views:
+    for v in {id(v):v for v in views}.values():
         if v is None or not v.enabled:continue
         # The verified graph may have wholly absent arcs. Any partially
         # closed/unknown arc is still handled by the general split solver.

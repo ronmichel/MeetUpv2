@@ -3,6 +3,7 @@ from array import array
 from dataclasses import dataclass
 from math import isfinite
 from itertools import chain
+from functools import lru_cache
 from .tile_grid import CAR_CAP,R,distance,project,vector
 
 FWD,BWD,STOP,GPS,UNRESTRICTED=1,2,4,8,16
@@ -326,6 +327,8 @@ def compile_network(elements,previous=None,*,profile='both'):
             if previous is not None:raise ValueError('graph_delta_conflict')
             issues.add('conflicting_'+kind)
     new_ways=sorted(new_ways);lengths={}
+    @lru_cache(maxsize=512)
+    def way_direction(tags,walking):return directions(dict(tags),walking)
     def graph_data(mode):
         ids=array('q');lat=array('d');lon=array('d');u=array('I');v=array('I');length=array('d');flags=array('B');way=array('q');lookup={};synthetic=-1
         old=getattr(previous,mode) if previous is not None else None
@@ -350,7 +353,7 @@ def compile_network(elements,previous=None,*,profile='both'):
             if t.get('area')=='yes' and not (mode=='walk' and road in ('pedestrian','footway') and len(ns)>=4 and ns[0]==ns[-1]):continue
             if mode=='car' and next((t[k] for k in ('motorcar','motor_vehicle','vehicle','access') if k in t),'yes')=='destination':issues.add('destination_access_approximated')
             if any(n not in nodes for n in ns):issues.add('missing_node');continue
-            f=directions(t,mode=='walk')
+            f=way_direction(tuple(t.items()),mode=='walk')
             if not f:continue
             ds=lengths.pop(wid,None)
             if ds is None:
@@ -375,14 +378,17 @@ def compile_network(elements,previous=None,*,profile='both'):
     if previous is not None:
         start=len(previous.car.edge_len)
         ae,au,av,al,at,ar,af=(array(getattr(previous.car,k).typecode,getattr(previous.car,k)) for k in ('arc_edge','arc_u','arc_v','arc_len','arc_base_time','arc_road','arc_flags'))
+    @lru_cache(maxsize=512)
+    def car_profiles(tags,f):
+        t=dict(tags);road=t['highway']
+        stop=road not in ('motorway','motorway_link','trunk','trunk_link') and t.get('motorroad')!='yes' and t.get('junction') not in ('roundabout','circular') and t.get('service') not in ('driveway','emergency_access') and not any((k.startswith(('parking','stopping')) and (v in ('no','none','no_stopping','no_stopping_zone') or k.endswith(':conditional'))) for k,v in t.items())
+        gps=t.get('service') not in ('driveway','parking_aisle','drive-through','emergency_access') and not any(t.get(k+s)=='private' for k in ACCESS_KEYS['car'] for s in ('',':forward',':backward'))
+        return ROADS.index(road),tuple((forward,speed(t,forward),(FWD if forward else 0)|(STOP if stop else 0)|(GPS if gps else 0)|(UNRESTRICTED if road=='motorway' and not has_conditional(t,('maxspeed',)) and t.get('maxspeed:'+('forward' if forward else 'backward'),t.get('maxspeed','')).lower().strip()=='none' else 0)) for forward in (True,False) if f&(FWD if forward else BWD))
     last_way=None
     for e in range(start,len(cu)):
         u,v,d,f,wid=cu[e],cv[e],cd[e],cf[e-start],cw[e]
         if wid!=last_way:
-            last_way=wid;t=ways[wid].get('tags',{});road=t['highway'];road_index=ROADS.index(road)
-            stop=road not in ('motorway','motorway_link','trunk','trunk_link') and t.get('motorroad')!='yes' and t.get('junction') not in ('roundabout','circular') and t.get('service') not in ('driveway','emergency_access') and not any((k.startswith(('parking','stopping')) and (v in ('no','none','no_stopping','no_stopping_zone') or k.endswith(':conditional'))) for k,v in t.items())
-            gps=t.get('service') not in ('driveway','parking_aisle','drive-through','emergency_access') and not any(t.get(k+s)=='private' for k in ACCESS_KEYS['car'] for s in ('',':forward',':backward'))
-            profiles=tuple((forward,speed(t,forward),(FWD if forward else 0)|(STOP if stop else 0)|(GPS if gps else 0)|(UNRESTRICTED if road=='motorway' and not has_conditional(t,('maxspeed',)) and t.get('maxspeed:'+('forward' if forward else 'backward'),t.get('maxspeed','')).lower().strip()=='none' else 0)) for forward in (True,False) if f&(FWD if forward else BWD))
+            last_way=wid;road_index,profiles=car_profiles(tuple(ways[wid].get('tags',{}).items()),f)
         for forward,vmax,flag in profiles:
             ae.append(e);au.append(u if forward else v);av.append(v if forward else u);al.append(d);at.append(d/vmax);ar.append(road_index);af.append(flag)
     old_car=previous.car if previous is not None else None;old_arcs=len(old_car.arc_edge) if old_car is not None else 0
@@ -414,8 +420,9 @@ def compile_network(elements,previous=None,*,profile='both'):
                 blocked.update((f,n) for n in junctions.intersection(ways.get(f,{}).get('nodes',())))
         issues.add('unsupported_restriction')
     turns=[];turn_base=old_car if old_car is not None and len(relations)==len(previous._raw_tables['relation']) and 'unsupported_restriction' not in issues else None
+    plain=turn_base is None and not rules and not blocked
     changed={a for n in set(au[old_arcs:]) for a in row(io,ia,n) if a<old_arcs} if turn_base is not None else ()
-    incoming=chain(sorted(changed),added) if turn_base is not None else range(len(av))
+    incoming=() if plain else chain(sorted(changed),added) if turn_base is not None else range(len(av))
     for a in incoming:
         n=av[a]
         fw=cw[ae[a]];key=(fw,ci[n])
@@ -429,6 +436,16 @@ def compile_network(elements,previous=None,*,profile='both'):
                 match=tw==to and (fw!=tw or not kind.endswith('_u_turn') or u_turn) and (fw!=tw or not kind.endswith('_straight_on') or not u_turn)
                 if (kind.startswith('only_') and not match) or (kind.startswith('no_') and match):ok=False;break
             if ok:turns.append((a,b))
+    # Unrestricted full builds need no intermediate list containing
+    # every (arrival,departure) pair, nor two counting-sort passes.
+    def turn_rows(nodes,offsets,arcs):
+        out=array('I');bounds=array('I',[0])
+        for n in nodes:
+            out.extend(arcs[offsets[n]:offsets[n+1]]);bounds.append(len(out))
+        return bounds,out
+    turn_data=(*turn_rows(av,oo,oa),*turn_rows(au,io,ia)) if plain else (
+        *extend(len(ae),turns,turn_base,('turn_offsets','turn_targets')),
+        *extend(len(ae),turns,turn_base,('turn_rev_offsets','turn_rev_targets'),True))
     parent=list(range(len(ci)))
     def root(n):
         while parent[n]!=n:parent[n]=parent[parent[n]];n=parent[n]
@@ -447,7 +464,7 @@ def compile_network(elements,previous=None,*,profile='both'):
     for e in sorted(public):
         r=root(cu[e]);totals[r]=totals.get(r,0.)+cd[e]
     ordered=sorted(totals,key=lambda r:(-totals[r],r));rank={r:i for i,r in enumerate(ordered)}
-    car=CarCSR(ci,cl,co,cu,cv,cd,cw,ae,au,av,al,at,ar,af,*extend(len(ae),turns,turn_base,('turn_offsets','turn_targets')),*extend(len(ae),turns,turn_base,('turn_rev_offsets','turn_rev_targets'),True),oo,oa,io,ia,eo,ea,array('i',(rank.get(root(i),-1) for i in range(len(ci)))),array('d',(totals[r] for r in ordered)),0 if ordered else -1)
+    car=CarCSR(ci,cl,co,cu,cv,cd,cw,ae,au,av,al,at,ar,af,*turn_data,oo,oa,io,ia,eo,ea,array('i',(rank.get(root(i),-1) for i in range(len(ci)))),array('d',(totals[r] for r in ordered)),0 if ordered else -1)
     wmap={n:i for i,n in enumerate(wi) if n>=0};cmap={n:i for i,n in enumerate(ci) if n>=0}
     w2c=array('i',(cmap.get(n,-1) for n in wi));c2w=array('i',(wmap.get(n,-1) for n in ci))
     start_w=len(old_walk.edge_len) if old_walk is not None else 0;start_c=len(old_car.edge_len) if old_car is not None else 0

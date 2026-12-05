@@ -674,3 +674,13 @@ def test_warm_free_witness_after_small_gps_movement_is_only_an_upper():
         fresh=compile_network(data)
         reference=solve(fresh,moved,geometric=False,use_grid=False)
         assert actual and reference and actual.seconds==pytest.approx(reference.seconds,abs=1e-6)
+
+
+def test_unrestricted_turn_csr_is_exact_direct_node_adjacency():
+    pts=[xy(0),xy(100),xy(200),xy(100,50),xy(100,-50)]
+    n=compile_network(osm(pts,[((1,2),{}),((2,3),{'oneway':'yes'}),((4,2),{}),((2,5),{'oneway':'-1'})]))
+    c=n.car
+    from custom_components.meetup.csr_graph import row
+    for a in range(len(c.arc_edge)):
+        assert tuple(c.turns(a))==tuple(c.outgoing(c.arc_v[a]))
+        assert tuple(c.reverse_turns(a))==tuple(row(c.node_in_offsets,c.node_in_arcs,c.arc_u[a]))
