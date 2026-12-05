@@ -547,3 +547,20 @@ def test_regional_car_reverse_traffic_reuses_directed_field():
         field=n._car_reverse_fields[0][-1]
         if k==0:first=field
         else:assert field is first
+
+@pytest.mark.parametrize('mode',['walking','car'])
+def test_exact_meeting_projection_on_short_road_preserves_sensitivity(mode):
+    from custom_components.meetup.tile_grid import project,interpolate
+    from custom_components.meetup.uncertainty import exact_target
+    a=(48.004946679632305,11.007655597099586)
+    b=(48.00505459807595,11.007655597099586)
+    p=(48.00505459446334,11.007655597099586)
+    f,q,d=project(p,a,b)
+    assert 0.<f<1. and d<1e-8 and distance(q,interpolate(a,b,f))<1e-8
+    n=compile_network(osm([a,b],[((1,2),{'maxspeed':'30'})]));g=ConnectorGuard(n)
+    goal=exact_target(n,g,p)
+    assert goal.walk and goal.parking_cuts
+    starts=(src(n,a,mode),src(n,b,mode))
+    result=solve(n,starts)
+    out=estimate(n,g,Coverage(frozenset({point_tile(a)})),starts,[1.,1.],None,result,radius=10.,car_recovery=0.)
+    assert out['uncertainty_status']=='estimated',out

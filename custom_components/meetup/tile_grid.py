@@ -44,8 +44,13 @@ def project(p,a,b,*,length=None,pv=None):
     if p==b:return 1.,b,0.
     if length is None:length=distance(a,b)
     if length<=1e-8:return 0.,a,distance(p,a)
-    av,bv=vector(a),vector(b);pv=vector(p) if pv is None else pv
-    n=unit(cross(av,bv));k=dot(pv,n)
+    av=vector(a);pv=vector(p) if pv is None else pv
+    # Stable great-circle normal from local tangent components: subtracting
+    # products of nearly identical unit vectors loses precision on short roads.
+    phi,lon=map(radians,a);dl=radians(b[1]-a[1]);cb=cos(radians(b[0]))
+    sp,cp=sin(phi),cos(phi);sl,cl=sin(lon),cos(lon)
+    east=cb*sin(dl);north=sin(radians(b[0]-a[0]))+2*sp*cb*sin(dl/2)**2
+    n=unit((-east*sp*cl+north*sl,-east*sp*sl-north*cl,east*cp));k=dot(pv,n)
     v=unit((pv[0]-k*n[0],pv[1]-k*n[1],pv[2]-k*n[2]))
     da,db=distance(p,a),distance(p,b)
     best=(0.,a,da) if da<=db else (1.,b,db)
