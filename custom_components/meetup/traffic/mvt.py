@@ -71,9 +71,8 @@ def decode(data,tile):
                 return min(float(v),limit)
             if 'road_closure' in props and type(props['road_closure']) is not bool:raise ValueError('invalid flow boolean')
             category=props.get('road_subcategory') if props.get('road_category')=='street' else props.get('road_category')
-            relative,absolute=speed('relative_speed',1.),speed('absolute_speed',500.)
             for line in lines(packed(f,4),extent):
                 coords=tuple((degrees(atan(sinh(pi*(1-2*(y+b/extent)/n)))),(x+a/extent)/n*360-180) for a,b in line)
-                features.append(Feature(coords,str(category or ''),relative,absolute,props.get('road_closure') is True))
+                features.append(Feature(coords,str(category or ''),speed('relative_speed',1.),speed('absolute_speed',500.),props.get('road_closure') is True))
     if data and not found:raise ValueError('Traffic flow layer missing')
     return tuple(features)

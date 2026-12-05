@@ -292,11 +292,7 @@ class PBFIndex:
     @property
     def version(self):
         self._refresh_coverage();st=self.pbf.stat()
-        identity=(self.SCHEMA,str(self.pbf.resolve()),st.st_size,st.st_mtime_ns,self._coverage_digest)
-        cached=getattr(self,'_version_cache',None)
-        if cached is None or cached[0]!=identity:
-            cached=(identity,sha256(canonical(identity)).hexdigest());self._version_cache=cached
-        return cached[1]
+        return sha256(canonical([self.SCHEMA,str(self.pbf.resolve()),st.st_size,st.st_mtime_ns,self._coverage_digest])).hexdigest()
     def covers(self,bbox):
         self._refresh_coverage();cache=self._coverage_cache
         if bbox not in cache:
