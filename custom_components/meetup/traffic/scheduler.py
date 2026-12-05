@@ -47,7 +47,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
     session=session or TrafficSession(client.begin())
     run=session.run
     if session.started is None:session.started=monotonic()
-    start=session.started;timed_out=False;partial=None
+    start=session.started;timed_out=False
     def check():session.check(cancel,time_budget)
     # Arc IDs are generation-local. Rematch the pinned tile payloads after
     # an OSM expansion; never carry old arc observations onto a new CSR.
@@ -102,66 +102,63 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
                     if changed.intersection(r.arcs) or any(not isfinite(b.costs[k]) or b.costs[k]<a.costs[k] or a.pieces.get(k)!=b.pieces.get(k) for k in changed):
                         valid=False;break
                 if valid and result.seconds<=kwargs.get('max_seconds',inf)+1e-8:return result
-        check()
-        result=solve(network,sources,target,cost_views=costs,cancel=check,coverage=coverage,**kwargs)
+        # A legal nominal route is mandatory; only additional proof work
+        # may be interrupted by the refresh budget.
+        callback=cancel if role=='nominal' else check
+        if callback:callback()
+        result=solve(network,sources,target,cost_views=costs,cancel=callback,coverage=coverage,**kwargs)
         witnesses[role]=(costs,result,kwargs.get('max_seconds',inf))
         return result
-    def solve_current():
-        nonlocal memo,partial
+    def solve_views():
+        nonlocal memo,timed_out
         if memo is not None and memo[0]==observations:return memo[1]
         mark('traffic_solve')
         lv,nv,uv=views('lower'),views('nominal'),views('upper')
-        static_nominal=static if static_usable(nv) else None
-        partial=(None,static_nominal,None,nv)
         # When costs only increase, a static lower remains valid. Strict
         # Car parking selection additionally requires an unchanged domain.
         monotone=static.group_lower is None and all(v is None or not v.faster for v in lv)
         if strict_fixed:
             monotone=monotone and all(v is None or all(isfinite(v.costs[a]) for a in v.states) and all(isfinite(rate) for rows in v.pieces.values() for _,_,rate in rows) for v in nv)
         lo=static if static.group_lower is None and static_usable(lv) else None
-        if lo is None and not monotone:
-            lo=route(lv)
-        nom=lo if lo is not None and same_costs(lv,nv) else static_nominal or route(nv,group_tolerance=tolerance)
-        partial=(None,nom,None,nv)
-        if lo is None and nom is not None and nom.group_lower is None and same_costs(lv,nv):lo=nom
-        if strict_fixed:
-            # Never move a strict-car park point merely because traffic is
-            # unknown in the pessimistic view. Verify that same destination.
-            reference=tuple(replace(p,nodes=(n,)) if p is not None else None for p,n in zip(nom.parkings,nom.parked_nodes)) if nom else None
-            verified=reference and verified_route(nom,nv,uv) and all(not f or s.mode!='car' or r.arcs for f,s,r in zip(flags,sources,nom.routes))
-            up=replace(nom,parkings=reference,forward=()) if verified else route(uv,parking_reference=reference) if reference else None
-        else:
-            # A fully verified nominal optimum is also an upper optimum if
-            # every used arc has identical pessimistic cost.
-            verified=verified_route(nom,nv,uv) and not zero_stop(nom)
-            if verified:up=nom
-            elif lo is not None and same_costs(lv,uv) and not zero_stop(lo):up=lo
-            elif same_costs(nv,uv) and not zero_stop(nom):up=nom
-            elif static_usable(uv):up=static
-            elif target is None:
-                # A verified route beyond nominal optimum + tolerance cannot
-                # close the gap: the optimistic optimum is <= nominal.
-                # Search only that feasible horizon; absence is not a
-                # certificate of global unreachability.
-                up=route(uv,max_seconds=nom.seconds+tolerance,group_tolerance=tolerance) if nom is not None else None
-            else:up=route(uv,group_tolerance=tolerance)
-        partial=(None,nom,up,nv)
-        # A proof-only route is an optimistic traffic witness (and may
-        # request evidence), but must never become nominal or upper.
-        if lo is None and monotone and up is not None and up.seconds<=static.seconds+tolerance+1e-8 and (not strict_fixed or nom.parked_nodes==static.parked_nodes and nom.parkings==static.parkings):
-            floor=continuous_relaxation(network,sources,target,static,cancel=check,coverage=coverage)
-            if floor is not None and up.seconds-floor.seconds<=tolerance+1e-8:
-                memo=(dict(observations),(floor,nom,up,nv));return memo[1]
-        if lo is None:
-            lo=route(lv)
-        lo=continuous_relaxation(network,sources,target,lo,cost_views=lv,cancel=check,coverage=coverage)
-        memo=(dict(observations),(lo,nom,up,nv));return memo[1]
-    def solve_views():
-        nonlocal timed_out
-        try:return solve_current()
+        same=same_costs(lv,nv)
+        nom=lo if lo is not None and same else static if static_usable(nv) else route(nv,group_tolerance=0. if same and not monotone else tolerance)
+        if lo is None and nom is not None and nom.group_lower is None and same:lo=nom
+        up=None
+        try:
+            if lo is None and not monotone:lo=route(lv)
+            if strict_fixed:
+                # Never move a strict-car park point merely because traffic is
+                # unknown in the pessimistic view. Verify that same destination.
+                reference=tuple(replace(p,nodes=(n,)) if p is not None else None for p,n in zip(nom.parkings,nom.parked_nodes)) if nom else None
+                verified=reference and verified_route(nom,nv,uv) and all(not f or s.mode!='car' or r.arcs for f,s,r in zip(flags,sources,nom.routes))
+                up=replace(nom,parkings=reference,forward=()) if verified else route(uv,parking_reference=reference) if reference else None
+            else:
+                # A fully verified nominal optimum is also an upper optimum if
+                # every used arc has identical pessimistic cost.
+                verified=verified_route(nom,nv,uv) and not zero_stop(nom)
+                if verified:up=nom
+                elif lo is not None and same_costs(lv,uv) and not zero_stop(lo):up=lo
+                elif same_costs(nv,uv) and not zero_stop(nom):up=nom
+                elif static_usable(uv):up=static
+                elif target is None:
+                    # A verified route beyond nominal optimum + tolerance cannot
+                    # close the gap: the optimistic optimum is <= nominal.
+                    # Search only that feasible horizon; absence is not a
+                    # certificate of global unreachability.
+                    up=route(uv,max_seconds=nom.seconds+tolerance,group_tolerance=tolerance) if nom is not None else None
+                else:up=route(uv,group_tolerance=tolerance)
+            # A proof-only route is an optimistic traffic witness (and may
+            # request evidence), but must never become nominal or upper.
+            if lo is None and monotone and up is not None and up.seconds<=static.seconds+tolerance+1e-8 and (not strict_fixed or nom.parked_nodes==static.parked_nodes and nom.parkings==static.parkings):
+                floor=continuous_relaxation(network,sources,target,static,cancel=check,coverage=coverage)
+                if floor is not None and up.seconds-floor.seconds<=tolerance+1e-8:
+                    memo=(dict(observations),(floor,nom,up,nv));return memo[1]
+            if lo is None:
+                lo=route(lv)
+            lo=continuous_relaxation(network,sources,target,lo,cost_views=lv,cancel=check,coverage=coverage)
+            memo=(dict(observations),(lo,nom,up,nv));return memo[1]
         except TrafficTimeLimit:
-            # Never cache an interrupted proof, or reuse a route from older evidence.
-            timed_out=True;return partial
+            timed_out=True;return None,nom,up,nv
     strategy=getattr(client,'strategy','vector')
     from ..csr_graph import ROADS
     def evidence(src,route):
@@ -256,7 +253,6 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
     # against all pinned evidence. Unknown tiles remain free-flow estimates;
     # do not accidentally ignore a pinned closure on a newly chosen arc.
     for _ in range(8):
-        if timed_out:break
         if cancel:cancel()
         unseen=arcs_of(nominal)-observations.keys()
         if not unseen:break
@@ -265,7 +261,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
     if cancel:cancel()
     if arcs_of(nominal)-observations.keys():
         nominal=None;reason='traffic_validation_limit'
-    if timed_out:reason='time_limit'
+    elif timed_out:reason='time_limit'
     incomplete=bool(nominal and any(f and not view.complete(evidence(src,r)) for f,src,view,r in zip(flags,sources,nominal_views,nominal.routes)))
     # A verified alternative within the requested gap is preferable to a
     # slightly shorter nominal route whose traffic is still unknown.

@@ -289,7 +289,7 @@ class SearchEngine:
                 witness=traffic.upper or traffic.nominal
                 # Re-evaluate the optimistic outside horizon against the
                 # actual traffic witness (including unrestricted motorways).
-                if witness:
+                if witness and (traffic.reason!='time_limit' or traffic.lower is not None):
                     dynamic=proof(self.network,self.open_index,sources,target,witness,coverage,tuple(domains[i] for i in mobile),tolerance,cancel,continuous=traffic.lower or False)
                     meta.update(dynamic)
                     outside=outside_for_result(meta,witness)

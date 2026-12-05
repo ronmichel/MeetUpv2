@@ -626,12 +626,16 @@ def test_traffic_deadline_never_reuses_previous_route_after_closure(monkeypatch)
     assert initial.nominal and initial.reason=='local_within_tolerance'
     clock=[0.];monkeypatch.setattr(scheduler,'monotonic',lambda:clock[0])
     monkeypatch.setattr(Matcher,'observe',lambda *args:Observation('closed'))
+    original=scheduler.solve
     def interrupted(*args,**kwargs):
-        clock[0]=16.;kwargs['cancel']()
-        pytest.fail('solver continued after deadline')
+        clock[0]=16.
+        assert kwargs['cost_views'][0].kind=='nominal'
+        return original(*args,**kwargs)
     monkeypatch.setattr(scheduler,'solve',interrupted)
     result=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01)
-    assert result.reason=='time_limit' and result.nominal is None
+    assert result.reason=='time_limit'
+    assert result.nominal and not result.nominal.routes[0].arcs
+    assert result.nominal.seconds>initial.nominal.seconds
     assert result.lower is None and result.upper is None
 
 
@@ -650,3 +654,20 @@ def test_traffic_deadline_does_not_swallow_external_cancellation(monkeypatch):
     monkeypatch.setattr(scheduler,'solve',interrupted)
     with pytest.raises(InterruptedError):
         evaluate(n,starts,goal,[True],FakeClient(),static=static,cancel=cancel)
+
+def test_traffic_deadline_still_validates_new_nominal_arcs(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    a,b,c=xy(0),xy(100),xy(50,80)
+    n=compile_network(osm([a,b,c],[((1,2),{'maxspeed':'36'}),((1,3,2),{'maxspeed':'36'})]))
+    starts=(src(n,a,'car'),);goal=prepare_target(n,ConnectorGuard(n),b,1.)
+    static=solve(n,starts,goal);blocked=set(static.routes[0].arcs)
+    clock=[0.];monkeypatch.setattr(scheduler,'monotonic',lambda:clock[0])
+    def observe(self,arc,run):
+        clock[0]=16.
+        return Observation('closed') if arc in blocked else Observation('unmonitored',1.,1.,1.)
+    monkeypatch.setattr(Matcher,'observe',observe)
+    result=evaluate(n,starts,goal,[True],FakeClient(),static=static,tolerance=.01)
+    assert result.nominal and result.reason=='time_limit'
+    arcs=set(result.nominal.routes[0].arcs)
+    assert arcs and not arcs&blocked and arcs<=result.observations.keys()
+    assert result.lower is None and not result.incomplete
