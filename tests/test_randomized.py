@@ -160,7 +160,10 @@ def test_dense_traffic_field_repairs_increases_decreases_and_root_costs(seed):
         assert cached and fresh and reference
         assert cached.seconds==pytest.approx(fresh.seconds,abs=1e-6)
         assert cached.seconds==pytest.approx(reference.seconds,abs=1e-6)
-        for field,expected in zip(n._free_fields[-3:],scratch):
+        for expected in scratch:
+            # Duplicate starts may share one entry; compare by source and
+            # current traffic profile, not by position in the LRU cache.
+            field=next(x for x in n._free_fields if x[0]==expected[0] and x[1]==expected[1] and x[6]==expected[6])
             assert list(field[2])==pytest.approx(list(expected[2]),abs=1e-7)
         for route in cached.routes:
             if route.steps:assert distance(route.steps[-1][2],cached.point)<1e-5
