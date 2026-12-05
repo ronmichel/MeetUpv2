@@ -286,9 +286,10 @@ def test_incremental_csr_and_walk_labels_match_cold():
     base=raw[:3]+[raw[4]]
     n=compile_network(base)
     starts=[src(n,xy(40,40),'walking',1.),src(n,xy(160,40),'walking',1.)]
-    before=solve(n,starts);assert before
+    before=solve(n,starts);assert before and n._routing_resume is not None
     # Stable old identities and a new connection between the old endpoints.
     extended=compile_network([raw[3],raw[5]],n)
+    assert extended._routing_resume is n._routing_resume
     cold=compile_network(raw)
     assert extended.walk.osm_id[:len(n.walk.osm_id)]==n.walk.osm_id
     assert extended.car.arc_base_time[:len(n.car.arc_base_time)]==n.car.arc_base_time
@@ -421,9 +422,9 @@ def test_incremental_ride_labels_match_cold_after_shortcut(mode,fixed):
     raw=osm(points,[((1,2,3,4,5),{}),((2,4),{})])
     base=compile_network(raw[:-1]);starts=tuple(src(base,p,mode,1.) for p in (points[:1] if fixed else (points[0],points[-1])))
     goal=prepare_target(base,ConnectorGuard(base),points[-1],1.,taxi=mode=='taxi') if fixed else None
-    before=solve(base,starts,goal);assert before and base._ride_resume is not None
+    before=solve(base,starts,goal);assert before and base._routing_resume is not None
     extended=compile_network(raw[-1:],base);cold=compile_network(raw)
-    assert extended._ride_resume is base._ride_resume
+    assert extended._routing_resume is base._routing_resume
     resumed=solve(extended,starts,goal);fresh=solve(cold,starts,goal)
     assert resumed and fresh
     assert resumed.seconds==pytest.approx(fresh.seconds,abs=1e-7)
@@ -431,7 +432,7 @@ def test_incremental_ride_labels_match_cold_after_shortcut(mode,fixed):
     assert resumed.individual_seconds==pytest.approx(fresh.individual_seconds,abs=1e-7)
     # Any newly imported restriction invalidates the ride memo.
     rel={'type':'relation','id':7,'tags':{'type':'restriction','restriction':'no_left_turn'},'members':[{'type':'way','role':'from','ref':100},{'type':'node','role':'via','ref':2},{'type':'way','role':'to','ref':101}]}
-    assert getattr(compile_network([rel],extended),'_ride_resume',None) is None
+    assert getattr(compile_network([rel],extended),'_routing_resume',None) is None
 
 
 def test_continuous_taxi_junction_limit_is_lower_only():

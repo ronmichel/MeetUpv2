@@ -437,10 +437,11 @@ def compile_network(elements,previous=None):
     network=CSRNetwork(walk,car,w2c,c2w,c2e,same,not any(i.startswith('conflicting_') or i=='missing_node' for i in issues),tuple(sorted(issues)),tuple(obstacles),wi,ci)
     network._raw_tables=tables
     if previous is not None:
-        network._walk_resume=getattr(previous,'_walk_resume',None)
         # A rebuilt restriction table can invalidate old ride witnesses.
-        if turn_base is not None and previous.clean and network.clean:
-            network._ride_resume=getattr(previous,'_ride_resume',None)
+        if previous.clean and network.clean:
+            memo=getattr(previous,'_routing_resume',None)
+            if memo is not None and (turn_base is not None or all(s[0]=='walking' for s in memo[0][0])):
+                network._routing_resume=memo
         cached=getattr(previous,'_traffic_matcher',None)
         if cached is not None and previous.clean and network.clean:
             network._traffic_matcher=(cached[0],cached[1].for_append(network))

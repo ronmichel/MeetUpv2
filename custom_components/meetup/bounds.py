@@ -106,6 +106,14 @@ def attachment_pair_lower(first,last,cap,horizon,cancel=None):
     return best
 
 
+def _edge_balls(graph,edge):
+    """Cover the entire continuous edge, not just its sample points."""
+    u,v=graph.endpoints(edge);a,b=graph.point(u),graph.point(v)
+    length=graph.edge_len[edge];parts=min(8,max(1,ceil(length/100.)))
+    radius=length/(2*parts)+SAFETY
+    for i in range(parts):yield interpolate(a,b,(i+.5)/parts),radius
+
+
 def open_interior_lower(network,index,sources,target,free,per_source,cancel=None):
     """Cover new interior incidences on overhanging full ways."""
     best=(inf,)*len(sources) if per_source else inf;caps=speed_caps(sources);walk_open=set(index.walk)
@@ -121,10 +129,8 @@ def open_interior_lower(network,index,sources,target,free,per_source,cancel=None
                 if kind=='car':
                     j=network.car_to_walk_edge[e]
                     if j>=0 and all(n in walk_open for n in network.walk.endpoints(j)):continue
-                parts=min(8,max(1,ceil(g.edge_len[e]/100)))
-                for i in range(parts):
-                    p=interpolate(g.point(u),g.point(v),(i+.5)/parts)
-                    best=_merge_lower(best,via_lower(sources,caps,free,target,p,g.edge_len[e]/(2*parts)+SAFETY,per_source=per_source),per_source)
+                for p,radius in _edge_balls(g,e):
+                    best=_merge_lower(best,via_lower(sources,caps,free,target,p,radius,per_source=per_source),per_source)
     return best
 
 
@@ -169,13 +175,7 @@ def closed_walk_lower(network,index,sources,coverage,free,cancel=None,limit=1200
         best=inf
         for i,e in enumerate(edges):
             if cancel and i%128==0:cancel()
-            a,b=g.endpoints(e);length=g.edge_len[e]
-            # More samples strengthen the bound; balls still cover the
-            # entire continuous edge, not just its sampled positions.
-            parts=min(8,max(1,ceil(length/100.)))
-            radius=length/(2*parts)+SAFETY
-            for j in range(parts):
-                p=interpolate(g.point(a),g.point(b),(j+.5)/parts)
+            for p,radius in _edge_balls(g,e):
                 value=max(max(0.,distance(s.point,p)-r-radius)/v for s,r,v in zip(sources,free,caps))*(1-1e-9)
                 best=min(best,value)
             if best<=lower:break
@@ -222,7 +222,6 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
     interior=open_interior_lower(network,index,sources,target,free,fixed,cancel) if sealed else zero
     from .solver import first_exit_lower
     graph=first_exit_lower(network,index,sources,target,U,cancel=cancel,per_source=fixed,exit_scores=exit_scores,two_sided=fixed,forward=getattr(result,'forward',())) if sealed and not sufficient else zero
-    complete=sealed
     domain=closed_walk_lower(network,index,sources,coverage,free,cancel) if sealed and not fixed and not sufficient else 0.
     # Conditional stable attachments and complete-way incidence only.
     if fixed:
@@ -238,17 +237,15 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
         outside=max(domain,min(max(geo_min,graph),interior)) if sealed else 0.
         conditional=min(U,max(air,min(loaded,outside))) if sealed else min(U,air)
         scores=geo;hints={};graph_value=graph
-    if result.group_lower is not None:
-        # The representative's optimum is a conditional bound, not an
-        # exact per-source optimum after grouping.
-        conditional=min(conditional,max(air,min(result.group_lower,outside))) if sealed else min(U,air)
-    if continuous and continuous.group_lower is not None:conditional=min(conditional,max(air,min(loaded,outside)))
-    certified=sealed and complete and air<=U+1e-7 and U-conditional<=tolerance+1e-8
+    # Representative optima are bounds, not exact individual optima.
+    group_bounds=[v for v in (result.group_lower,continuous.group_lower if continuous else None) if v is not None]
+    if sealed and group_bounds:conditional=min(conditional,max(air,min(outside,*group_bounds)))
+    certified=sealed and air<=U+1e-7 and U-conditional<=tolerance+1e-8
     return dict(lower_bound_seconds=min(U,air),optimality_gap_seconds=max(0.,U-air),
                 conditional_lower_seconds=conditional,conditional_gap_seconds=max(0.,U-conditional),
                 continuous_loaded_lower_seconds=loaded if continuous else None,
                 closed_walk_lower_seconds=domain,
-                graph_outside_lower_seconds=graph_value if isfinite(graph_value) else None,graph_outside_complete=complete,
+                graph_outside_lower_seconds=graph_value if isfinite(graph_value) else None,graph_outside_complete=sealed,
                 outside_lower_seconds=outside if isfinite(outside) else None,outside_infinite=not isfinite(outside),
                 outside_source_lower_seconds=tuple(v if isfinite(v) else None for v in outside_by_source) if fixed else None,
                 snap_covered=sealed,target_snap_sealed=target_sealed,target_frontier=target_frontier,target_frontier_tiles=target_tiles,conditional_map_within_tolerance=certified,
