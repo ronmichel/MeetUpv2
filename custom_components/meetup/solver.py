@@ -489,9 +489,9 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
         seeds={};roots=defaultdict(list);heap=[];initial={}
         def seed(n,t,k,arc,f):
             if t<initial.get(n,(inf,))[0]:initial[n]=(t,k,arc,f)
-        upper=src.mode=='car' and view is not None and view.enabled and view.kind=='upper'
+        pessimistic=src.mode=='car' and view is not None and view.enabled and view.kind=='upper'
         def verified_node(n):
-            return not upper or any(isfinite(costs[a]) for a in car.outgoing(n)) or any(isfinite(costs[a]) for a in row(car.node_in_offsets,car.node_in_arcs,n))
+            return not pessimistic or any(isfinite(costs[a]) for a in car.outgoing(n)) or any(isfinite(costs[a]) for a in row(car.node_in_offsets,car.node_in_arcs,n))
         for k,root in enumerate(src.roots):
             e=root.edge;f=root.fraction;u,v=g.endpoints(e);roots[e].append((k,root))
             if f==0:
@@ -505,8 +505,8 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
         # A previous shortest-path tree remains a collection of real
         # paths. Repair increased tree arcs and changed root seeds; then
         # propagate decreases, including exact changes to GPS root seeds.
-        prior=next((x for x in reversed(cache) if x[0]==key),None) if not upper else None
-        if prior is None and not upper:
+        prior=next((x for x in reversed(cache) if x[0]==key),None) if not pessimistic else None
+        if prior is None and not pessimistic:
             prior=next((x for x in reversed(cache) if x[0][0]==src.mode and x[0][2]==src.walking_mps and distance(x[0][1],src.point)<=100.),None)
         changed=()
         if prior is not None and costs is not None and prior[1] is not costs:
