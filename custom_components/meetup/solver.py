@@ -526,8 +526,8 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         # A truncated reverse Dijkstra remains admissible; avoid settling
         # an entire regional graph for a short journey.
         potential_budget=min(250000,max(2048,int(span*8)))
-        for src in sources:
-            if (src.mode=='car' or src.mode=='taxi' and use_potential is True) and src.walking_mps not in potentials:
+        for src,view in zip(sources,views):
+            if src.mode in ('car','taxi') and (view is None or not view.faster) and src.walking_mps not in potentials:
                 key=(target,src.walking_mps)
                 cache=getattr(network,'_potentials',None)
                 if cache is None:cache={};network._potentials=cache
@@ -551,7 +551,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             values=air[kind]
             if values[node]<0:values[node]=distance(overlay.point(kind,node),target.point)*(1-1e-9)
             h=values[node]/v;potential=potentials.get(sources[i].walking_mps)
-            if potential is not None and node<len(overlay.graph(kind).osm_id):h=max(h,potential(kind,node))
+            if potential is not None and (views[i] is None or not views[i].faster) and node<len(overlay.graph(kind).osm_id):h=max(h,potential(kind,node))
             return t+h
         p=adapters[i].coord_of(n) if layer==RIDE else overlay.point('walk',n);f=t
         for j,(center,r,start) in enumerate(balls):
@@ -970,20 +970,23 @@ def fixed_taxi_batch(network,sources,target,view=None,cancel=None):
             n=o.node(root)
             if root.graph=='walk':choices.append((n,root.seconds))
             else:
-                if any(o.stop(x) for x in (*o.car_in(n),*o.car_out(n))):choices.append((STOP0+n,root.seconds))
+                from .csr_graph import STOP
+                if any(network.car.arc_flags[x]&STOP for x in network.car.arcs(root.edge)):choices.append((STOP0+n,root.seconds))
                 for x in o.car_out(n):
                     if o.stop(x):choices.append((RIDE0+x,root.seconds+o.arc_cost(x,view)))
         roots.append(tuple((n,t) for n,t in choices if isfinite(t)))
-    best=[inf]*len(roots);queries=defaultdict(list)
+    best=[inf]*len(roots);bound=inf;queries=defaultdict(list)
     for i,choices in enumerate(roots):
         for n,t in choices:queries[n].append((i,t))
     while heap:
         t,n=heappop(heap)
         if t!=values[n]:continue
-        if t>=max(best):break
+        if t>=bound:break
         visits+=1
         if cancel and visits%128==0:cancel()
-        for i,extra in queries.get(n,()):best[i]=min(best[i],t+extra)
+        if n in queries:
+            for i,extra in queries[n]:best[i]=min(best[i],t+extra)
+            bound=max(best)
         if n<2*w:
             layer=0 if n<w else E;node=n-layer
             for v,_,d,_,_ in o.walk_edges(node,reverse=True):offer(layer+v,t+d/speed)

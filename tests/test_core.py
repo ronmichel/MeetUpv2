@@ -595,3 +595,16 @@ def test_fixed_taxi_reverse_batch_matches_forward_with_paid_fractional_roots():
         field=TargetSnap(overlay,goal)
         expected=[solve(n,(s,),goal,cost_views=(view,),_prepared=(overlay,field)).seconds for s in starts]
         assert fixed_taxi_batch(n,starts,goal,view)==pytest.approx(expected,abs=1e-6)
+
+
+def test_long_fixed_taxi_reuses_target_potential_after_movement():
+    p=[xy(i*100,j*100) for i in range(24) for j in range(24)]
+    ways=[((i+1,i+2),{}) for i in range(576) if i%24<23]+[((i+1,i+25),{}) for i in range(552)]
+    n=compile_network(osm(p,ways));goal=prepare_target(n,ConnectorGuard(n),p[-1],20.,taxi=True)
+    for k in (0,1):
+        starts=(src(n,p[k],'taxi'),)
+        result=solve(n,starts,goal);reference=solve(n,starts,goal,use_potential=False)
+        assert result and reference and result.seconds==pytest.approx(reference.seconds,abs=1e-6)
+        field=n._potentials[goal,starts[0].walking_mps]
+        if k==0:previous=field
+        else:assert field is previous
