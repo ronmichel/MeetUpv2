@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from bisect import bisect_right
 from math import inf,ceil,isfinite,radians,cos,floor,sqrt,sin
 from itertools import combinations,chain
-from functools import cache
+from functools import cache,lru_cache
 from .tile_grid import CAR_CAP,R,N,SAFETY,distance,interpolate,strictly_covered,point_tile,tile_bbox,vector
 from .csr_graph import row
 
@@ -48,6 +48,10 @@ def _merge_lower(a,b,per_source):return tuple(map(min,zip(a,b))) if per_source e
 
 
 def geographic_frontier(sources,target,coverage,free_radii=None,*,per_source=False):
+    return dict(_geographic_frontier(tuple(sources),target,coverage,tuple(free_radii) if free_radii is not None else None,per_source))
+
+@lru_cache(maxsize=4)
+def _geographic_frontier(sources,target,coverage,free_radii,per_source):
     caps=speed_caps(sources);free=tuple(s.free_radius for s in sources) if free_radii is None else free_radii
     values={};empty=(inf,)*len(sources) if per_source else inf
     for key,a,b in coverage.sides():
