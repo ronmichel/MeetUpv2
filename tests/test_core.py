@@ -470,7 +470,7 @@ def test_walk_horizon_seals_open_component_and_bounds_other_first_exit():
     coverage=Coverage(frozenset((y+i,x+j) for y,x in keys for i in (-1,0,1) for j in (-1,0,1)))
     index=OpenIndex((n.walk.osm_id.index(3),),(n.car.osm_id.index(3),))
     domains=[]
-    closed_walk_lower(n,index,starts,coverage,(0.,0.),horizon=200.,domains=domains)
+    closed_walk_lower(n,index,starts,coverage,(0.,0.),horizon=200./starts[0].walking_mps,domains=domains)
     assert domains
     assert 790.<domain_distance(p[2],domains)<=800.+1e-6
     domains.clear()
