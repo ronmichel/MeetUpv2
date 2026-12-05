@@ -952,6 +952,17 @@ class _CarReverse:
                           for root,direct,choices in group),default=inf) for group in roots)
 
 
+def _guided_fixed_batch(network,sources,target,view,overlay,field,cancel):
+    speed=sources[0].walking_mps
+    if len(network.car.arc_edge)<1000 or (target,speed) not in getattr(network,'_potentials',{}) or view is not None and view.faster:return None
+    out=[]
+    for src in sources:
+        if cancel:cancel()
+        result=solve(network,(src,),target,cost_views=(view,),cancel=cancel,use_potential=True,_prepared=(overlay,field))
+        out.append(result.seconds if result else inf)
+    return tuple(out)
+
+
 def fixed_car_batch(network,sources,target,view=None,cancel=None):
     """Reuse exact target-only Car suffixes when the selected stops agree."""
     if not sources:return ()
@@ -959,6 +970,9 @@ def fixed_car_batch(network,sources,target,view=None,cancel=None):
     if any(s.mode!='car' or s.walking_mps!=speed for s in sources):raise ValueError('incompatible Car batch')
     overlay=make_overlay(network,sources,target,(view,)*len(sources))
     approach=TargetSnap(overlay,target,cancel)
+    if view is not None:
+        guided=_guided_fixed_batch(network,sources,target,view,overlay,approach,cancel)
+        if guided is not None:return guided
     groups={}
     for i,src in enumerate(sources):
         parking=approach.select(src,view)
@@ -1005,13 +1019,8 @@ def fixed_taxi_batch(network,sources,target,view=None,cancel=None):
     # A regional reverse sweep may visit far more states than a few exact
     # guided queries. Reuse the already computed reverse lower field in
     # that case; all queries still share the same finite transfer overlay.
-    if len(network.car.arc_edge)>=1000 and (target,speed) in getattr(network,'_potentials',{}) and (view is None or not view.faster):
-        out=[]
-        for src in sources:
-            if cancel:cancel()
-            result=solve(network,(src,),target,cost_views=(view,),cancel=cancel,use_potential=True,_prepared=(o,field))
-            out.append(result.seconds if result else inf)
-        return tuple(out)
+    guided=_guided_fixed_batch(network,sources,target,view,o,field,cancel)
+    if guided is not None:return guided
     w=o.node_count('walk');c=o.node_count('car');a=o.arc_count
     # ACCESS, EGRESS, arrival arc, legal stopped car position.
     E=w;RIDE0=2*w;STOP0=RIDE0+a
