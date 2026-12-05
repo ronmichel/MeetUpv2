@@ -684,3 +684,18 @@ def test_unrestricted_turn_csr_is_exact_direct_node_adjacency():
     for a in range(len(c.arc_edge)):
         assert tuple(c.turns(a))==tuple(c.outgoing(c.arc_v[a]))
         assert tuple(c.reverse_turns(a))==tuple(row(c.node_in_offsets,c.node_in_arcs,c.arc_u[a]))
+
+@pytest.mark.parametrize('mode',['walking','car'])
+def test_dense_repair_moved_root_matches_fresh_directed_fields(mode):
+    p=[xy(i*50,j*50) for i in range(14) for j in range(14)]
+    ways=[((i+1,i+2),{'oneway':'yes'} if i%7==3 else {}) for i in range(196) if i%14<13]+[((i+1,i+15),{}) for i in range(182)]
+    n=compile_network(osm(p,ways))
+    from custom_components.meetup.solver import _simple_free
+    for k in (0,1,14,0):
+        starts=(src(n,interpolate(p[k],p[k+1],.3),mode,2.),src(n,p[-1],mode,2.))
+        for view in ((None,) if mode=='walking' else (None,TrafficCostView(n.car,{0:Observation('vector',2,2,2)}))):
+            views=(view,view)
+            warm=_simple_free(n,starts,views,None,None,True)
+            cold=_simple_free(n,starts,views,None,None,False)
+            assert warm and cold and warm.individual_seconds==pytest.approx(cold.individual_seconds,abs=1e-6)
+            assert distance(warm.point,cold.point)<1e-4

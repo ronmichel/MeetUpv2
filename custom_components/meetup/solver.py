@@ -504,10 +504,12 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
                 if isfinite(b):seed(u,root.seconds+partial(pieces,ab,1-f,1.,b),k,ab,0.)
         # A previous shortest-path tree remains a collection of real
         # paths. Repair increased tree arcs and changed root seeds; then
-        # propagate decreases. Only finite full-arc graphs share fields.
-        prior=next((x for x in reversed(cache) if x[0]==key and x[1] is not None),None) if src.mode=='car' and not upper else None
+        # propagate decreases, including exact changes to GPS root seeds.
+        prior=next((x for x in reversed(cache) if x[0]==key),None) if not upper else None
+        if prior is None and not upper:
+            prior=next((x for x in reversed(cache) if x[0][0]==src.mode and x[0][2]==src.walking_mps and distance(x[0][1],src.point)<=100.),None)
         changed=()
-        if prior is not None:
+        if prior is not None and costs is not None and prior[1] is not costs:
             pair=(id(prior[1]),id(costs))
             if pair not in changes:
                 changes[pair]=(prior[1],costs,tuple(a for a,(old,new) in enumerate(zip(prior[1],costs)) if old!=new))
@@ -523,15 +525,15 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,preferred=None
             while stack:
                 n=stack.pop();work+=1
                 if cancel and work%256==0:cancel()
-                for a in car.outgoing(n):
-                    v=car.arc_v[a]
+                children=((v,e) for v,e,_ in walk.outgoing(n)) if costs is None else ((car.arc_v[a],a) for a in car.outgoing(n))
+                for v,a in children:
                     if pred[v]==a and v not in invalid:invalid.add(v);stack.append(v)
             for n in invalid:d[n]=inf;pred[n]=-1;seeds.pop(n,None)
             for n in invalid:
-                for a in row(car.node_in_offsets,car.node_in_arcs,n):
-                    u=car.arc_u[a]
+                incoming=((u,e,length/src.walking_mps) for u,e,length in walk.outgoing(n,True)) if costs is None else ((car.arc_u[a],a,costs[a]) for a in row(car.node_in_offsets,car.node_in_arcs,n))
+                for u,a,cost in incoming:
                     if u in invalid:continue
-                    nd=d[u]+costs[a]
+                    nd=d[u]+cost
                     if nd<d[n]:d[n]=nd;pred[n]=a
                 if isfinite(d[n]):heappush(heap,(d[n],n))
             for a in changed:
