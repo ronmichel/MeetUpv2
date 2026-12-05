@@ -1292,7 +1292,7 @@ def fixed_car_batch(network,sources,target,view=None,cancel=None):
     if any(s.mode!='car' or s.walking_mps!=speed for s in sources):raise ValueError('incompatible Car batch')
     overlay=make_overlay(network,sources,target,(view,)*len(sources))
     approach=TargetSnap(overlay,target,cancel)
-    if view is not None:
+    if view is not None and len(network.car.arc_edge)>=20000:
         guided=_guided_fixed_batch(network,sources,target,view,overlay,approach,cancel)
         if guided is not None:return guided
     groups={}
@@ -1302,20 +1302,23 @@ def fixed_car_batch(network,sources,target,view=None,cancel=None):
     cache=getattr(network,'_car_reverse_fields',[])
     network._car_reverse_fields=cache
     out=[inf]*len(sources)
+    base=len(network.car.osm_id)
+    stable=TransferOverlay(network,target.attachments,view.pieces if view else None)
+    mapped={n:stable.locations.get((kind,e,f)) for (kind,e,f),n in overlay.locations.items() if kind=='car' and n>=base}
     for nodes,group in groups.items():
-        # Parking nodes introduced only by a perturbed source are not
-        # interchangeable with target-only nodes; retain the exact overlay.
-        virtual=any(n>=len(network.car.osm_id) for n in nodes)
+        # Target and traffic cuts have stable physical identities even if
+        # unrelated GPS cuts renumber their virtual nodes in this batch.
+        stable_nodes=tuple(sorted(n if n<base else mapped.get(n,-1) if mapped.get(n) is not None else -1 for n in nodes))
+        reusable=-1 not in stable_nodes
         field=None
-        if not virtual:
+        if reusable:
             for goal,v,spd,stops,entry in cache:
-                if goal==target and spd==speed and stops==nodes and (v is view or v is not None and view is not None and v.costs==view.costs and v.pieces==view.pieces):
+                if goal==target and spd==speed and stops==stable_nodes and (v is view or v is not None and view is not None and v.costs==view.costs and v.pieces==view.pieces):
                     field=entry;break
         if field is None:
-            o=overlay if virtual else TransferOverlay(network,target.attachments,view.pieces if view else None)
-            field=_CarReverse(o,target,speed,view,nodes,cancel)
-            if not virtual:
-                cache.append((target,view,speed,nodes,field))
+            field=_CarReverse(stable if reusable else overlay,target,speed,view,stable_nodes if reusable else nodes,cancel)
+            if reusable:
+                cache.append((target,view,speed,stable_nodes,field))
                 if len(cache)>3:cache.pop(0)
         field.approach.cancel=cancel
         times=field.query(tuple(src for _,src in group),cancel)

@@ -494,3 +494,18 @@ def test_walk_only_map_promotes_for_car_and_taxi(tmp_path):
     assert solve(full,(src(full,a,'walking'),),target).seconds==pytest.approx(walk.seconds)
     assert solve(full,(src(full,a,'car'),),target)
     engine.activate(profile='walk');assert engine.network is full
+
+
+def test_fixed_car_reverse_field_reuses_target_cut_after_gps_split_changes():
+    from custom_components.meetup.tile_grid import interpolate
+    from custom_components.meetup.solver import fixed_car_batch
+    points=[xy(0),xy(100),xy(200),xy(300)]
+    n=compile_network(osm(points,[((1,2,3,4),{'maxspeed':'36'})]))
+    g=ConnectorGuard(n);target=prepare_target(n,g,interpolate(points[2],points[3],.65),1.)
+    for f in (.2,.7):
+        sources=tuple(make_source(n,g,interpolate(points[0],points[1],x),'car',1.,1.,0.) for x in (f,f+.1))
+        expected=tuple(solve(n,[s],target,reuse=False).seconds for s in sources)
+        assert fixed_car_batch(n,sources,target)==pytest.approx(expected,abs=1e-6)
+        field=n._car_reverse_fields[0][-1]
+        if f==.2:first=field
+        else:assert field is first

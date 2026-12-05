@@ -196,13 +196,13 @@ class TargetSnap:
         the main forward router to try that point. On failure it supplies
         its already-reached ride states and this same heap resumes.
         """
+        if self.target.meeting_only:
+            return Parking(tuple(sorted(n for n,d in self.direct.items() if d<=EXACT_METERS)),())
         o=self.overlay;c=o.network.car
         roots={o.node(a) for a in source.roots if a.graph=='car'}
         departures={a for n in roots for a in o.car_out(n) if isfinite(o.arc_cost(a,view))}
         main=any(c.gps_components[c.edge_u[a.edge]]==c.main_component_id for a in source.roots if a.graph=='car')
         direct=sorted((d,n) for n,d in self.direct.items())
-        if self.target.meeting_only:
-            return Parking(tuple(sorted(n for n,d in self.direct.items() if d<=EXACT_METERS)),())
         if not departures:
             # Zero-drive egress: a blocked vehicle can leave on foot from
             # its actual snapped position, even on a non-stoppable arc.
@@ -262,10 +262,16 @@ class TargetSnap:
 
 def walking_field(network,target,cancel=None,*,cache=True):
     """Reuse the directed target field independently of moving start cuts."""
-    field=getattr(network,'_walking_target_field',None)
-    if field is None or field.target!=target:
+    fields=getattr(network,'_walking_target_fields',[])
+    field=next((x for x in fields if x.target==target),None)
+    if field is None:
         from .csr_overlay import TransferOverlay
         field=TargetSnap(TransferOverlay(network,target.attachments),target,cancel)
-        if cache:network._walking_target_field=field
+    if cache:
+        if field in fields:fields.remove(field)
+        fields.append(field)
+        capacity=max(1,min(9,240000//max(1,len(network.walk.osm_id))))
+        del fields[:-capacity];network._walking_target_fields=fields
+        network._walking_target_field=field
     field.cancel=cancel
     return field
