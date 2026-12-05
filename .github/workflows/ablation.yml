@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [main, append, profiles, graph-build, prepared, connector, overlay, open-index, snap-cache, geo-cache, projection, dense, dense-repair, dense-cache, resume, reverse, reverse-rank, forward-proof, bound-shortcuts, traffic-memo, traffic-witness, matcher, pbf-cache, disk-batch, overpass, sensitivity, map-scheduling, access, presentation]
+        group: [main, append, profiles, graph-build, prepared, connector, overlay, open-index, snap-cache, geo-cache, projection, dense, dense-repair, dense-cache, resume, warm-witness, fixed-walk, node-dominance, walk-domain, reverse, reverse-rank, forward-proof, bound-shortcuts, traffic-memo, traffic-witness, matcher, pbf-cache, disk-batch, overpass, sensitivity, map-scheduling, access, presentation]
     steps:
       - uses: actions/checkout@v7.0.1
         with:

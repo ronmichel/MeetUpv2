@@ -7,7 +7,6 @@ Native tests detect regressions; timings are paired on the same runner.
 import argparse
 import ast
 import json
-import os
 from pathlib import Path
 import statistics
 import subprocess
@@ -87,7 +86,15 @@ def disable(root,group):
         edit('solver.py','reuse=reuse and capacity>0','reuse=False')
     elif group=='resume':
         edit('solver.py','memo=cache.get(role) if cacheable else None','memo=None')
+    elif group=='warm-witness':
         edit('solver.py',"previous=getattr(network,'_free_witness',None) if warm_static else None",'previous=None')
+    elif group=='fixed-walk':
+        edit('solver.py',"if fixed and all(s.mode=='walking' for s in sources) and _prepared is None and _overlay is None:",'if False:')
+    elif group=='node-dominance':
+        edit('solver.py',"if not fixed and src.mode!='walking' else None for src in sources]","if False else None for src in sources]")
+        edit('solver.py',"if not fixed and src.mode!='walking' else None for src in sources]","if False else None for src in sources]")
+    elif group=='walk-domain':
+        edit('bounds.py','if not fixed:domain=closed_walk_lower(network,index,sources,coverage,free,cancel,horizon=U,domains=domains)','if not fixed:domain=0.')
     elif group=='reverse':
         # Compare actual fixed routing to the reverse batches on the same
         # paid roots, restrictions, and traffic; no changed snap policy.
@@ -127,8 +134,10 @@ def disable(root,group):
     elif group=='access':
         # User-defined access policy is a correctness comparison, not a
         # candidate for automatic removal. Revert compatible OSM rules.
-        for name in ('accessible','blocked_node','directions','car_restriction'):
+        for name in ('accessible','directions','car_restriction'):
             original('csr_graph.py',name)
+        edit('csr_graph.py','def accessible(tags,mode):','DENIED={\'no\',\'private\',\'customers\',\'permit\',\'delivery\',\'agricultural\',\'forestry\'}\n\ndef accessible(tags,mode,side=None):')
+        edit('csr_graph.py',"            f=way_direction(tuple(t.items()),mode=='walk')", "            f=way_direction(tuple(t.items()),mode=='walk') if accessible(t,mode) else 0")
     elif group=='presentation':
         restore('presentation.py');restore('coordinator.py')
     else:raise ValueError(group)
@@ -145,7 +154,8 @@ GROUPS={
     'overlay':('csr_overlay.py',), 'open-index':('bounds.py',), 'snap-cache':('search.py','snapping.py','csr_graph.py'),
     'geo-cache':('bounds.py','search.py','tile_grid.py'), 'projection':('tile_grid.py',),
     'dense':('solver.py','uncertainty.py'), 'dense-repair':('solver.py',), 'dense-cache':('solver.py',),
-    'resume':('solver.py',), 'reverse':('solver.py','zone_approach.py','uncertainty.py'), 'reverse-rank':('solver.py',),
+    'resume':('solver.py',), 'warm-witness':('solver.py',), 'fixed-walk':('solver.py','zone_approach.py'),
+    'node-dominance':('solver.py',), 'walk-domain':('bounds.py',), 'reverse':('solver.py','zone_approach.py','uncertainty.py'), 'reverse-rank':('solver.py',),
     'forward-proof':('bounds.py','solver.py'), 'bound-shortcuts':('bounds.py',),
     'traffic-memo':('traffic/scheduler.py',), 'traffic-witness':('traffic/scheduler.py','search.py'),
     'matcher':('traffic/matching.py','csr_graph.py'), 'pbf-cache':('pbf.py',), 'disk-batch':('tiles.py',),
@@ -178,6 +188,108 @@ def fixture(side,goal):
                             features=features,goal=goal,accuracy=[12.,12.,0. if goal=='fixed' else 12.],requested_route_km=5.))
 
 
+def probes(data,group):
+    """Measure infrastructure on workloads that actually exercise it.
+
+    A preloaded routing fixture alone never reads PBF coverage, downloads a
+    batch, or appends a tile. Report these operations separately from routing.
+    """
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.tile_grid import Coverage,tile_bbox,destination,interpolate,project
+    from custom_components.meetup.connector import ConnectorGuard
+    from custom_components.meetup.prepared import encode,decode,PreparedDisk
+    from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
+    from custom_components.meetup.search import SearchEngine
+    from custom_components.meetup.bounds import OpenIndex,geographic_frontier
+    from custom_components.meetup.snapping import make_source
+    from types import SimpleNamespace
+    raw=data['raw']['elements'];tiles=[(tuple(k),v) for k,v in data['region']['tiles']]
+    times={};checks={}
+    def timed(name,fn):
+        t=time.perf_counter();value=fn();times[name]=time.perf_counter()-t;return value
+    if group in ('main','append','graph-build','prepared','open-index','matcher','geo-cache','snap-cache','connector'):
+        n=timed('compile',lambda:compile_network(raw))
+        coverage=Coverage(frozenset(k for k,_ in tiles))
+        checks['graph']=(len(n.walk.edge_len),len(n.car.arc_edge),n.clean)
+        if group in ('main','prepared'):
+            blob=timed('snapshot_encode',lambda:encode(n,b'x'*32))
+            restored=timed('snapshot_decode',lambda:decode(blob,b'x'*32))
+            checks['snapshot']=(len(restored.walk.edge_len),len(restored.car.arc_edge),len(blob))
+        if group in ('main','open-index','append'):
+            idx=timed('open_index',lambda:OpenIndex.build(n,coverage))
+            checks['open_nodes']=(len(idx.walk),len(idx.car))
+        if group in ('main','append','matcher'):
+            from test_traffic import FakeRun,FakeClient
+            from custom_components.meetup.traffic.matching import Matcher
+            from custom_components.meetup.traffic.mvt import Feature
+            with tempfile.TemporaryDirectory() as td:
+                engine=SearchEngine(TileProvider(TileDisk(td)),PreparedDisk(td))
+                client=FakeClient();run=FakeRun()
+                def expand():
+                    checked=0
+                    for k,raw_tile in tiles:
+                        engine.records[k]=TileRecord(k,tuple(raw_tile),1.,'benchmark')
+                        engine.activate()
+                        if group=='matcher':
+                            m=Matcher.shared(engine.network,client);c=engine.network.car
+                            for a in range(min(128,len(c.arc_edge))):
+                                for key in m.tiles(a):
+                                    if ('vector',key) not in run.snapshot:
+                                        run.snapshot['vector',key]=tuple(Feature((tuple(p),tuple(q)),road,.5,speed,False) for p,q,road,speed in data['region']['features'])
+                                m.observe(a,run);checked+=1
+                    if getattr(engine,'_prepared_dirty',False):engine.prepared.save(engine.records,engine.network)
+                    return len(engine.network.walk.edge_len),len(engine.network.car.arc_edge),checked
+                checks['expansion']=timed('append_and_match' if group=='matcher' else 'tile_expansion',expand)
+        if group in ('main','geo-cache','snap-cache'):
+            guard=ConnectorGuard(n);points=[tuple(p) for p in data['starts']+data['moved']]
+            def snap():return [make_source(n,guard,p,'car',1.4,100.,0.) for _ in range(20) for p in points]
+            sources=timed('snap',snap)
+            checks['snaps']=[(s.roots[0].point,s.roots[0].meters) for s in sources[:len(points)]]
+            if group=='geo-cache':
+                checks['clearance']=timed('clearance',lambda:[coverage.clearance(p) for _ in range(20) for p in points])[:len(points)]
+                scores=timed('geographic_frontier',lambda:[geographic_frontier(tuple(sources[:3]),None,coverage) for _ in range(3)])
+                checks['frontier']=sorted((k,v) for k,v in scores[-1].items())
+        if group=='connector':
+            p=tuple(data['starts'][0]);segments=tuple((destination(p,90.,i*10),destination(destination(p,90.,i*10),0.,30.)) for i in range(1,501))
+            obj=SimpleNamespace(obstacles=segments)
+            guard=timed('connector_build',lambda:ConnectorGuard(obj))
+            checks['connectors']=timed('connector_queries',lambda:[guard.permits(p,destination(p,45.,i*4.)) for i in range(1,201)])
+    elif group=='pbf-cache':
+        from math import sin,cos,pi
+        from custom_components.meetup.pbf import PBFIndex
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)/'sample.osm.pbf';p.touch()
+            ring=[(11.3+2*cos(i*2*pi/1024),48.1+2*sin(i*2*pi/1024)) for i in range(1024)]
+            p.with_name('sample.geojson').write_text(json.dumps(dict(type='Polygon',coordinates=[ring+[ring[0]]])))
+            index=PBFIndex(p,Path(td)/'index.sqlite')
+            boxes=[tile_bbox(k) for k,_ in tiles]
+            checks['coverage']=timed('pbf_coverage',lambda:[index.covers(b) for _ in range(50) for b in boxes])
+    elif group=='disk-batch':
+        with tempfile.TemporaryDirectory() as td:
+            disk=TileDisk(td)
+            # Many existing entries are the workload the batching avoids scanning.
+            for i in range(200):disk.write(TileRecord((3000,i),(),1.,'test'))
+            provider=TileProvider(disk,SimpleNamespace(fetch_batch=lambda keys,**kw:{k:() for k in keys}))
+            calls=[0];old=disk.prune
+            def prune(*args,**kw):calls[0]+=1;return old(*args,**kw)
+            disk.prune=prune
+            keys=tuple(k for k,_ in tiles)
+            checks['written']=len(timed('disk_batch',lambda:provider._remote(keys)))
+            checks['prune_calls']=calls[0]
+    elif group=='overpass':
+        from custom_components.meetup.overpass import slice_tiles
+        result=timed('overpass_slice',lambda:slice_tiles(raw,tuple(k for k,_ in tiles)))
+        checks['sliced']=sorted((k,len(v)) for k,v in result.items())
+    elif group=='projection':
+        from custom_components.meetup.tile_grid import distance
+        a=tuple(data['starts'][0]);pairs=[(destination(a,i%360,100.+i),destination(destination(a,i%360,100.+i),i%360,12.)) for i in range(2000)]
+        points=[interpolate(a,b,.99997) for a,b in pairs]
+        values=timed('projection',lambda:[project(p,a,b) for p,(a,b) in zip(points,pairs)])
+        checks['max_projection_error_m']=max(distance(p,q) for p,(_,q,_) in zip(points,values))
+        checks['projection_errors_over_10um']=sum(d>1e-5 for _,_,d in values)
+    return dict(seconds=times,checks=checks)
+
+
 def worker(root,fixture_file,output,group):
     # Same benchmark harness in both trees; production imports come only
     # from that tree. Use its own compatible HA test stubs.
@@ -185,8 +297,9 @@ def worker(root,fixture_file,output,group):
     import compare_legacy as bench
     bench.ROOT=root
     data=json.loads(fixture_file.read_text())
+    measurements=probes(data,group)
     rows=bench.modern(data,3)
-    output.write_text(json.dumps(rows))
+    output.write_text(json.dumps(dict(rows=rows,probes=measurements)))
 
 
 def archive(ref,path):
@@ -209,7 +322,10 @@ def suite(root,output):
 def compare(group,runs):
     # Pair by mode, traffic, and refresh phase, then use per-case medians.
     def key(r):return tuple(r['modes']),r['traffic'],r['phase']
-    left,right=([dict((key(r),r) for r in trial) for trial in runs[k]] for k in ('head','ablated'))
+    left,right=([dict((key(r),r) for r in trial['rows']) for trial in runs[k]] for k in ('head','ablated'))
+    for name in runs['head'][0]['probes']['seconds']:
+        print('ABLATION_PROBE',json.dumps(dict(group=group,operation=name,head=statistics.median(r['probes']['seconds'][name] for r in runs['head']),ablated=statistics.median(r['probes']['seconds'][name] for r in runs['ablated']))),flush=True)
+    print('ABLATION_CHECKS',json.dumps(dict(group=group,head=runs['head'][0]['probes']['checks'],ablated=runs['ablated'][0]['probes']['checks'])),flush=True)
     for k in left[0]:
         a=[r[k] for r in left];b=[r[k] for r in right]
         if any('error' in r for r in a+b):
