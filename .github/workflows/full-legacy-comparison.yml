@@ -43,6 +43,7 @@ jobs:
           path: |
             ${{ runner.temp }}/legacy.xml
             ${{ runner.temp }}/v2.xml
+            ${{ runner.temp }}/legacy-test-inventory.json
   paired:
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -101,3 +102,4 @@ jobs:
           path: |
             ${{ runner.temp }}/legacy-fixtures.jsonl
             ${{ runner.temp }}/legacy-replay.log
+            ${{ runner.temp }}/legacy-replay-status.json

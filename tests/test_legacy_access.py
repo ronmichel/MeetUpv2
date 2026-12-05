@@ -128,3 +128,16 @@ def test_legacy_blocked_projection_can_use_guarded_endpoint():
     assert safe_walk(n,g,p,150.,nearest_only=True)==candidates[:1]
     source=make_source(n,g,p,'walking',1.,150.)
     assert source.roots[0].seconds==pytest.approx(candidates[0].meters)
+
+
+def test_legacy_disconnected_nearest_start_uses_larger_public_component_for_strict_car():
+    # Original 0332 fixture: short dead-end and longer parallel road.
+    pts=[(48,11),(48,11.000336003298601),(48.00035972814549,11),(48.00035972814549,11.005376052777608)]
+    n=compile_network(osm(pts,[((1,2),{}),((3,4),{'maxspeed':'36'})]))
+    g=ConnectorGuard(n);source=make_source(n,g,pts[0],'car',1.,100.,0.)
+    assert n.car.edge_way[source.roots[0].edge]==101
+    assert source.roots[0].seconds==0
+    assert 39<source.roots[0].meters<41
+    assert distance(source.roots[0].point,pts[2])<1e-3
+    result=solve(n,(source,),prepare_target(n,g,pts[3],100.))
+    assert result and result.seconds==pytest.approx(distance(pts[2],pts[3])/10,abs=1e-4)

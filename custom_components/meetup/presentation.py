@@ -26,11 +26,11 @@ STATUS_OPTIONS=sorted(set(TRAFFIC_ERRORS.values())|{'optimal_model','within_tole
 def schedule(data,stationary,previous=None,now=None):
     data={k:v for k,v in data.items() if k not in ('schedule_reference_timestamp','meeting_timestamp','departure_timestamps')}
     times=data.get('individual_seconds');n=len(stationary)
-    if times is None or len(times)!=n or any(not isfinite(t) for t in times):return {**data,'departure_statuses':[None]*n,'departure_delays_seconds':[None]*n}
+    if (data.get('route_available') is False or data.get('status') in {'stationary_conflict','unsupported_geography','waiting_for_sources','waiting_for_gps','gps_changed_recalculating','traffic_route_unavailable','search_area_exhausted','no_common_path'} or not isinstance(times,(list,tuple)) or not n or len(times)!=n or any(type(t) not in (int,float) or not isfinite(t) or t<0 for t in times)):return {**data,'departure_statuses':[None]*n,'departure_delays_seconds':[None]*n}
     U=max(times);delays=[None if s else max(0.,U-t) for s,t in zip(stationary,times)]
     statuses=['stationary' if s else 'already_together' if data.get('status')=='co_located' else 'leave_now' if d<=60 else 'wait' for s,d in zip(stationary,delays)]
     out={**data,'departure_statuses':statuses,'departure_delays_seconds':[0 if x=='leave_now' or x=='already_together' else d for x,d in zip(statuses,delays)]}
-    if U<=60:return out
+    if U<=60 or data.get('status')=='co_located':return out
     now=now or datetime.now(timezone.utc);reference=now
     if previous and previous.get('individual_seconds')==times and previous.get('latitude')==data.get('latitude') and previous.get('longitude')==data.get('longitude'):
         try:

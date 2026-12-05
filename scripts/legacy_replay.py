@@ -205,11 +205,11 @@ def replay(path):
     from custom_components.meetup.solver import solve
     from custom_components.meetup.zone_approach import prepare_target
     from custom_components.meetup.tile_grid import distance
-    counts=Counter();passed=set();different=set()
+    counts=Counter();passed=set();different=set();by_test=defaultdict(Counter)
     for line in Path(path).read_text().splitlines():
         row=json.loads(line)
         if row.get('reason'):
-            counts['not_comparable:'+row['reason']]+=1;continue
+            key='not_comparable:'+row['reason'];counts[key]+=1;by_test[row['test']][key]+=1;continue
         fixture=row['fixture'];n=compile_network(fixture['elements']);guard=ConnectorGuard(n)
         sources=[];goal=None;expected=row['expected'];actual=None;result=None
         try:
@@ -234,8 +234,22 @@ def replay(path):
             if model is not None and exact:
                 equal=same(actual,model if isfinite(model) else None)
                 adapted=equal and not same(actual,expected)
+            elif not equal and expected is None and result and row['test'].endswith('::test_disconnected_nearest_start_recovers_and_pays_walk') and len(sources)==1:
+                # The original fixture has two disconnected parallel residential
+                # segments. Independently check the longer-component choice and
+                # the cost of the full segment; the native regression checks
+                # the free snap and its actual geometry.
+                ways=[e for e in fixture['elements'] if e['type']=='way']
+                nodes={e['id']:(e['lat'],e['lon']) for e in fixture['elements'] if e['type']=='node'}
+                if len(ways)==2 and all(len(w['nodes'])==2 for w in ways) and not set(ways[0]['nodes'])&set(ways[1]['nodes']):
+                    lengths=[distance(*(nodes[i] for i in w['nodes'])) for w in ways]
+                    j=max(range(2),key=lengths.__getitem__);w=ways[j];a,b=(nodes[i] for i in w['nodes'])
+                    origin=tuple(fixture['points'][0]);target=tuple(fixture['points'][-1]);root=sources[0].roots[0]
+                    if target==b and origin in [nodes[i] for i in ways[1-j]['nodes']] and distance(origin,a)<=fixture['radius'] and root.seconds==0 and distance(root.point,a)<1e-3:
+                        equal=same(actual,lengths[j]/(float(w['tags'].get('maxspeed','30'))/3.6))
+                        adapted=equal
             elif not equal and expected is None and result and any(step[0]=='walk' for route in result.routes for step in route.steps):
-                counts['model_difference:fixed Car egress (complex fixture)']+=1
+                counts['model_difference:fixed Car egress (complex fixture)']+=1;by_test[row['test']]['model_difference:fixed Car egress (complex fixture)']+=1
                 print('REPLAY_MODEL_DIFFERENCE',json.dumps(dict(test=row['test'],expected=expected,actual=actual,
                       reason='old unreachable car destination, new walking egress; complex fixture requires native oracle')),flush=True)
                 continue
@@ -243,11 +257,12 @@ def replay(path):
         if result:
             equal=equal and all(isfinite(route.seconds) and (not route.steps or distance(route.steps[-1][2],result.point)<1e-3) for route in result.routes)
         if equal:
-            counts['adapted' if adapted else 'passed']+=1;passed.add(row['test'])
+            key='adapted' if adapted else 'passed';counts[key]+=1;by_test[row['test']][key]+=1;passed.add(row['test'])
         else:
-            counts['different']+=1;different.add(row['test'])
+            counts['different']+=1;by_test[row['test']]['different']+=1;different.add(row['test'])
             print('REPLAY_DIFFERENCE',json.dumps(dict(test=row['test'],kind=row['kind'],expected=expected,actual=actual,
                    modes=fixture['modes'],points=fixture['points'],radius=fixture['radius'],elements=fixture['elements'] if len(fixture['elements'])<=100 else 'large fixture')),flush=True)
+    Path(path).with_name('legacy-replay-status.json').write_text(json.dumps(by_test,indent=2,sort_keys=True)+'\n')
     print('REPLAY_SUMMARY',json.dumps(dict(counts=counts,passed_tests=len(passed-different),different_tests=sorted(different))),flush=True)
     # Until every discovered discrepancy is triaged, show it explicitly
     # rather than treating a difference as a passing native regression.
