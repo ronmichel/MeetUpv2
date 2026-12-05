@@ -82,7 +82,8 @@ def decode(blob,key):
     w=WalkCSR(**groups['walk']);c=CarCSR(**groups['car']);_validate(w,c,m)
     shared=m.pop('shared_index',False)
     wi=SpatialIndex.restore(w,groups['walk_index'])
-    ci=SpatialIndex.restore(c,groups['walk_index'] if shared else groups['car_index'])
+    if shared and (len(c.edge_len)!=len(w.edge_len) or any(e!=j for e,j in enumerate(m['car_to_walk_edge']))):raise ValueError('bad shared spatial index')
+    ci=wi.shared(c) if shared else SpatialIndex.restore(c,groups['car_index'])
     return CSRNetwork(w,c,**m,walk_index=wi,car_index=ci)
 
 
