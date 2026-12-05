@@ -1,5 +1,5 @@
 """Deterministic paid connectors and strict-car GPS correction; no branch ledger."""
-from dataclasses import dataclass
+from dataclasses import dataclass,replace
 from .csr_graph import STOP,GPS,FWD,BWD,row
 from .tile_grid import distance,strictly_covered
 
@@ -30,40 +30,48 @@ class SnapError(ValueError):
     pass
 
 
+def _attachments(network,kind,guard,p,radius,cancel,nearest):
+    index=getattr(network,kind+'_index')
+    def accept(e,q):
+        return (kind=='walk' or any(network.car.arc_flags[a]&STOP for a in network.car.arcs(e))) and (guard is None or guard.permits(p,q))
+    if nearest:
+        hit=index.nearest(p,radius,accept,cancel)
+        return [Attachment(kind,*hit,0.)] if hit else []
+    return [Attachment(kind,*hit,0.) for hit in sorted((h for h in index.radius(p,radius,cancel) if accept(h[0],h[2])),key=snap_rank)]
+
+
 def safe_walk(network,guard,p,radius,cancel=None,*,nearest_only=False):
-    if nearest_only:
-        hit=network.walk_index.nearest(p,radius,lambda e,q:guard.permits(p,q),cancel)
-        return [Attachment('walk',*hit,0.)] if hit else []
-    return sorted((Attachment('walk',e,f,q,d,0.) for e,f,q,d in network.walk_index.radius(p,radius,cancel) if guard.permits(p,q)),key=lambda a:(a.meters,a.edge,a.fraction))
+    return _attachments(network,'walk',guard,p,radius,cancel,nearest_only)
 
 
-def safe_stops(network,guard,p,radius,cancel=None):
-    return sorted((Attachment('car',e,f,q,d,0.) for e,f,q,d in network.car_index.radius(p,radius,cancel)
-                   if any(network.car.arc_flags[a]&STOP for a in network.car.arcs(e)) and guard.permits(p,q)),key=lambda a:(a.meters,a.edge,a.fraction))
+def safe_stops(network,guard,p,radius,cancel=None,*,nearest_only=False):
+    return _attachments(network,'car',guard,p,radius,cancel,nearest_only)
+
+
+def snap_rank(hit,previous=None):
+    e,f,q,d=hit
+    return (round(d,2),distance(q,previous),d,e,f) if previous is not None else (d,e,f)
 
 
 def strict_car(network,p,radius,wide,*,cancel=None,previous=None):
-    car=network.car
-    def public(e,q=None):return any(car.arc_flags[a]&GPS for a in car.arcs(e)) and car.gps_components[car.edge_u[e]]>=0
-    def rank(e,f,q,d):return (round(d,2),distance(q,previous),d,e,f) if previous is not None else (d,e,f)
+    car=network.car;index=network.car_index
+    def component(e):return car.gps_components[car.edge_u[e]]
+    def public(e,q=None):return component(e)>=0 and any(car.arc_flags[a]&GPS for a in car.arcs(e))
+    def rank(*hit):return snap_rank(hit,previous)
+    competitors=()
     if len(car.component_lengths)==1:
-        hit=network.car_index.nearest(p,wide,public,cancel,rank=rank,tie=.011 if previous is not None else 0.)
-        if hit is None:raise SnapError('no_public_vehicle_snap')
-        e,f,q,d=hit
-        return Source(p,'car',0.,(Attachment('car',e,f,q,d,0.),),wide if d>radius else radius,(),d>radius)
-    candidates=[]
-    for e,f,q,d in network.car_index.radius(p,wide,cancel):
-        if public(e):candidates.append((car.gps_components[car.edge_u[e]],d,e,f,q))
-    if not candidates:raise SnapError('no_public_vehicle_snap')
-    # Compare discovered public network lengths within the bounded domain,
-    # not distance to the destination or size of the PBF file.
-    c,d,e,f,q=min(candidates,key=lambda x:(-car.component_lengths[x[0]],round(x[1],2) if previous is not None else x[1],distance(x[4],previous) if previous is not None else 0.,x[1],x[2],x[3]))
-    competitors=tuple(sorted({x[0] for x in candidates if x[0]!=c}))
+        hit=index.nearest(p,wide,public,cancel,rank=rank,tie=.011 if previous is not None else 0.)
+    else:
+        # Prefer the longest discovered public component, then the snap rank.
+        candidates=[h for h in index.radius(p,wide,cancel) if public(h[0])]
+        hit=min(candidates,key=lambda h:(-car.component_lengths[component(h[0])],*rank(*h)),default=None)
+        if hit:competitors=tuple(sorted({component(h[0]) for h in candidates}-{component(hit[0])}))
+    if hit is None:raise SnapError('no_public_vehicle_snap')
+    e,f,q,d=hit
     return Source(p,'car',0.,(Attachment('car',e,f,q,d,0.),),wide if d>radius else radius,competitors,d>radius)
 
 
 def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,cancel=None,previous=None):
-    from dataclasses import replace
     if not 1/3.6<=walking_mps<=12/3.6:raise ValueError('walking speed outside 1–12 km/h')
     if radius<0 or car_recovery<0:raise ValueError('negative snap radius')
     if mode=='car':return replace(strict_car(network,p,radius,radius+car_recovery,cancel=cancel,previous=previous),walking_mps=walking_mps)

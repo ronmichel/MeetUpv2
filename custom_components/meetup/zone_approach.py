@@ -4,8 +4,8 @@ from array import array
 from heapq import heappop,heappush
 from math import inf,isfinite,pi
 from .tile_grid import R,SAFETY,strictly_covered
-from .snapping import Attachment,safe_walk,safe_stops,SnapError
-from .csr_graph import STOP
+from .snapping import safe_walk,safe_stops,SnapError
+from .csr_graph import FWD,BWD
 
 TIE_METERS=.5
 
@@ -34,26 +34,20 @@ def prepare_target(network,guard,p,radius,*,zone=False,recovery=500.,cancel=None
     fallback=False
     if not foot and len(network.walk.edge_len):
         # The rare last resort scans the loaded graph, never the PBF extent.
-        r=min(pi*R,max(1.,2*used))
+        r=min(pi*R,max(1.,2*used)) if taxi else pi*R
         while not foot:
             if cancel:cancel()
             foot=safe_walk(network,guard,p,r,cancel,nearest_only=not taxi)
             if r>=pi*R:break
             r=min(pi*R,2*r)
-        if not foot:
-            foot=sorted((Attachment('walk',e,f,q,d,0.) for e,f,q,d in network.walk_index.radius(p,pi*R,cancel)),key=lambda a:(a.meters,a.edge,a.fraction))
+        if not foot:foot=safe_walk(network,None,p,pi*R,cancel,nearest_only=not taxi)
         fallback=bool(foot)
     direct_radius=max(min(radius,25.),foot[0].meters) if foot else radius
     direct=tuple(a for a in safe_stops(network,guard,p,direct_radius,cancel)
                  if a.meters<=1e-6 or network.car_to_walk_edge[a.edge]<0)
     if not foot and not direct:
-        direct=tuple(safe_stops(network,guard,p,pi*R,cancel)[:1])
-        if not direct:
-            c=network.car
-            candidates=(Attachment('car',e,f,q,d,0.) for e,f,q,d in network.car_index.radius(p,pi*R,cancel) if any(c.arc_flags[a]&STOP for a in c.arcs(e)))
-            nearest=min(candidates,key=lambda a:(a.meters,a.edge,a.fraction),default=None)
-            direct=(nearest,) if nearest else ()
-        fallback=bool(direct)
+        direct=tuple(safe_stops(network,guard,p,pi*R,cancel,nearest_only=True)
+                     or safe_stops(network,None,p,pi*R,cancel,nearest_only=True))
     if not foot and not direct:raise SnapError('no_target_snap')
     # A car-only map has no walking anchor; use its nearest stop as the
     # last-resort anchor, with the same charged connector.
@@ -126,7 +120,6 @@ class TargetSnap:
             if r>f:
                 l,u=cuts[j-1];d=g.edge_len[e]
                 candidates=[]
-                from .csr_graph import FWD,BWD
                 if g.edge_flags[e]&FWD:candidates.append((n,(r-f)*d))
                 if g.edge_flags[e]&BWD:candidates.append((u,(f-l)*d))
                 return min(((a.seconds+length/speed+self.walk_time(v,speed),v,length) for v,length in candidates),default=(inf,-1,0.))
@@ -264,8 +257,6 @@ class TargetSnap:
         return (clearance>max(target.radius,d)+SAFETY
                 and (parking.walk_meters+TIE_METERS+SAFETY<clearance or all(strictly_covered(p,coverage.keys) for p in parking.checked_walk))
                 and all(strictly_covered(p,coverage.keys) for p in parking.frontier))
-
-
 
 
 def walking_field(network,target,cancel=None,*,cache=True):

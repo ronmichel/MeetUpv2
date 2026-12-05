@@ -214,8 +214,7 @@ def _start_evidence(network,root,matcher,run,probe=None):
 def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,session,client,previous=(),cancel=None,*,cache_only=False,max_requests=20,time_budget=15.,near_radius=100.):
     """A single conditional public-road GPS correction; never charge a walk."""
     from ..csr_graph import GPS
-    from ..snapping import Attachment
-    from ..tile_grid import distance
+    from ..snapping import Attachment,snap_rank
     mark('traffic_start_recovery')
     matcher=Matcher.shared(network,client);out=list(sources);changed=[]
     c=network.car
@@ -241,8 +240,7 @@ def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,sessi
         if _start_evidence(network,root,matcher,session.run,probe)!='blocked':continue
         component=c.gps_components[c.edge_u[root.edge]]
         prior=previous[i] if previous else None
-        candidates=sorted(network.car_index.radius(src.point,min(acc,recovery),cancel),
-            key=lambda x:(round(x[3],2) if prior is not None else x[3],distance(x[2],prior) if prior is not None else 0.,x[3],x[0],x[1]))
+        candidates=sorted(network.car_index.radius(src.point,min(acc,recovery),cancel),key=lambda h:snap_rank(h,prior))
         for e,f,p,d in candidates:
             if cancel:cancel()
             if c.gps_components[c.edge_u[e]]!=component or not any(c.arc_flags[a]&GPS for a in c.arcs(e)):continue
