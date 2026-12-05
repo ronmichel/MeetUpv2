@@ -114,8 +114,10 @@ def test_dense_finite_piecewise_traffic_and_preferred_point(seed):
         if route.steps:assert distance(route.steps[-1][2],actual.point)<1e-5
     goal=exact_target(n,g,actual.point)
     wanted=solve(n,sources,goal,cost_views=views,geometric=False,use_grid=False,reuse=False)
-    held=_simple_free(n,sources,views,None,None,True,preferred=goal)
+    held=solve(n,sources,goal,cost_views=views,max_seconds=actual.seconds+1e-4,use_potential=False)
     assert held and wanted and held.seconds==pytest.approx(wanted.seconds,abs=2e-5)
+    assert held.seconds==pytest.approx(actual.seconds,abs=2e-5)
+    assert solve(n,sources,goal,cost_views=views,max_seconds=max(0.,wanted.seconds-1e-3),use_potential=False) is None
 
 
 @pytest.mark.parametrize('seed',range(20))
