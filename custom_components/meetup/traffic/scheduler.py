@@ -76,7 +76,9 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
     def observe(arcs):
         if not arcs:return
         mark('traffic_match')
-        for a in arcs:observations[a]=matcher.observe(a,run)
+        for a in arcs:
+            if cancel:cancel()
+            observations[a]=matcher.observe(a,run)
     def zero_stop(result):
         return bool(result and target is None and any(f and not r.arcs and evidence(src,r) for f,src,r in zip(flags,sources,result.routes)))
     def finite_domain(v):
@@ -85,7 +87,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         v=next((v for v in vs if v is not None),None)
         if v is None:return True
         if v.faster or v.kind=='upper' and (zero_stop(static) or any(f and r.arcs and not network.car.arc_flags[r.arcs[-1]]&STOP for f,r in zip(flags,static.routes))):return False
-        if strict_fixed and not finite_domain(v):return False
+        if (strict_fixed or v.kind!='upper') and not finite_domain(v):return False
         return all(v.costs[a]==network.car.arc_base_time[a] and
                    all(rate==v.costs[a] for _,_,rate in v.pieces.get(a,())) for a in static_arcs)
     def verified_route(result,nominal,pessimistic):
@@ -256,16 +258,13 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
     # Even at the fetch deadline, a returned route must have been checked
     # against all pinned evidence. Unknown tiles remain free-flow estimates;
     # do not accidentally ignore a pinned closure on a newly chosen arc.
-    for _ in range(8):
-        if cancel:cancel()
-        unseen=arcs_of(nominal)-observations.keys()
-        if not unseen:break
+    # Each iteration observes at least one new arc of the finite graph.
+    # Do not impose an optional work cap on mandatory route validation.
+    while unseen:=arcs_of(nominal)-observations.keys():
         observe(unseen)
         lower,nominal,upper,nominal_views=solve_views()
     if cancel:cancel()
-    if arcs_of(nominal)-observations.keys():
-        nominal=None;reason='traffic_validation_limit'
-    elif timed_out:reason='time_limit'
+    if timed_out:reason='time_limit'
     incomplete=bool(nominal and any(f and not view.complete(evidence(src,r)) for f,src,view,r in zip(flags,sources,nominal_views,nominal.routes)))
     # A verified alternative within the requested gap is preferable to a
     # slightly shorter nominal route whose traffic is still unknown.

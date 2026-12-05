@@ -139,7 +139,8 @@ def test_connected_closure_spill_does_not_close_next_edge():
     assert second.state=='unmonitored'
 
 
-def test_pinned_traffic_closure_reopens_geographic_search(tmp_path):
+@pytest.mark.parametrize('expired',[False,True])
+def test_pinned_traffic_closure_reopens_geographic_search(tmp_path,monkeypatch,expired):
     from custom_components.meetup.tile_grid import tile_bbox,point_tile,destination
     from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
     from custom_components.meetup.prepared import PreparedDisk
@@ -172,6 +173,15 @@ def test_pinned_traffic_closure_reopens_geographic_search(tmp_path):
             self.fetched.append((kind,key))
             return super().fetch(run,kind,key,**kwargs)
     client=Client()
+    if expired:
+        from custom_components.meetup.traffic import scheduler
+        clock=[0.];monkeypatch.setattr(scheduler,'monotonic',lambda:clock[0])
+        original=Matcher.observe
+        def observe(self,arc,run):
+            value=original(self,arc,run)
+            if value.state=='closed' or any(nom==inf for _,_,_,nom,_ in value.pieces):clock[0]=16.
+            return value
+        monkeypatch.setattr(Matcher,'observe',observe)
     engine=SearchEngine(TileProvider(disk),PreparedDisk(tmp_path),client)
     result=engine.calculate(positions,[True,True],radius=5.,car_recovery=0,tolerance=.1,max_extensions=8)
     assert result['route_available'],result

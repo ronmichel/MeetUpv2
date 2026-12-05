@@ -261,7 +261,7 @@ class SearchEngine:
                 mark('traffic_routing')
                 traffic=evaluate(self.network,sources,target,enabled,self.client,static=result,tolerance=tolerance,
                     session=session,cache_only=cache_only or traffic_cache_only,cancel=cancel,coverage=coverage)
-                if traffic.reason!='time_limit' and (traffic.nominal is None or any(f and s.mode=='car' and not r.arcs for f,s,r in zip(enabled,sources,traffic.nominal.routes))):
+                if traffic.nominal is None or traffic.reason!='time_limit' and any(f and s.mode=='car' and not r.arcs for f,s,r in zip(enabled,sources,traffic.nominal.routes)):
                     evidence_count=len(session.run.snapshot)
                     recovered,changed=recover_blocked(self.network,sources,target,enabled,tuple(positions[i].accuracy for i in mobile),car_recovery,traffic,session,self.client,previous,cancel,cache_only=cache_only or traffic_cache_only,near_radius=radius)
                     # No Cartesian recovery search. Compare the single
@@ -272,7 +272,7 @@ class SearchEngine:
                     trials=(changed,) if changed and traffic.nominal is None else tuple((i,) for i in changed)
                     for trial in trials:
                         candidate=tuple(recovered[i] if i in trial else src for i,src in enumerate(sources))
-                        try:alternative=solve(self.network,candidate,target,cancel=lambda:session.check(cancel),coverage=coverage)
+                        try:alternative=solve(self.network,candidate,target,cancel=cancel if traffic.nominal is None else lambda:session.check(cancel),coverage=coverage)
                         except TrafficTimeLimit:
                             if traffic.reason!='local_within_tolerance':traffic=replace(traffic,reason='time_limit')
                             break
@@ -307,7 +307,7 @@ class SearchEngine:
                 meta.update(conditional_map_within_tolerance=certified,within_tolerance=certified,optimality_gap_seconds=None,
                     proof_scope=('conditional_stable_snap_traffic_restriction_model' if self.network.issues else 'conditional_stable_snap_traffic') if certified else 'physical_lower_only')
                 if recovered_traffic:meta['proof_scope']='traffic_gps_recovery_assumed'
-                if traffic.reason=='time_limit':break
+                if result and traffic.reason=='time_limit':break
                 if result and not mandatory and outside_ok:
                     pending=False;reason='traffic_map_bound';break
                 if static_ready and result and meta.get('target_snap_sealed',True) and not traffic.incomplete and traffic.reason=='unobserved_or_ambiguous_path':
