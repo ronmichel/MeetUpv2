@@ -38,3 +38,32 @@ def test_pruned_and_unpruned_two_phase_equal(seed):
     x=solve(n,sources,t);y=solve(n,sources,t,geometric=False,use_grid=False)
     assert (x is None)==(y is None)
     if x:assert x.seconds==pytest.approx(y.seconds,abs=1e-6) and x.point==t.point
+
+
+@pytest.mark.parametrize('seed',range(20))
+def test_dense_independent_source_fields_match_arc_solver(seed):
+    from custom_components.meetup.solver import _simple_free
+    from custom_components.meetup.tile_grid import interpolate
+    rng=random.Random(seed+8100);side=5;points=[xy(j*100,i*100) for i in range(side) for j in range(side)]
+    ways=[]
+    for i in range(side):
+        for j in range(side):
+            a=i*side+j+1
+            for b in ([a+1] if j+1<side else [])+([a+side] if i+1<side else []):
+                ways.append(((a,b),{'oneway':rng.choice(('yes','-1','no')),'oneway:foot':rng.choice(('yes','-1','no')),'maxspeed':str(rng.choice((15,30,60)))}))
+    data=osm(points,ways);n=compile_network(data);g=ConnectorGuard(n)
+    count=rng.choice((2,3,4));modes=[rng.choice(('walking','car')) for _ in range(count)]
+    sources=tuple(make_source(n,g,interpolate(points[a-1],points[b-1],rng.random()),mode,1.4,1.,0.)
+                  for mode,(a,b) in zip(modes,[rng.choice(ways)[0] for _ in range(count)]))
+    assert n.walk.osm_id==n.car.osm_id and n.walk.edge_u==n.car.edge_u and n.walk.edge_v==n.car.edge_v
+    for _ in range(2):
+        got=_simple_free(n,sources,(None,)*count,None,None,True)
+        expected=solve(n,sources,geometric=False,use_grid=False,reuse=False)
+        assert (got is None)==(expected is None)
+        if got:
+            assert got.seconds==pytest.approx(expected.seconds,abs=1e-6)
+            for route in got.routes:
+                if route.steps:assert distance(route.steps[-1][2],got.point)<1e-5
+                assert all(distance(a[2],b[1])<1e-5 for a,b in zip(route.steps,route.steps[1:]))
+        a,b=rng.choice(ways)[0]
+        sources=(make_source(n,g,interpolate(points[a-1],points[b-1],.37),modes[0],1.4,1.,0.),*sources[1:])

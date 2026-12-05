@@ -432,6 +432,179 @@ def _boarding_exceptions(network):
     return network._boarding_exceptions
 
 
+
+def _simple_free(network,sources,views,proof_index,cancel,reuse):
+    """Exact independent node fields on unrestricted, stoppable road graphs.
+
+    Source cuts remain continuous edge functions. Reuse an unchanged source's
+    complete distances after another GPS position moves, without retaining
+    virtual split states or repeating the minimax search for that person.
+    """
+    from .csr_graph import FWD,BWD
+    car=network.car;walk=network.walk;g=walk if any(s.mode=='walking' for s in sources) else car
+    directions=getattr(car,'_free_directions',None)
+    if directions is None:
+        fwd=array('i',[-1])*len(car.edge_len);bwd=array('i',[-1])*len(car.edge_len)
+        for a,e in enumerate(car.arc_edge):(fwd if car.arc_flags[a]&FWD else bwd)[e]=a
+        directions=car._free_directions=(fwd,bwd)
+    fwd,bwd=directions
+    cache=getattr(network,'_free_fields',[]) if reuse else []
+    fields=[];settled=0
+    def rates(src,costs,e):
+        if src.mode=='walking':
+            d=walk.edge_len[e]/src.walking_mps;flags=walk.edge_flags[e]
+            return ((d if flags&FWD else inf,None),(d if flags&BWD else inf,None))
+        return ((costs[fwd[e]],fwd[e]) if fwd[e]>=0 else (inf,None),
+                (costs[bwd[e]],bwd[e]) if bwd[e]>=0 else (inf,None))
+    cost_vectors={}
+    for src,view in zip(sources,views):
+        if cancel:cancel()
+        costs=None
+        if src.mode=='car':
+            if id(view) not in cost_vectors:
+                costs=car.arc_base_time if view is None else array('d',view.costs)
+                if view is not None:
+                    for a,rows in view.pieces.items():costs[a]=rows[0][2]
+                cost_vectors[id(view)]=costs
+            costs=cost_vectors[id(view)]
+        key=(src.mode,src.point,src.walking_mps,src.roots)
+        hit=next((x for x in cache if x[0]==key and (x[1] is costs or x[1]==costs)),None)
+        if hit is not None:fields.append(hit);continue
+        d=array('d',[inf])*len(g.osm_id);pred=array('i',[-1])*len(d);seeds={};roots=defaultdict(list);heap=[]
+        def seed(n,t,k,arc,f):
+            if t<d[n]:d[n]=t;seeds[n]=(k,arc,f);heappush(heap,(t,n))
+        for k,root in enumerate(src.roots):
+            e=root.edge;f=root.fraction;u,v=g.endpoints(e);roots[e].append((k,root))
+            if f==0:seed(u,root.seconds,k,None,0.)
+            elif f==1:seed(v,root.seconds,k,None,1.)
+            else:
+                (a,af),(b,ab)=rates(src,costs,e)
+                if isfinite(a):seed(v,root.seconds+(1-f)*a,k,af,1.)
+                if isfinite(b):seed(u,root.seconds+f*b,k,ab,0.)
+        while heap:
+            t,n=heappop(heap)
+            if t!=d[n]:continue
+            settled+=1
+            if cancel and settled%256==0:cancel()
+            if src.mode=='walking':
+                for v,e,length in walk.outgoing(n):
+                    nd=t+length/src.walking_mps
+                    if nd<d[v]:d[v]=nd;pred[v]=e;heappush(heap,(nd,v))
+            else:
+                for a in car.outgoing(n):
+                    v=car.arc_v[a];nd=t+costs[a]
+                    if nd<d[v]:d[v]=nd;pred[v]=a;heappush(heap,(nd,v))
+        hit=(key,costs,d,pred,seeds,roots);fields.append(hit)
+        if reuse:cache.append(hit);del cache[:-8]
+    if reuse:network._free_fields=cache
+    best=None;U=inf;where=None
+    def accept(times,p,location):
+        nonlocal best,U,where
+        t=max(times);score=(t,sum(times),p)
+        if t<=U+EPS and (best is None or t<U-EPS or abs(t-U)<=EPS and score[1:]<best[1:]):
+            best=score;U=t;where=(tuple(times),location)
+    for n,times in enumerate(zip(*(x[2] for x in fields))):
+        if cancel and n%512==0:cancel()
+        if max(times)<=U+EPS and all(isfinite(t) for t in times):accept(times,g.point(n),n)
+    for e,(u,v,length) in enumerate(zip(g.edge_u,g.edge_v,g.edge_len)):
+        if cancel and e%256==0:cancel()
+        # A continuous arrival cannot precede both endpoints and all
+        # on-edge roots. This rejects nearly all irrelevant regional edges.
+        if any(min(field[2][u],field[2][v],min((a.seconds for _,a in field[5].get(e,())),default=inf))>U+EPS
+               for field in fields):continue
+        cuts=sorted({0.,1.}|{a.fraction for field in fields for _,a in field[5].get(e,())})
+        edge_rates=[rates(src,field[1],e) for src,field in zip(sources,fields)]
+        for l,r in zip(cuts,cuts[1:]):
+            groups=[]
+            for field,((a,af),(b,ab)) in zip(fields,edge_rates):
+                d=field[2];rows=[]
+                if isfinite(a):
+                    rows.append(min([(d[u],a,u,0.,af)]+[(root.seconds-root.fraction*a,a,-k-1,root.fraction,af) for k,root in field[5].get(e,()) if root.fraction<=l],key=lambda x:x[0]))
+                if isfinite(b):
+                    rows.append(min([(d[v]+b,-b,v,1.,ab)]+[(root.seconds+root.fraction*b,-b,-k-1,root.fraction,ab) for k,root in field[5].get(e,()) if root.fraction>=r],key=lambda x:x[0]))
+                rows=[x for x in rows if isfinite(x[0])]
+                if not rows or min(min(x[0]+x[1]*l,x[0]+x[1]*r) for x in rows)>U+EPS:break
+                groups.append(rows)
+            if len(groups)!=len(sources):continue
+            fractions={l,r}
+            for a,b in combinations([x for rows in groups for x in rows],2):
+                if a[1]==b[1]:continue
+                f=(b[0]-a[0])/(a[1]-b[1])
+                if l<f<r:fractions.add(f)
+            for f in fractions:
+                chosen=tuple(min(rows,key=lambda x:x[0]+x[1]*f) for rows in groups)
+                times=tuple(x[0]+x[1]*f for x in chosen)
+                if max(times)<=U+EPS:
+                    accept(times,interpolate(g.point(u),g.point(v),f),(e,f,chosen))
+    if best is None:return None
+    times,location=where;point=best[2];routes=[]
+    for i,(src,field) in enumerate(zip(sources,fields)):
+        _,_,d,pred,seeds,_=field;mode='walk' if src.mode=='walking' else 'car'
+        def prefix(k):
+            root=src.roots[k]
+            return [('gps' if mode=='car' else 'walk',src.point,root.point,root.meters,None)] if root.meters>0 else []
+        def trace(n):
+            steps=[]
+            while pred[n]>=0:
+                a=pred[n]
+                if mode=='car':u=car.arc_u[a];length=car.arc_len[a];arc=a
+                else:
+                    u=walk.edge_v[a] if walk.edge_u[a]==n else walk.edge_u[a];length=walk.edge_len[a];arc=None
+                steps.append((mode,g.point(u),g.point(n),length,arc));n=u
+            k,arc,f=seeds[n];root=src.roots[k];out=prefix(k)
+            if f!=root.fraction:out.append((mode,root.point,g.point(n),g.edge_len[root.edge]*abs(f-root.fraction),arc))
+            out.extend(reversed(steps));return out
+        if isinstance(location,int):steps=trace(location)
+        else:
+            e,f,chosen=location;_,_,ref,start,arc=chosen[i]
+            steps=trace(ref) if ref>=0 else prefix(-ref-1)
+            if f!=start:
+                a=interpolate(g.point(g.edge_u[e]),g.point(g.edge_v[e]),start) if ref>=0 else src.roots[-ref-1].point
+                steps.append((mode,a,point,g.edge_len[e]*abs(f-start),arc))
+        routes.append(Route(times[i],tuple(steps)))
+    empty=(None,)*len(sources);forward=()
+    if proof_index is not None and (proof_index.walk or proof_index.car):
+        caps=speed_caps(sources);values=[];prefixes=[]
+        for i,(src,field) in enumerate(zip(sources,fields)):
+            first={};opened=proof_index.walk if src.mode=='walking' else proof_index.car
+            if src.mode=='car' and (views[i] is not None or car.unrestricted or network.issues):
+                values.append(None)
+            else:
+                lower=U if opened else inf
+                for n in opened:
+                    t=field[2][n]
+                    if t>=U:continue
+                    p=g.point(n);f=_meeting_exit(sources,caps,i,t,p);lower=min(lower,f)
+                    if f<U:first[p]=min(first.get(p,inf),t)
+                values.append(lower)
+            prefixes.append((routes[i].seconds,tuple(first.items()),()))
+        forward=(weakref(network),tuple(sources),proof_index,None,U,tuple(prefixes),tuple(values))
+    return Result(point,tuple(routes),settled,0,None,empty,empty,forward=forward)
+
+
+def _simple_free_eligible(network,sources,views):
+    # The dense fast path is worthwhile only on regional, not local queries.
+    # No restriction, non-stoppable arrival, Taxi transfer or interval split
+    # is approximated: these remain with the existing arc-state solver.
+    modes={s.mode for s in sources}
+    if 'taxi' in modes:return False
+    w,c=network.walk,network.car;g=w if 'walking' in modes else c
+    if len(g.edge_len)<5000:return False
+    span=max((distance(a.point,b.point) for a,b in combinations(sources,2)),default=0.)
+    if span<3000:return False
+    extent=distance((min(g.lat),min(g.lon)),(max(g.lat),max(g.lon)))
+    if span<extent*.25:return False
+    if 'car' not in modes:return True
+    if any(v is not None and (v.kind=='upper' and v.enabled or any(not isfinite(t) for t in v.costs) or
+           any(len(rows)!=1 or rows[0][0]!=0. or rows[0][1]!=1. or not isfinite(rows[0][2]) for rows in v.pieces.values())) for v in views):return False
+    allowed=getattr(c,'_simple_free',None)
+    if allowed is None:
+        from .csr_graph import STOP
+        allowed=c._simple_free=all(f&STOP and c.turn_offsets[a+1]-c.turn_offsets[a]==c.node_out_offsets[n+1]-c.node_out_offsets[n]
+                                  for a,(f,n) in enumerate(zip(c.arc_flags,c.arc_v)))
+    return allowed and (len(modes)==1 or w.osm_id==c.osm_id and w.edge_u==c.edge_u and w.edge_v==c.edge_v)
+
+
 def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=True,geometric=True,use_potential=None,_prepared=None,coverage=None,parking_reference=None,_weights=None,group_tolerance=0.,_overlay=None,proof_index=None,_proof_boarding=False,max_seconds=inf,reuse=True):
     """Exact on the compiled finite transfer topology; no geographic claim."""
     if not sources:raise ValueError('no mobile sources')
@@ -493,6 +666,8 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             steps.extend(field.walk_path(n));routes.append(Route(t,tuple(steps)))
         empty=(None,)*len(sources)
         return Result(target.point,tuple(routes),0,0,None,empty,empty)
+    if not fixed and not _proof_boarding and _weights is None and _overlay is None and not isfinite(max_seconds) and geometric and use_grid and _simple_free_eligible(network,sources,views):
+        return _simple_free(network,sources,views,proof_index,cancel,reuse)
     weights=_weights or (1,)*len(sources)
     if _prepared is not None:
         if not fixed:raise ValueError('prepared approach requires fixed target')
