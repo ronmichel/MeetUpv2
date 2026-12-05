@@ -234,7 +234,7 @@ class SearchEngine:
             static_ready=bool(result and not mandatory and meta.get('conditional_map_within_tolerance'))
             terminal=not candidates or remaining<=0 or blocked or monotonic()>=expansion_deadline
             traffic=None;views=None;recovered_traffic=()
-            if session is not None and result and (static_ready or terminal):
+            if session is not None and result and (not mandatory or terminal):
                 mark('traffic_routing')
                 traffic=evaluate(self.network,sources,target,enabled,self.client,static=result,tolerance=tolerance,
                     session=session,cache_only=cache_only or traffic_cache_only,cancel=cancel,coverage=coverage)
