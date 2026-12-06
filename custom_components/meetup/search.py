@@ -144,13 +144,14 @@ class SearchEngine:
         def route():
             failed.clear()
             return solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance,proof_index=self.open_index,
-                         _failed_car=failed if any(s.mode=='car' for s in sources) else None)
+                         _failed_car=failed if target or any(s.mode=='car' for s in sources) else None)
         result=route()
         if result is None:
             # Add independent roots rather than replace them in a joint
             # branch ledger. A sealed normal component remains admissible.
             changed=list(sources)
             for i,src in enumerate(sources):
+                if target and failed and i not in failed:continue
                 foot=next((a for a in src.roots if a.graph=='walk'),None)
                 if src.mode=='taxi' or foot is None or coverage.clearance(src.point)<=radius+SAFETY:continue
                 alternatives=recovery_walk_roots(self.network,self.guard,foot,src.point,radius,coverage,cancel)
@@ -170,6 +171,7 @@ class SearchEngine:
             if result is not None:break
             changed=list(sources)
             for i,src in enumerate(sources):
+                if target and failed and i not in failed:continue
                 p=positions[mobile[i]]
                 if src.mode!='car':
                     if stage in (0,3) or stage==4 and coverage.clearance(src.point)>max(radius,recovery)+SAFETY:
@@ -196,6 +198,7 @@ class SearchEngine:
             if result is not None:break
             changed=list(sources)
             for i,src in enumerate(sources):
+                if target and failed and i not in failed:continue
                 if src.mode=='car':
                     c=self.network.car
                     components={c.gps_components[c.edge_u[a.edge]] for a in src.roots}

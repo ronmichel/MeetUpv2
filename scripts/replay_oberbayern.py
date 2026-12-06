@@ -3,6 +3,7 @@ import argparse
 from collections import Counter
 import json
 from pathlib import Path
+from time import monotonic
 from unittest.mock import patch
 from cleanup_ablation import bench,compile_network
 from custom_components.meetup import search
@@ -72,10 +73,13 @@ def replay(index,fixture,area):
         attempts.append(row);print('REPLAY_STATIC',json.dumps(row),flush=True)
         return src,target,result
     def traced_solve(network,sources,target=None,**kw):
+        start=monotonic()
+        traced=kw.get('_failed_car') is not None or not target or len(sources)==1
+        if traced:print('REPLAY_SOLVE_START',json.dumps(dict(modes=[s.mode for s in sources],roots=[len(s.roots) for s in sources],fixed=target is not None)),flush=True)
         result=solver(network,sources,target,**kw)
         failed=kw.get('_failed_car') or {}
-        if kw.get('_failed_car') is not None:
-            print('REPLAY_SOLVE',json.dumps(dict(eta=result.seconds if result else None,
+        if traced:
+            print('REPLAY_SOLVE',json.dumps(dict(seconds=monotonic()-start,eta=result.seconds if result else None,
                   roots=[dict(mode=s.mode,count=len(s.roots),roots=[dict(graph=a.graph,point=a.point,meters=a.meters) for a in s.roots[:12]]) for s in sources],
                   failed_car={i:len(v) for i,v in failed.items()})),flush=True)
         return result

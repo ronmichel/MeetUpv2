@@ -405,3 +405,26 @@ def test_far_car_hypothesis_can_recover_to_larger_network(tmp_path,meters):
                          (False,False),cache_only=True,max_area=tile_area(key),max_extensions=0)
     assert out['route_available'] and out['position_assumption_uncertain'],out
     assert not out['within_tolerance']
+
+
+def test_fixed_mixed_routes_are_independent_and_report_only_failed_sources(monkeypatch):
+    from custom_components.meetup import solver
+    from custom_components.meetup.solver import make_overlay
+    from custom_components.meetup.zone_approach import TargetSnap
+    a,b,c,d,e=xy(0),xy(100),xy(200),xy(0,1000),xy(100,1000)
+    n=compile_network(osm([a,b,c,d,e],[((1,2,3),{}),((4,5),{})]))
+    g=ConnectorGuard(n);target=prepare_target(n,g,c,10.,zone=True,taxi=True)
+    sources=tuple(make_source(n,g,p,m,1.4,10.,0.) for p,m in ((a,'car'),(b,'walking'),(a,'taxi')))
+    overlay=make_overlay(n,sources,target,(None,)*3);field=TargetSnap(overlay,target)
+    expected=tuple(solve(n,(src,),target,_prepared=(overlay,field)).seconds for src in sources)
+    calls=[]
+    def traced(*args,**kw):
+        calls.append(len(args[1]));return solve(*args,**kw)
+    monkeypatch.setattr(solver,'solve',traced)
+    result=solve(n,sources,target)
+    assert result and result.individual_seconds==pytest.approx(expected)
+    assert calls==[1,1,1]
+    unreachable=make_source(n,g,d,'walking',1.4,10.,0.)
+    failed={}
+    assert solve(n,(sources[0],unreachable,sources[2]),target,_failed_car=failed) is None
+    assert set(failed)=={1}
