@@ -257,9 +257,7 @@ def legacy_worker(old,side,people,output,regional=False,spacing=140.,scenario=No
                                     routing_seconds=elapsed-timing.get('sensitivity_seconds',0.),**timing))
                     except Exception as exc:
                         rows.append(dict(modes=modes,traffic=traffic,phase=phase,error=repr(exc)))
-                    if data.get('audit_routes') and 'error' not in rows[-1]:
-                        rows[-1].update(real_route_audit(result,positions,engine))
-                    if regional and not data.get('audit_routes') and modes==('car','stationary') and not traffic and 'error' not in rows[-1]:
+                    if regional and modes==('car','stationary') and not traffic and 'error' not in rows[-1]:
                         rows[-1]['car_audit']=car_audit(result,raw['elements'])
                     if regional:print('LEGACY',json.dumps(rows[-1]),flush=True)
     asyncio.run(run())
@@ -413,9 +411,13 @@ def modern(data,people,scenario=None):
                                         routing_seconds=elapsed-timing.get('sensitivity',0.),sensitivity_seconds=timing.get('sensitivity',0.),proof_ready_seconds=timing.get('proof_ready_seconds',elapsed),phases={k:v for k,v in timing.items() if k!='proof_ready_seconds'},solver_work=dict(work)))
                     except Exception as exc:
                         rows.append(dict(modes=modes,traffic=traffic,phase=phase,error=repr(exc)))
-                    if regional and modes==('car','stationary') and not traffic and 'error' not in rows[-1]:
+                    if data.get('audit_routes') and 'error' not in rows[-1]:
+                        rows[-1].update(real_route_audit(result,positions,engine))
+                    if regional and not data.get('audit_routes') and modes==('car','stationary') and not traffic and 'error' not in rows[-1]:
                         elements={(e['type'],e['id']):e for _,part in tiles for e in part}
                         rows[-1]['car_audit']=car_audit(result,elements.values())
+                    if data.get('audit_routes') and 'error' not in rows[-1] and 'route_available' not in rows[-1]:
+                        raise AssertionError('missing real-route audit')
                     if regional:print('MODERN',json.dumps(rows[-1]),flush=True)
     return rows
 

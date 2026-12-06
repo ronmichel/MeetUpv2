@@ -10,6 +10,26 @@ concurrency:
   group: real-osm-stress-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  diagnose-city:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pytest aiohttp
+      - run: |
+          set -euo pipefail
+          base=https://download.geofabrik.de/europe/luxembourg
+          curl --fail --location --retry 5 --retry-all-errors --connect-timeout 20 "$base-latest.osm.pbf" -o "$RUNNER_TEMP/map-latest.osm.pbf"
+          curl --fail --location --retry 5 --retry-all-errors --connect-timeout 20 "$base.poly" -o "$RUNNER_TEMP/map.poly"
+          python -u scripts/real_osm_stress.py --pbf "$RUNNER_TEMP/map-latest.osm.pbf" --scale city --people 3 --diagnose-only --output "$RUNNER_TEMP/diagnosis.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: city-routing-diagnosis
+          path: ${{ runner.temp }}/diagnosis.json
   stress:
     runs-on: ubuntu-latest
     timeout-minutes: 120

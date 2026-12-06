@@ -119,14 +119,92 @@ def phases(data,goal):
     data['region']['goal']=goal;data['audit_routes']=True
 
 
+
+def diagnose_city(pbf,people):
+    """Trace existing directed reachability and parking selection; no model changes."""
+    from custom_components.meetup.solver import make_overlay
+    from custom_components.meetup.ride_adapter import CarTaxiAdapter
+    from custom_components.meetup.zone_approach import TargetSnap
+    reports=[]
+    for goal in ('fixed','free'):
+        data=real_fixture(pbf,'city',goal,people)
+        raw={(e['type'],e['id']):e for _,part in data['region']['tiles'] for e in part}
+        n=compile_network(raw.values());g=ConnectorGuard(n);c=n.car
+        coverage=Coverage(frozenset(k for k,_ in data['region']['tiles']))
+        modes=('car',)*(people-1) if goal=='fixed' else ('walking',)+('car',)*(people-1)
+        sources=tuple(make_source(n,g,p,m,5/3.6,100.,500.,accuracy=12.,walk_recovery=500.)
+                      for p,m in zip(data['starts'],modes))
+        target=prepare_target(n,g,data['starts'][-1],100.) if goal=='fixed' else None
+        overlay=make_overlay(n,sources,target,(None,)*len(sources))
+        field=TargetSnap(overlay,target) if target else None
+        common=None;details=[]
+        for src in sources:
+            root=src.roots[0];node=overlay.node(root);seen=set();stops=set()
+            if src.mode=='car':
+                adapter=CarTaxiAdapter(overlay,None)
+                todo=list(adapter.depart(node,True))
+                if any(c.arc_flags[a]&STOP for a in c.arcs(root.edge)):stops.add(node)
+                while todo:
+                    a=todo.pop()
+                    if a in seen:continue
+                    seen.add(a)
+                    if overlay.stop(a):stops.add(overlay.arc_end(a))
+                    todo.extend(b for b in overlay.turns(a) if b not in seen)
+                terminals={overlay.terminal('car',v) for v in stops}
+                report=dict(mode=src.mode,root_edge=root.edge,root_way=c.edge_way[root.edge],
+                            root_point=root.point,snap_m=root.meters,component=c.gps_components[c.edge_u[root.edge]],
+                            arc_count=len(seen),stop_count=len(stops))
+                if field:
+                    first=field.select(src,coverage=coverage)
+                    exact=field.select(src,coverage=coverage,reachable=seen)
+                    report.update(first_parking=list(first.nodes),first_walk_m=first.walk_meters,
+                                  exact_parking=list(exact.nodes),exact_walk_m=exact.walk_meters,
+                                  first_reachable=bool(stops.intersection(first.nodes)),
+                                  exact_reachable=bool(stops.intersection(exact.nodes)))
+                    result=solve(n,(src,),target,coverage=coverage)
+                    exact_result=solve(n,(src,),target,coverage=coverage,parking_reference=(exact,))
+                    plain=solve(n,(src,),target,coverage=coverage,geometric=False,use_potential=False)
+                    report.update(eta=result.seconds if result else None,exact_eta=exact_result.seconds if exact_result else None,
+                                  plain_eta=plain.seconds if plain else None)
+                    if not result:
+                        # Compare the same existing target anchors, without changing production.
+                        candidates=safe_walk(n,g,target.point,100.)
+                        alternatives=[]
+                        for a in candidates[:12]:
+                            from dataclasses import replace
+                            alternate=replace(target,walk=(a,))
+                            r=solve(n,(src,),alternate,coverage=coverage)
+                            alternatives.append(dict(edge=a.edge,way=n.walk.edge_way[a.edge],meters=a.meters,eta=r.seconds if r else None))
+                        report['alternative_anchors']=alternatives
+            else:
+                todo=[overlay.node(a) for a in src.roots]
+                while todo:
+                    v=todo.pop()
+                    if v in seen:continue
+                    seen.add(v);todo.extend(w for w,*_ in overlay.walk_edges(v) if w not in seen)
+                terminals={('walk',v) for v in seen};report=dict(mode=src.mode,walk_count=len(seen),root_point=root.point)
+            common=terminals if common is None else common&terminals
+            details.append(report)
+        result=solve(n,sources,target,coverage=coverage)
+        plain=solve(n,sources,target,coverage=coverage,geometric=False,use_potential=False,use_grid=False)
+        row=dict(goal=goal,people=people,common_nodes=len(common),eta=result.seconds if result else None,
+                 plain_eta=plain.seconds if plain else None,details=details,points=data['starts'])
+        print('CITY_DIAGNOSIS',json.dumps(row),flush=True);reports.append(row)
+    return reports
+
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--pbf',type=Path,required=True)
     p.add_argument('--scale',choices=('local','city','regional','commute'),required=True)
     p.add_argument('--people',type=int,choices=(2,3,4),required=True)
     p.add_argument('--output',type=Path,required=True)
+    p.add_argument('--diagnose-only',action='store_true')
     a=p.parse_args()
     with a.pbf.open('rb') as f:print('PBF_SHA256',hashlib.file_digest(f,'sha256').hexdigest(),flush=True)
+    if a.diagnose_only:
+        findings=diagnose_city(a.pbf,a.people)
+        a.output.write_text(json.dumps(findings));return
     rows=[];errors=[];findings=[]
     def run_case(data,mode,traffic,goal,acquisition='preloaded'):
         case=dict(goal=goal,modes=mode,traffic=traffic,people=a.people,scale=a.scale,acquisition=acquisition)
