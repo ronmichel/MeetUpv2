@@ -115,12 +115,14 @@ def run(data,modes,traffic,variant,enabled):
     original_eligible=solver._simple_free_eligible
     original_batch=solver.fixed_taxi_batch
     def eligible(network,sources,views):
-        answer=original_eligible(network,sources,views)
         has_car=any(s.mode=='car' for s in sources)
         if has_car:
             stats['car_eligibility_checks']+=1
-            stats['car_eligible']+=int(answer)
-        return answer and (enabled or variant!='dense-car' or not has_car)
+            if not enabled and variant=='dense-car':
+                return False
+        answer=original_eligible(network,sources,views)
+        if has_car:stats['car_eligible']+=int(answer)
+        return answer
     def taxi(network,sources,target,view=None,cancel=None):
         stats['taxi_batches']+=1
         stats['taxi_queries']+=len(sources)
