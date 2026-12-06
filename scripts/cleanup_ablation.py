@@ -46,7 +46,9 @@ def guided_taxi(network,sources,target,view=None,cancel=None):
 
 def diagnose_snap(network,raw,p):
     guard=ConnectorGuard(network)
-    if safe_walk(network,guard,p,100.) or safe_stops(network,guard,p,100.):return
+    walk=safe_walk(network,guard,p,100.);stops=safe_stops(network,guard,p,100.)
+    print('SNAP_DIAGNOSIS',json.dumps(dict(point=p,guarded_walk=len(walk),guarded_stops=len(stops))),flush=True)
+    if walk or stops:return
     nodes={i:(e['lat'],e['lon']) for (kind,i),e in raw.items() if kind=='node'}
     for kind,find in (('walk',safe_walk),('stop',safe_stops)):
         for a in find(network,None,p,100.)[:3]:
@@ -217,6 +219,14 @@ def main():
                 a.output.write_text(json.dumps(results))
     if any('error' in r for entry in results for pair in entry['trials'] for trial in pair.values() for r in trial['rows']):
         raise SystemExit('Benchmark scenario error; do not infer no benefit')
+    if a.pbf and a.scale=='regional':
+        for entry in results:
+            if not any(m=='taxi' for m in entry['case']['modes']):continue
+            for pair in entry['trials']:
+                for trial in pair.values():
+                    rows={r['phase']:r for r in trial['rows']}
+                    if rows['cold']['route_geometry_present'] and not rows['moved']['route_geometry_present']:
+                        raise SystemExit('Regional GPS shift lost previously available route')
 
 
 if __name__=='__main__':main()

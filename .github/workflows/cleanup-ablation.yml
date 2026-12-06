@@ -27,8 +27,8 @@ jobs:
       - if: startsWith(matrix.fixture, 'real-')
         name: Acquire actual Geofabrik OSM map and coverage
         run: |
-          curl --fail --location --retry 3 https://download.geofabrik.de/europe/luxembourg-latest.osm.pbf -o "$RUNNER_TEMP/luxembourg-latest.osm.pbf"
-          curl --fail --location --retry 3 https://download.geofabrik.de/europe/luxembourg.poly -o "$RUNNER_TEMP/luxembourg.poly"
+          curl --fail --location --retry 5 --retry-all-errors --connect-timeout 20 --max-time 180 https://download.geofabrik.de/europe/luxembourg-latest.osm.pbf -o "$RUNNER_TEMP/luxembourg-latest.osm.pbf"
+          curl --fail --location --retry 5 --retry-all-errors --connect-timeout 20 --max-time 180 https://download.geofabrik.de/europe/luxembourg.poly -o "$RUNNER_TEMP/luxembourg.poly"
           sha256sum "$RUNNER_TEMP/luxembourg-latest.osm.pbf"
       - name: Alternate unchanged and ablated routing on the same runner
         env:

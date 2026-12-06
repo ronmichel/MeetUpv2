@@ -172,3 +172,17 @@ def test_map_deadline_preserves_completed_route(tmp_path,monkeypatch):
     out=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),(False,False),
                          radius=10.,cache_only=False,max_area=1500.)
     assert out['route_available'] and not out['within_tolerance'] and out['map_reason']=='map_time_limit',out
+
+
+@pytest.mark.parametrize('mode',['walking','taxi'])
+def test_recovery_does_not_invent_connection_between_islands(tmp_path,mode):
+    from custom_components.meetup.tile_grid import tile_area
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a=destination(center,270.,600.);b=destination(a,0.,50.)
+    c=destination(center,90.,600.);d=destination(c,0.,50.)
+    raw=osm([a,b,c,d],[((1,2),{}),((3,4),{})])
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.records[key]=TileRecord(key,tuple(raw),time.time(),'test')
+    out=engine.calculate((Position(a,mode,1.4,12.),Position(c,'stationary',1.4,0.)),(False,False),
+                         radius=100.,max_area=tile_area(key),cache_only=True)
+    assert not out['route_available'] and not out.get('within_tolerance')

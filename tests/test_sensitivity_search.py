@@ -219,8 +219,11 @@ def test_taxi_does_not_recover_as_occupied_vehicle(tmp_path):
     disk=TileDisk(tmp_path);disk.write(TileRecord(key,tuple(raw),time.time(),'test'))
     engine=SearchEngine(TileProvider(disk),PreparedDisk(tmp_path))
     result=engine.calculate((Position(a,'taxi',1.4,1.),Position(c,'stationary',1.4,0.,True)),[False,False],radius=20.,cache_only=True)
-    assert not result['route_available']
+    # Recovery can reach the residential road, but never board on the
+    # motorway or use a free vehicle GPS correction.
+    assert result['route_available'] and result['estimate'] and result['position_assumption_uncertain']
     assert not result.get('within_tolerance')
+    assert result['travel_seconds']==pytest.approx(100/1.4+20.,abs=.001)
 
 
 def test_open_replacement_walk_component_does_not_invalidate_snap():
