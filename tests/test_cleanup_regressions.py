@@ -266,3 +266,29 @@ def test_expansion_budget_counts_batches_not_tiles(tmp_path,monkeypatch):
     out=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),(False,False),
                          radius=10.,cache_only=True,max_area=tile_area(key)*20,max_extensions=1)
     assert out['route_available'] and len(batches)==1 and len(batches[0])>1
+
+
+@pytest.mark.parametrize('mode',['walking','taxi','car'])
+def test_last_resort_missing_local_road_is_paid_or_explicit_car_assumption(mode):
+    p,q=xy(0),xy(100)
+    n=compile_network(osm([p,q],[((1,2),{})]));g=ConnectorGuard(n)
+    far=destination(p,0.,1200.)
+    src=make_source(n,g,far,mode,1.4,100.,500.,walk_recovery=500.,last_resort=True)
+    assert src.position_assumption_uncertain and src.recovered
+    assert all(a.meters>600 and a.seconds==pytest.approx(0. if mode=='car' else a.meters/1.4) for a in src.roots)
+    assert src.free_radius==0. if mode!='car' else src.free_radius>=1200.-1e-5
+
+
+@pytest.mark.parametrize('mode',['walking','taxi'])
+def test_gps_relaxation_can_fix_existing_but_unreachable_snap(mode):
+    from custom_components.meetup.snapping import relax_source
+    a,b=xy(0),xy(200)
+    c,d=xy(0,20),xy(20,20)
+    p,q=xy(-10,10),xy(30,10)
+    n=compile_network(osm([a,b,c,d,p,q],[((1,2),{}),((3,4),{'highway':'footway'}),((5,6),{'highway':'','barrier':'wall'})]))
+    g=ConnectorGuard(n);src=make_source(n,g,c,mode,1.4,100.,500.)
+    target=prepare_target(n,g,b,1.)
+    assert solve(n,(src,),target) is None
+    recovered=relax_source(n,g,src,100.,500.,25.,0)
+    assert recovered.position_assumption_uncertain and solve(n,(recovered,),target)
+    assert all(a.seconds==pytest.approx(a.meters/1.4) for a in recovered.roots)

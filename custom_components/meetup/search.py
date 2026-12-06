@@ -9,7 +9,7 @@ from .tile_grid import Coverage,SAFETY,R,point_tile,tile_bbox,tile_area,distance
 from .tiles import records_key
 from .csr_graph import compile_network,routing_element
 from .connector import ConnectorGuard
-from .snapping import make_source,strict_car,walking_component,recovery_walk_roots,SnapError
+from .snapping import make_source,strict_car,relax_source,safe_walk,walking_component,recovery_walk_roots,SnapError
 from .zone_approach import prepare_target
 from .solver import solve
 from .bounds import OpenIndex,proof,outside_for_result,sealed_unreachable
@@ -86,7 +86,8 @@ class SearchEngine:
             if memo and memo[0][:-1]==source_key[:-1] and (prev==memo[0][-1] or prev==memo[1].roots[0].point):
                 source=memo[1]
             else:
-                try:source=make_source(self.network,self.guard,p.point,p.mode,p.walking_mps,radius,recovery,cancel=cancel,previous=prev,accuracy=p.accuracy,walk_recovery=recovery)
+                try:source=make_source(self.network,self.guard,p.point,p.mode,p.walking_mps,radius,recovery,cancel=cancel,previous=prev,accuracy=p.accuracy,walk_recovery=recovery,
+                                       last_resort=coverage.clearance(p.point)>(radius+recovery if p.mode=='car' else max(radius,recovery))+SAFETY)
                 except SnapError as exc:exc.slot=i;raise
             self.source_memo[i]=(source_key,source);sources.append(replace(source,group=self.near_groups[i]))
         sources=tuple(sources)
@@ -123,9 +124,33 @@ class SearchEngine:
                 if alternatives:
                     target=replace(target,walk=target.walk+alternatives,recovered=True)
                     result=route()
+        # First try plausible GPS hypotheses for all modes; only then wider
+        # paid access. Reuse the same graph and solver, never Cartesian trials.
+        for stage in range(3):
+            if result is not None:break
+            changed=list(sources)
+            for i,src in enumerate(sources):
+                p=positions[mobile[i]]
+                if src.mode!='car':
+                    if stage==0 or coverage.clearance(src.point)>max(radius,recovery)+SAFETY:
+                        changed[i]=relax_source(self.network,self.guard,src,radius,recovery,p.accuracy,stage,cancel)
+                elif i in failed:
+                    wide=p.accuracy if stage==0 else radius+recovery
+                    if wide is None or wide<=0 or coverage.clearance(src.point)<=wide+SAFETY:continue
+                    try:alt=strict_car(self.network,src.point,radius,wide,cancel=cancel,
+                                       previous=previous[i] if previous else None,excluded=failed[i],tried={a.edge for a in src.roots})
+                    except SnapError:continue
+                    changed[i]=replace(src,roots=src.roots+alt.roots,free_radius=max(src.free_radius,alt.free_radius),
+                                       recovered=True,position_assumption_uncertain=True,group=None)
+            new_target=target
+            if target and stage>0 and coverage.clearance(target.point)>max(radius,target_recovery)+SAFETY:
+                extra=tuple(a for a in safe_walk(self.network,self.guard if stage==1 else None,target.point,max(radius,target_recovery),cancel)
+                            if a not in target.walk)
+                if extra:new_target=replace(target,walk=target.walk+extra,recovered=True,air_fallback=True)
+            if tuple(changed)!=sources or new_target!=target:
+                sources=tuple(changed);target=new_target;result=route()
         while result is None and failed:
-            # Keep prior roots as witnesses; a joint solve replaces Cartesian
-            # snap trials. Only a failed, locally covered Car domain is repaired.
+            # Existing directed labels skip an exhausted vehicle pocket.
             for i,seen in sorted(failed.items(),key=lambda row:len(row[1])):
                 src=sources[i]
                 if coverage.clearance(src.point)<=radius+recovery+SAFETY:continue
@@ -435,7 +460,7 @@ class SearchEngine:
         if session:
             matcher=Matcher.shared(self.network,self.client)
             self.witness_tiles={k for f,r in zip(enabled,result.routes) if f for a in r.arcs for k in matcher.tiles(a)}
-        uncertain=bool(recovered_traffic) or any(s.position_assumption_uncertain for s in sources)
+        uncertain=bool(recovered_traffic) or bool(target and target.air_fallback) or any(s.position_assumption_uncertain for s in sources)
         if uncertain:meta.update(within_tolerance=False,conditional_map_within_tolerance=False,global_certified=False,
                                  conditional_gap_seconds=None,optimality_gap_seconds=None,proof_scope='physical_lower_only')
         data=publish(result,positions,mobile,meta,traffic)
