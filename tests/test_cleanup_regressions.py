@@ -388,16 +388,17 @@ def test_taxi_recovers_paid_access_outside_500m_foot_island(tmp_path):
     assert not out['within_tolerance']
 
 
-def test_far_car_hypothesis_can_recover_to_larger_network(tmp_path):
+@pytest.mark.parametrize('meters',[536.,750.])
+def test_far_car_hypothesis_can_recover_to_larger_network(tmp_path,meters):
     from custom_components.meetup.tile_grid import tile_area
     key=point_tile(xy(0));s,w,n,e=tile_bbox(key);p=((s+n)/2,(w+e)/2)
-    a=destination(p,270.,750.);b=destination(a,0.,40.)
+    a=destination(p,270.,meters);b=destination(a,0.,40.)
     c=destination(p,90.,950.);d=destination(p,90.,1300.)
     raw=osm([a,b,c,d],[((1,2),{}),((3,4),{})])
     net=compile_network(raw);guard=ConnectorGuard(net)
     src=make_source(net,guard,p,'car',1.4,100.,500.,last_resort=True)
     other=make_source(net,guard,d,'car',1.4,100.,500.)
-    assert src.roots[0].meters>600. and solve(net,(src,other)) is None
+    assert src.roots[0].meters==pytest.approx(meters,abs=.01) and solve(net,(src,other)) is None
     engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
     engine.records[key]=TileRecord(key,tuple(raw),time.time(),'test')
     out=engine.calculate((Position(p,'car',1.4,25.),Position(d,'car',1.4,0.)),
