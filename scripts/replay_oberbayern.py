@@ -7,10 +7,10 @@ from unittest.mock import patch
 from cleanup_ablation import bench,compile_network
 from custom_components.meetup import search
 from custom_components.meetup.pbf import PBFIndex
-from custom_components.meetup.csr_graph import GPS,STOP
+from custom_components.meetup.csr_graph import GPS
 from custom_components.meetup.connector import ConnectorGuard
 from custom_components.meetup.snapping import safe_walk,safe_stops
-from custom_components.meetup.tile_grid import Coverage,point_tile,tile_bbox,distance
+from custom_components.meetup.tile_grid import Coverage,point_tile,tile_bbox
 
 
 def local_snap_evidence(index,p,mode):
@@ -44,7 +44,7 @@ def replay(index,fixture,area):
     moved_evidence=local_snap_evidence(index,tuple(moved[c['move_index']]),modes[c['move_index']])
     print('REPLAY_INPUT',json.dumps(dict(case=c,baseline=fixture['baseline'],snap=evidence,moved_snap=moved_evidence)),flush=True)
     data=dict(raw=None,key=point_tile(points[0]),feature=points[:2],starts=points,
-              cold_pbf=str(index.path),audit_routes=True,walking_speeds=c['walking_kmh'],
+              cold_pbf=str(index.pbf),audit_routes=True,walking_speeds=c['walking_kmh'],
               zone_indices=() if zone is None else (zone,),
               position_phases=dict(cold=points,unchanged=points,moved=moved,restored=points),
               region=dict(tiles=[],area=area,goal='fixed' if 'stationary' in modes else 'free',accuracy=c['accuracy_m']))
