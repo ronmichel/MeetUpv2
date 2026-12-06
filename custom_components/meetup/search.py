@@ -372,15 +372,15 @@ class SearchEngine:
             if session is None and result and meta.get('conditional_map_within_tolerance'):
                 pending=False;reason='conditional_map_bound';break
             car=self.network.car;components={c for s in sources for c in s.competitor_components}
-            component_points=set(meta.get('target_frontier',()))
+            component_tiles={point_tile(p) for p in meta.get('target_frontier',())}
             if result is None:
                 components.update(car.gps_components[car.edge_u[a.edge]] for s in sources for a in s.roots if a.graph=='car')
                 if self.open_index.walk:
                     nodes=set()
                     for a in [a for src in sources for a in src.roots if a.graph=='walk']+list(target.walk+target.taxi_walk if target else ()):
                         walking_component(self.network,a,None,cancel=cancel,seen=nodes)
-                    component_points.update(self.network.walk.point(n) for n in nodes.intersection(self.open_index.walk))
-            component_points.update(car.point(n) for n in self.open_index.car if car.gps_components[n] in components)
+                    component_tiles.update(point_tile(self.network.walk.point(n)) for n in nodes.intersection(self.open_index.walk))
+            component_tiles.update(point_tile(car.point(n)) for n in self.open_index.car if car.gps_components[n] in components)
             candidates=[]
             snap_needed=[(not snap_failed or failed_slot is None or i==failed_slot) and coverage.clearance(p.point)<=r+SAFETY
                          for i,(p,r) in enumerate(zip(positions,domains))]
@@ -391,7 +391,7 @@ class SearchEngine:
                 distances=tuple(tile_distance(p.point,k) for p in positions) if k not in scores else None
                 snap=any(need and (distances[i] if distances is not None else tile_distance(p.point,k))<=r+SAFETY for i,(p,r,need) in enumerate(zip(positions,domains,snap_needed)))
                 if snap_failed and not snap:continue
-                repair_distance=min((tile_distance(p,k) for p in component_points),default=inf)
+                repair_distance=min((max(0.,tile_distance(_tile_ball(t)[0],k)-_tile_ball(t)[1]) for t in component_tiles),default=inf)
                 repair_distances[k]=repair_distance
                 repair=k in target_tiles or repair_distance<=SAFETY
                 rank=scores[k] if distances is None else min(distances)
@@ -400,7 +400,7 @@ class SearchEngine:
                     center=_tile_ball(k)[0];d=tuple(distance(p.point,center) for p in positions)
                     rank=min((d[a]+d[b]-span for a,b,span in pairs),default=rank)+.1*max(d)
                 candidates.append((0 if repair else 1 if snap else 2,rank,k))
-            if component_points and candidates:
+            if component_tiles and candidates:
                 nearest=min(repair_distances.values())
                 candidates=[(0 if repair_distances[k]<=nearest+SAFETY else priority,rank,k) for priority,rank,k in candidates]
             def order(row):
