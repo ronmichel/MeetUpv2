@@ -154,6 +154,22 @@ def diagnose_city(pbf,people):
                 report=dict(mode=src.mode,root_edge=root.edge,root_way=c.edge_way[root.edge],
                             root_point=root.point,snap_m=root.meters,component=c.gps_components[c.edge_u[root.edge]],
                             arc_count=len(seen),stop_count=len(stops))
+                if len(seen)<100:
+                    from custom_components.meetup.snapping import snap_rank
+                    from custom_components.meetup.csr_graph import GPS
+                    nearby=sorted((h for h in n.car_index.radius(src.point,600.) if any(c.arc_flags[x]&GPS for x in c.arcs(h[0]))),
+                                  key=lambda h:(-c.component_lengths[c.gps_components[c.edge_u[h[0]]]],*snap_rank(h)))
+                    def arc_info(x):
+                        orig,u,v,*_=overlay.arc(x);way=c.edge_way[c.arc_edge[orig]]
+                        return dict(arc=x,way=way,u=c.osm_id[u] if u<len(c.osm_id) else -1,
+                                    v=c.osm_id[v] if v<len(c.osm_id) else -1,tags=raw['way',way].get('tags',{}),
+                                    turns=list(overlay.turns(x)))
+                    way_ids={c.edge_way[c.arc_edge[overlay.arc(x)[0]]] for x in seen}
+                    print('TRAPPED_CAR',json.dumps(dict(root_fraction=root.fraction,root_way=c.edge_way[root.edge],
+                        arcs=[arc_info(x) for x in sorted(seen)],
+                        relations=[e for (kind,_),e in raw.items() if kind=='relation' and any(m.get('type')=='way' and m['ref'] in way_ids for m in e.get('members',()))],
+                        nearby=[dict(edge=e,way=c.edge_way[e],meters=d,fraction=f,component=c.gps_components[c.edge_u[e]],
+                                     tags=raw['way',c.edge_way[e]].get('tags',{})) for e,f,q,d in nearby[:30]])),flush=True)
                 if field:
                     first=field.select(src,coverage=coverage)
                     exact=field.select(src,coverage=coverage,reachable=seen)
