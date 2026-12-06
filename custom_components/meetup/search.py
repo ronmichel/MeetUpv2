@@ -1,6 +1,6 @@
 """One map search, deterministic recovery and optional expansion scheduling."""
 from dataclasses import replace
-from math import inf,radians
+from math import inf,radians,pi
 from types import SimpleNamespace
 from time import monotonic
 from functools import lru_cache
@@ -9,7 +9,7 @@ from .tile_grid import Coverage,SAFETY,R,point_tile,tile_bbox,tile_area,distance
 from .tiles import records_key
 from .csr_graph import compile_network,routing_element,STOP
 from .connector import ConnectorGuard
-from .snapping import make_source,strict_car,relax_source,safe_walk,walking_component,recovery_walk_roots,SnapError
+from .snapping import make_source,strict_car,relax_source,last_walk,safe_walk,walking_component,recovery_walk_roots,SnapError
 from .zone_approach import prepare_target
 from .solver import solve
 from .bounds import OpenIndex,proof,outside_for_result,sealed_unreachable
@@ -45,7 +45,9 @@ def _witness_current(old,network,result,records,compiled):
     for route in result.routes:
         previous=None
         for mode,_,_,_,arc in route.steps:
-            if mode!='car':previous=None;continue
+            if mode!='car':
+                if previous is not None and not b.arc_flags[previous]&STOP and not any(b.arc_flags[x]&STOP for x in b.turns(previous)):return False
+                previous=None;continue
             if arc is None or arc>=len(b.arc_edge):return False
             def identity(c,x):
                 return (c.edge_way[c.arc_edge[x]],c.point(c.arc_u[x]),c.point(c.arc_v[x]),c.arc_flags[x],c.arc_base_time[x])
@@ -108,7 +110,17 @@ class SearchEngine:
             else:
                 try:source=make_source(self.network,self.guard,p.point,p.mode,p.walking_mps,radius,recovery,cancel=cancel,previous=prev,accuracy=p.accuracy,walk_recovery=recovery,
                                        last_resort=coverage.clearance(p.point)>(radius+recovery if p.mode=='car' else max(radius,recovery))+SAFETY)
-                except SnapError as exc:exc.slot=i;raise
+                except SnapError as exc:
+                    exc.slot=i
+                    # No local entry even after the bounded stages: keep
+                    # looking outward at this source, not at unrelated slots.
+                    exc.radius=max(radius+recovery if p.mode=='car' else max(radius,recovery),coverage.clearance(p.point)+2*SAFETY)
+                    raise
+                normal=radius+recovery if p.mode=='car' else max(radius,recovery)
+                nearest=min(a.meters for a in source.roots)
+                if nearest>normal and nearest>coverage.clearance(p.point)+SAFETY:
+                    exc=SnapError('no_public_vehicle_snap' if p.mode=='car' else 'no_safe_walk_snap')
+                    exc.slot=i;exc.radius=nearest;raise exc
             self.source_memo[i]=(source_key,source);sources.append(replace(source,group=self.near_groups[i]))
         sources=tuple(sources)
         target=None
@@ -184,6 +196,34 @@ class SearchEngine:
                     else:break
                     result=route()
         row=(sources,target,result);self.static_memo=(key,row);return row
+    def _last_resort(self,sources,target,coverage,cancel):
+        """Exhaust alternate directed entries on the loaded physical graph."""
+        failed={}
+        while True:
+            result=solve(self.network,sources,target,cancel=cancel,coverage=coverage,_failed_car=failed)
+            if result is not None:return sources,target,result
+            changed=list(sources)
+            for i,src in enumerate(sources):
+                if src.mode=='car':
+                    c=self.network.car
+                    components={c.gps_components[c.edge_u[a.edge]] for a in src.roots}
+                    try:alt=strict_car(self.network,src.point,src.free_radius,pi*R,cancel=cancel,last=True,
+                                       excluded=failed.get(i,()),tried={a.edge for a in src.roots},components=components)
+                    except SnapError:continue
+                    a=alt.roots[0];free=max(src.free_radius,a.meters)
+                else:
+                    a=last_walk(self.network,src.point,src.roots,cancel)
+                    if a is None:continue
+                    a=replace(a,seconds=a.meters/src.walking_mps);free=0.
+                changed[i]=replace(src,roots=src.roots+(a,),free_radius=free,
+                                   recovered=True,position_assumption_uncertain=True,group=None)
+            new_target=target
+            if target:
+                a=last_walk(self.network,target.point,target.walk,cancel,reverse=True)
+                if a is not None:new_target=replace(target,walk=target.walk+(a,),recovered=True,air_fallback=True)
+            if tuple(changed)==sources and new_target==target:return sources,target,None
+            sources=tuple(changed);target=new_target;failed.clear()
+
     def map_current(self):
         return all(self.provider.current(r) for r in self.records.values())
     def _acquire(self,keys,*,cache_only,cancel,deadline):
@@ -279,11 +319,12 @@ class SearchEngine:
                     if r is not None:self.records[k]=r
                 self.activate(cancel,profile=profile)
             mark('static_routing')
-            sources=();target=None;meta={};snap_failed=False;failed_slot=None
+            sources=();target=None;meta={};snap_failed=False;failed_slot=None;failed_radius=None
             try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel,previous,tolerance)
-            except SnapError as e:result=None;snap_failed=True;failed_slot=getattr(e,'slot',None);reason=str(e)
+            except SnapError as e:result=None;snap_failed=True;failed_slot=getattr(e,'slot',None);failed_radius=getattr(e,'radius',None);reason=str(e)
             domains=[radius+car_recovery if p.mode=='car' and not p.stationary else max(radius,car_recovery) if snap_failed and not p.stationary else radius for p in positions]
             if anchor is not None:domains[anchor]=target.radius if target else max(radius,target_recovery if positions[anchor].zone else radius)
+            if failed_slot is not None and failed_radius is not None:domains[failed_slot]=max(domains[failed_slot],failed_radius)
             if snap_failed and (coverage.clearance(positions[failed_slot].point)>domains[failed_slot]+SAFETY if failed_slot is not None
                                 else all(coverage.clearance(p.point)>r+SAFETY for p,r in zip(positions,domains))):
                 pending=False;break
@@ -316,7 +357,11 @@ class SearchEngine:
                 meta=dict(self.proof_memo[1])
                 if session is None:remember()
             elif sources and sealed_unreachable(self.network,self.open_index,sources,target,coverage,tuple(domains[i] for i in mobile),cancel):
-                pending=False;reason='sealed_unreachable_conditional';break
+                sources,target,result=self._last_resort(sources,target,coverage,cancel)
+                if result is None:pending=False;reason='sealed_unreachable_conditional';break
+                connected=True;pending=False;optional_stop=True;reason='retained_route'
+                meta=dict(within_tolerance=False,conditional_map_within_tolerance=False,proof_scope='physical_lower_only',conditional_lower_seconds=0.)
+                if session is None:break
             # A sealed certificate already excludes mandatory snap/target repairs.
             if session is None and result and meta.get('conditional_map_within_tolerance'):
                 pending=False;reason='conditional_map_bound';break
@@ -414,10 +459,17 @@ class SearchEngine:
                     pending=False;reason='traffic_map_bound';break
                 if static_ready and result and meta.get('target_snap_sealed',True) and not traffic.incomplete and traffic.reason=='unobserved_or_ambiguous_path':
                     pending=False;optional_stop=True;reason='traffic_map_deferred';break
-            if not candidates:
-                pending=False;optional_stop=not bool(meta.get('conditional_map_within_tolerance'));reason=reason or 'area_limit_or_no_frontier';break
-            if not budget or blocked or not memory_ok or monotonic()>=deadline:
-                reason=reason or ('osm_unavailable' if blocked else 'connection_memory_limit' if not memory_ok else 'map_time_limit' if monotonic()>=deadline else 'map_step_limit');break
+            if not candidates or not budget or blocked or not memory_ok or monotonic()>=deadline:
+                if result is None and sources and session is None and not connected:
+                    sources,target,result=self._last_resort(sources,target,coverage,cancel)
+                    if result is not None:
+                        pending=False;optional_stop=True;reason='retained_route'
+                        meta=dict(within_tolerance=False,conditional_map_within_tolerance=False,proof_scope='physical_lower_only',conditional_lower_seconds=0.)
+                        break
+                if not candidates:
+                    pending=False;optional_stop=not bool(meta.get('conditional_map_within_tolerance'));reason=reason or 'area_limit_or_no_frontier'
+                else:reason=reason or ('osm_unavailable' if blocked else 'connection_memory_limit' if not memory_ok else 'map_time_limit' if monotonic()>=deadline else 'map_step_limit')
+                break
             if traffic is not None:
                 frontier=meta.get('target_frontier',())
                 if frontier:
@@ -480,7 +532,7 @@ class SearchEngine:
         mark('finalize')
         held=False;optimum=result
         modes=tuple(p.mode for p in positions)
-        if not retained and target is None and (not any(enabled) or traffic and meta.get('within_tolerance') and not traffic.incomplete and not recovered_traffic) and tolerance>0 and self.previous_point is not None and self.previous_modes==modes and distance(self.previous_point,result.point)>1e-5:
+        if not retained and not any(s.position_assumption_uncertain for s in sources) and target is None and (not any(enabled) or traffic and meta.get('within_tolerance') and not traffic.incomplete and not recovered_traffic) and tolerance>0 and self.previous_point is not None and self.previous_modes==modes and distance(self.previous_point,result.point)>1e-5:
             try:
                 goal=exact_target(self.network,self.guard,self.previous_point,cancel)
                 hold_limit=min(result.seconds,meta['conditional_lower_seconds'] if meta['conditional_map_within_tolerance'] else result.seconds)+tolerance

@@ -63,10 +63,10 @@ def snap_rank(hit,previous=None):
     return (round(d,2),distance(q,previous),d,e,f) if previous is not None else (d,e,f)
 
 
-def strict_car(network,p,radius,wide,*,cancel=None,previous=None,excluded=(),tried=(),last=False):
+def strict_car(network,p,radius,wide,*,cancel=None,previous=None,excluded=(),tried=(),last=False,components=None):
     car=network.car;index=network.car_index
     def component(e):return car.gps_components[car.edge_u[e]]
-    def public(e,q=None):return component(e)>=0 and any(car.arc_flags[a]&GPS for a in car.arcs(e))
+    def public(e,q=None):return component(e)>=0 and (components is None or component(e) in components) and any(car.arc_flags[a]&GPS for a in car.arcs(e))
     def rank(*hit):return snap_rank(hit,previous)
     def unused(hit):
         e,f,_,_=hit
@@ -135,16 +135,16 @@ def relax_source(network,guard,src,radius,recovery,accuracy,stage,cancel=None):
     return replace(src,roots=src.roots+extra,recovered=True,position_assumption_uncertain=True,group=None) if extra else src
 
 
-def walking_component(network,attachment,coverage,*,limit=None,cancel=None,directed=False,reverse=False):
+def walking_component(network,attachment,coverage,*,limit=None,cancel=None,directed=False,reverse=False,seen=None):
     """Sealed physical component, or sealed directed snap reachability."""
-    g=network.walk;seen=set();a,b=g.endpoints(attachment.edge);f=attachment.fraction;flags=g.edge_flags[attachment.edge]
+    g=network.walk;seen=set() if seen is None else seen;a,b=g.endpoints(attachment.edge);f=attachment.fraction;flags=g.edge_flags[attachment.edge]
     stack=[n for n,allowed in ((a,f<=0 or flags&(FWD if reverse else BWD)),(b,f>=1 or flags&(BWD if reverse else FWD))) if allowed] if directed else [a,b]
     while stack:
         if cancel:cancel()
         u=stack.pop()
         if u in seen:continue
         seen.add(u)
-        if (limit is not None and len(seen)>limit) or not strictly_covered(g.point(u),coverage.keys):return False,seen
+        if (limit is not None and len(seen)>limit) or coverage is not None and not strictly_covered(g.point(u),coverage.keys):return False,seen
         if directed:stack.extend(v for v,_,_ in g.outgoing(u,reverse))
         else:
             for e in row(g.incidence_offsets,g.incidence_edges,u):
@@ -169,3 +169,25 @@ def recovery_walk_roots(network,guard,attachment,p,radius,coverage,cancel=None,*
         seen.update(nodes);out.append(a)
         if not closed:break
     return tuple(out)
+
+
+
+def last_walk(network,p,roots,cancel=None,*,reverse=False):
+    """Nearest new directed entry on an already connected physical network.
+
+    Do not jump between sealed physical islands simply to manufacture a route.
+    The off-network connector remains a paid, uncertain position hypothesis.
+    """
+    g=network.walk;physical=set();reached=set()
+    for a in roots:
+        if a.graph!='walk':continue
+        walking_component(network,a,None,cancel=cancel,seen=physical)
+        walking_component(network,a,None,cancel=cancel,directed=True,reverse=reverse,seen=reached)
+    if not physical:return None
+    def accept(e,q):
+        a,b=g.endpoints(e);f=g.edge_flags[e]
+        return a in physical and b in physical and (
+            a not in reached and (f&(FWD if reverse else BWD) or q==g.point(a)) or
+            b not in reached and (f&(BWD if reverse else FWD) or q==g.point(b)))
+    hit=network.walk_index.nearest(p,pi*R,accept,cancel)
+    return Attachment('walk',*hit,0.) if hit else None

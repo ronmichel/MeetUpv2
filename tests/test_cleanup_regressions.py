@@ -149,13 +149,15 @@ def test_failed_covered_snap_does_not_load_remote_tiles(tmp_path,monkeypatch):
     a=destination(center,270.,100.);b=destination(center,90.,100.)
     engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
     engine.records[key]=TileRecord(key,(),time.time(),'test')
+    requested=[]
     def acquire(keys,**kwargs):
-        assert not keys,'covered failed snap must not expand the corridor'
+        requested.extend(keys)
         return 0,None
     monkeypatch.setattr(engine,'_acquire',acquire)
     out=engine.calculate((Position(a,'walking',1.4,12.),Position(b,'stationary',1.4,0.)),(False,False),
                          radius=100.,cache_only=False,max_area=1500.)
-    assert not out['route_available'] and not out['search_pending'] and out['map_reason']=='no_safe_walk_snap'
+    assert not out['route_available'] and not out['search_pending']
+    assert requested and set(requested)<=search.Coverage(frozenset((key,))).frontier()
 
 
 def test_map_deadline_preserves_completed_route(tmp_path,monkeypatch):
@@ -235,13 +237,14 @@ def test_failed_snap_only_checks_its_own_coverage(tmp_path,monkeypatch):
     near_boundary=(n-1e-7,(w+e)/2)
     engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
     engine.records[key]=TileRecord(key,(),time.time(),'test')
+    requested=[]
     def acquire(keys,**kwargs):
-        assert not keys,'other source coverage cannot repair this sealed failed snap'
-        return 0,None
+        requested.extend(keys);return 0,None
     monkeypatch.setattr(engine,'_acquire',acquire)
     out=engine.calculate((Position(center,'car',1.4,12.),Position(near_boundary,'stationary',1.4,0.)),
                          (False,False),cache_only=False,max_area=1500.)
-    assert not out['route_available'] and not out['search_pending'] and out['map_reason']=='no_public_vehicle_snap'
+    assert not out['route_available'] and not out['search_pending']
+    assert requested and set(requested)<=search.Coverage(frozenset((key,))).frontier()
 
 
 def test_expansion_budget_counts_batches_not_tiles(tmp_path,monkeypatch):
@@ -356,3 +359,13 @@ def test_retention_rejects_changed_tiles_and_new_turn_prohibition():
     grown=compile_network([rel],n)
     assert not search._witness_current(n,grown,r,{(1,1):'old'},{(1,1):'old',(1,2):'new'})
     assert not search._witness_current(n,compile_network([],n),r,{(1,1):'old'},{(1,1):'changed'})
+
+
+def test_loaded_graph_last_resort_uses_real_directed_entry_not_disconnected_island():
+    from custom_components.meetup.snapping import last_walk
+    a,b,c,d=xy(0),xy(1000),xy(1100),xy(100,50)
+    raw=osm([a,b,c,d],[((1,2),{'oneway:foot':'yes'}),((2,3),{'oneway:foot':'yes'}),((4,4),{})])
+    n=compile_network(raw);src=make_source(n,ConnectorGuard(n),c,'walking',1.4,10.)
+    root=last_walk(n,c,src.roots)
+    assert root and n.walk.edge_way[root.edge] in (100,101)
+    assert root.point!=c
