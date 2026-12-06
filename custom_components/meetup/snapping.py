@@ -63,17 +63,24 @@ def snap_rank(hit,previous=None):
     return (round(d,2),distance(q,previous),d,e,f) if previous is not None else (d,e,f)
 
 
-def strict_car(network,p,radius,wide,*,cancel=None,previous=None):
+def strict_car(network,p,radius,wide,*,cancel=None,previous=None,excluded=(),tried=()):
     car=network.car;index=network.car_index
     def component(e):return car.gps_components[car.edge_u[e]]
     def public(e,q=None):return component(e)>=0 and any(car.arc_flags[a]&GPS for a in car.arcs(e))
     def rank(*hit):return snap_rank(hit,previous)
+    def unused(hit):
+        e,f,_,_=hit
+        if e in tried:return False
+        if 0<f<1:return any(a not in excluded for a in car.arcs(e))
+        n=car.edge_u[e] if f<=0 else car.edge_v[e]
+        return any(a not in excluded for a in car.outgoing(n)) or not any(
+            a in excluded and car.arc_flags[a]&STOP for a in row(car.node_in_offsets,car.node_in_arcs,n))
     competitors=()
-    if len(car.component_lengths)==1:
+    if len(car.component_lengths)==1 and not tried:
         hit=index.nearest(p,wide,public,cancel,rank=rank,tie=.011 if previous is not None else 0.)
     else:
         # Prefer the longest discovered public component, then the snap rank.
-        candidates=[h for h in index.radius(p,wide,cancel) if public(h[0])]
+        candidates=[h for h in index.radius(p,wide,cancel) if public(h[0]) and (not tried or unused(h))]
         hit=min(candidates,key=lambda h:(-car.component_lengths[component(h[0])],*rank(*h)),default=None)
         if hit:competitors=tuple(sorted({component(h[0]) for h in candidates}-{component(hit[0])}))
     if hit is None:raise SnapError('no_public_vehicle_snap')

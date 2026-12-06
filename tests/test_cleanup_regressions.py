@@ -186,3 +186,44 @@ def test_recovery_does_not_invent_connection_between_islands(tmp_path,mode):
     out=engine.calculate((Position(a,mode,1.4,12.),Position(c,'stationary',1.4,0.)),(False,False),
                          radius=100.,max_area=tile_area(key),cache_only=True)
     assert not out['route_available'] and not out.get('within_tolerance')
+
+
+@pytest.mark.parametrize('fixed',[False,True])
+def test_car_recovers_existing_snap_after_directed_pocket_failure(tmp_path,fixed):
+    from custom_components.meetup.tile_grid import tile_area,interpolate
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a=destination(center,270.,200.);b=destination(center,90.,200.)
+    c=destination(center,0.,100.);d=destination(c,90.,60.)
+    p=interpolate(c,d,.5)
+    raw=osm([a,center,b,c,d],[((1,2,3),{}),((2,4),{'oneway':'yes','foot':'no'}),((4,5),{'oneway':'yes'})])
+    net=compile_network(raw);guard=ConnectorGuard(net)
+    src=make_source(net,guard,p,'car',1.4,100.,500.)
+    assert src.roots[0].meters<1e-5 and src.free_radius==100.
+    assert net.car.edge_way[src.roots[0].edge]==102
+    target=prepare_target(net,guard,a,100.) if fixed else None
+    other=make_source(net,guard,a,'walking',1.4,100.)
+    assert solve(net,(src,) if fixed else (src,other),target) is None
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.records[key]=TileRecord(key,tuple(raw),time.time(),'test')
+    positions=(Position(p,'car',1.4,12.),Position(a,'stationary' if fixed else 'walking',1.4,0.))
+    out=engine.calculate(positions,(False,False),radius=100.,max_area=tile_area(key),cache_only=True,source_ids=('a','b'))
+    assert out['route_available'],out
+    assert out['position_assumption_uncertain'] and out['estimate'] and not out['within_tolerance']
+    assert out['snap_recovered']==[0]
+    assert out['uncertainty_status']=='position_assumption_uncertain'
+    features=out['paths'][0]['features']
+    assert features[0]['properties']['mode']=='gps'
+    assert features[1]['properties']['mode']=='car'
+
+
+def test_car_recovery_does_not_create_route_across_isolated_networks(tmp_path):
+    from custom_components.meetup.tile_grid import tile_area
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a=destination(center,270.,700.);b=destination(a,0.,40.)
+    c=destination(center,90.,700.);d=destination(c,0.,40.)
+    raw=osm([a,b,c,d],[((1,2),{}),((3,4),{})])
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.records[key]=TileRecord(key,tuple(raw),time.time(),'test')
+    out=engine.calculate((Position(a,'car',1.4,12.),Position(c,'stationary',1.4,0.)),(False,False),
+                         radius=100.,max_area=tile_area(key),cache_only=True)
+    assert not out['route_available'] and not out.get('within_tolerance')

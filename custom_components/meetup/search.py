@@ -8,7 +8,7 @@ from .tile_grid import Coverage,SAFETY,R,point_tile,tile_bbox,tile_area,distance
 from .tiles import records_key
 from .csr_graph import compile_network,routing_element
 from .connector import ConnectorGuard
-from .snapping import make_source,walking_component,recovery_walk_roots,SnapError
+from .snapping import make_source,strict_car,walking_component,recovery_walk_roots,SnapError
 from .zone_approach import prepare_target
 from .solver import solve
 from .bounds import OpenIndex,proof,outside_for_result,sealed_unreachable
@@ -94,7 +94,11 @@ class SearchEngine:
             if self.target_memo is None or self.target_memo[0]!=target_key:
                 self.target_memo=(target_key,prepare_target(self.network,self.guard,p.point,radius,zone=p.zone,recovery=target_recovery,cancel=cancel,taxi=taxi))
             target=self.target_memo[1]
-        def route():return solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance,proof_index=self.open_index)
+        failed={}
+        def route():
+            failed.clear()
+            return solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance,proof_index=self.open_index,
+                         _failed_car=failed if any(s.mode=='car' for s in sources) else None)
         result=route()
         if result is None:
             # Add independent roots rather than replace them in a joint
@@ -115,6 +119,20 @@ class SearchEngine:
                 if alternatives:
                     target=replace(target,walk=target.walk+alternatives,recovered=True)
                     result=route()
+        while result is None and failed:
+            # Keep prior roots as witnesses; a joint solve replaces Cartesian
+            # snap trials. Only a failed, locally covered Car domain is repaired.
+            for i,seen in sorted(failed.items(),key=lambda row:len(row[1])):
+                src=sources[i]
+                if coverage.clearance(src.point)<=radius+recovery+SAFETY:continue
+                try:alt=strict_car(self.network,src.point,radius,radius+recovery,cancel=cancel,
+                                   previous=previous[i] if previous else None,excluded=seen,tried={a.edge for a in src.roots})
+                except SnapError:continue
+                changed=list(sources);changed[i]=replace(src,roots=src.roots+alt.roots,free_radius=max(src.free_radius,alt.free_radius),
+                    recovered=True,position_assumption_uncertain=True,group=None)
+                sources=tuple(changed);break
+            else:break
+            result=route()
         row=(sources,target,result);self.static_memo=(key,row);return row
     def map_current(self):
         return all(self.provider.current(r) for r in self.records.values())
@@ -394,7 +412,10 @@ class SearchEngine:
             meta['within_tolerance']=False;meta['conditional_map_within_tolerance']=False;meta['proof_scope']='physical_lower_only'
             traffic=SimpleNamespace(nominal=result,lower=result,upper=None,incomplete=True,reason='no_api_key',requests=0)
         self.previous_point=result.point;self.previous_modes=modes
-        if len(source_ids)==len(positions):self.previous_snaps={(source_ids[i],s.mode):s.roots[0].point for i,s in zip(mobile,sources)}
+        if len(source_ids)==len(positions):
+            self.previous_snaps={(source_ids[i],s.mode):(r.steps[0][2] if r.steps[0][0]=='gps' else r.steps[0][1])
+                                 if s.mode=='car' and len(s.roots)>1 and r.steps else s.roots[0].point
+                                 for i,s,r in zip(mobile,sources,result.routes)}
         self.witness_tiles=set()
         if session:
             matcher=Matcher.shared(self.network,self.client)
