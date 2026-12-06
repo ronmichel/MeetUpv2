@@ -4,6 +4,7 @@ from math import inf,radians
 from types import SimpleNamespace
 from time import monotonic
 from functools import lru_cache
+from itertools import combinations
 from .tile_grid import Coverage,SAFETY,R,point_tile,tile_bbox,tile_area,distance,corridor
 from .tiles import records_key
 from .csr_graph import compile_network,routing_element
@@ -84,7 +85,9 @@ class SearchEngine:
             memo=self.source_memo.get(i)
             if memo and memo[0][:-1]==source_key[:-1] and (prev==memo[0][-1] or prev==memo[1].roots[0].point):
                 source=memo[1]
-            else:source=make_source(self.network,self.guard,p.point,p.mode,p.walking_mps,radius,recovery,cancel=cancel,previous=prev,accuracy=p.accuracy,walk_recovery=recovery)
+            else:
+                try:source=make_source(self.network,self.guard,p.point,p.mode,p.walking_mps,radius,recovery,cancel=cancel,previous=prev,accuracy=p.accuracy,walk_recovery=recovery)
+                except SnapError as exc:exc.slot=i;raise
             self.source_memo[i]=(source_key,source);sources.append(replace(source,group=self.near_groups[i]))
         sources=tuple(sources)
         target=None
@@ -92,7 +95,8 @@ class SearchEngine:
             p=positions[anchor];taxi=any(s.mode=='taxi' for s in sources)
             target_key=(p.point,p.zone,radius,target_recovery,taxi)
             if self.target_memo is None or self.target_memo[0]!=target_key:
-                self.target_memo=(target_key,prepare_target(self.network,self.guard,p.point,radius,zone=p.zone,recovery=target_recovery,cancel=cancel,taxi=taxi))
+                try:self.target_memo=(target_key,prepare_target(self.network,self.guard,p.point,radius,zone=p.zone,recovery=target_recovery,cancel=cancel,taxi=taxi))
+                except SnapError as exc:exc.slot=anchor;raise
             target=self.target_memo[1]
         failed={}
         def route():
@@ -184,7 +188,9 @@ class SearchEngine:
         missing=seeds-self.records.keys()
         if missing:return dict(status='waiting_for_osm_budget' if reason in ('request_budget','download_budget') else 'waiting_for_osm_tiles',route_available=False,search_pending=True,missing_tiles=len(missing),loaded_tiles=len(self.records),map_reason=reason)
         signature=(tuple(positions),tuple(flags),radius,car_recovery,target_recovery,tolerance)
-        remaining=max(0,max_extensions);repair_budget=2;probe_spent=False
+        remaining=max(0,max_extensions);repair_budget=2;probe_spent=False;unavailable_tiles=set()
+        pairs=tuple((a,b,distance(positions[a].point,positions[b].point))
+                    for a,b in (combinations(range(len(positions)),2) if anchor is None else ((i,anchor) for i in mobile)))
         previous=tuple(self.previous_snaps.get((source_ids[i],positions[i].mode)) for i in mobile) if len(source_ids)==len(positions) else ()
         enabled=tuple(flags[i] and positions[i].mode in ('car','taxi') for i in mobile)
         session=TrafficSession(self.client.begin()) if any(enabled) and self.client is not None else None
@@ -214,23 +220,25 @@ class SearchEngine:
                     if r is not None:self.records[k]=r
                 self.activate(cancel,profile=profile)
             mark('static_routing')
-            sources=();target=None;meta={};snap_failed=False
+            sources=();target=None;meta={};snap_failed=False;failed_slot=None
             try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel,previous,tolerance)
-            except SnapError as e:result=None;snap_failed=True;reason=reason or str(e)
+            except SnapError as e:result=None;snap_failed=True;failed_slot=getattr(e,'slot',None);reason=str(e)
             domains=[radius+car_recovery if p.mode=='car' and not p.stationary else max(radius,car_recovery) if snap_failed and not p.stationary else radius for p in positions]
             if anchor is not None:domains[anchor]=target.radius if target else max(radius,target_recovery if positions[anchor].zone else radius)
-            if snap_failed and all(coverage.clearance(p.point)>r+SAFETY for p,r in zip(positions,domains)):
+            if snap_failed and (coverage.clearance(positions[failed_slot].point)>domains[failed_slot]+SAFETY if failed_slot is not None
+                                else all(coverage.clearance(p.point)>r+SAFETY for p,r in zip(positions,domains))):
                 pending=False;break
             if result is None and not snap_failed and warm and not blocked and monotonic()<expansion_deadline:
                 warm=False;area=coverage.area;batch=[]
                 try:hint=corridor(tuple(p.point for p in positions))
                 except ValueError:hint=()
                 for k in hint:
-                    if k in self.records or not remaining or area+tile_area(k)>max_area:continue
-                    remaining-=1;batch.append(k);area+=tile_area(k)
+                    if k in self.records or k in unavailable_tiles or not remaining or area+tile_area(k)>max_area:continue
+                    batch.append(k);area+=tile_area(k)
                 if batch:
-                    mark('map_expansion')
+                    remaining-=1;mark('map_expansion')
                     loaded,error=self._acquire(batch,cache_only=cache_only,cancel=cancel,deadline=expansion_deadline)
+                    unavailable_tiles.update(k for k in batch if k not in self.records)
                     if loaded:continue
                     reason=_prefer(reason,error)
             mark('map_proof')
@@ -254,11 +262,12 @@ class SearchEngine:
                     if not closed:component_points.update(self.network.walk.point(n) for n in nodes&open_walk)
             component_points.update(car.point(n) for n in self.open_index.car if car.gps_components[n] in components)
             candidates=[]
-            snap_needed=[coverage.clearance(p.point)<=r+SAFETY for p,r in zip(positions,domains)]
+            snap_needed=[(not snap_failed or failed_slot is None or i==failed_slot) and coverage.clearance(p.point)<=r+SAFETY
+                         for i,(p,r) in enumerate(zip(positions,domains))]
             repair_distances={}
             area=coverage.area;scores=meta.get('frontier_scores',{});target_tiles=set(meta.get('target_frontier_tiles',()))
             for k in coverage.frontier():
-                if area+tile_area(k)>max_area+1e-8:continue
+                if k in unavailable_tiles or area+tile_area(k)>max_area+1e-8:continue
                 distances=tuple(tile_distance(p.point,k) for p in positions) if k not in scores else None
                 snap=any(need and (distances[i] if distances is not None else tile_distance(p.point,k))<=r+SAFETY for i,(p,r,need) in enumerate(zip(positions,domains,snap_needed)))
                 if snap_failed and not snap:continue
@@ -266,6 +275,9 @@ class SearchEngine:
                 repair_distances[k]=repair_distance
                 repair=k in target_tiles or repair_distance<=SAFETY
                 rank=scores[k] if distances is None else min(distances)
+                if result is None and not snap_failed:
+                    center=_tile_ball(k)[0];d=tuple(distance(p.point,center) for p in positions)
+                    rank=min((d[a]+d[b]-span for a,b,span in pairs),default=rank)+.1*max(d)
                 candidates.append((0 if repair else 1 if snap else 2,rank,k))
             if component_points and candidates:
                 nearest=min(repair_distances.values())
@@ -366,13 +378,16 @@ class SearchEngine:
                 if priority==2 and exclude and meta.get('frontier_scores',{}).get(k,-inf)>=horizon.seconds-tolerance-1e-8:continue
                 size=tile_area(k)
                 if area+size>max_area+1e-8:continue
-                remaining-=1;batch.append(k);area+=size
+                batch.append(k);area+=size
             if not batch:
                 pending=False;optional_stop=True;reason=reason or 'area_limit_or_no_frontier';break
+            remaining-=1
             loaded,error=self._acquire(batch,cache_only=cache_only,cancel=cancel,deadline=expansion_deadline)
+            unavailable_tiles.update(k for k in batch if k not in self.records)
             if not loaded:
                 reason=_prefer(reason,error) or 'osm_unavailable'
-                blocked=True;continue
+                # A missing local tile must not suppress other available frontier tiles.
+                blocked=bool(error);continue
             self.map_span=max(self.map_span,span);reason=None
         if self._prepared_dirty:
             if cancel:cancel()

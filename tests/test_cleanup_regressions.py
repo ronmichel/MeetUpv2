@@ -19,7 +19,8 @@ from test_core import xy,osm
 def test_conditional_node_and_road_do_not_prevent_route(mode):
     p=[xy(0),xy(100),xy(200)]
     raw=osm(p,[((1,2,3),{'maxspeed':'36','access:conditional':'no @ (Mo-Fr)',
-                          'parking:left:conditional':'no @ (Mo-Fr)','stopping:conditional':'no @ (Mo-Fr)'})])
+                          'parking:left:conditional':'no @ (Mo-Fr)','stopping:conditional':'no @ (Mo-Fr)',
+                          'oneway:conditional':'yes @ (Mo-Fr)'})])
     raw[1]['tags']={'access:conditional':'no @ (Mo-Fr)','foot:conditional':'no @ (night)'}
     n=compile_network(raw);guard=ConnectorGuard(n)
     assert all(f&STOP for f in n.car.arc_flags)
@@ -227,3 +228,41 @@ def test_car_recovery_does_not_create_route_across_isolated_networks(tmp_path):
     out=engine.calculate((Position(a,'car',1.4,12.),Position(c,'stationary',1.4,0.)),(False,False),
                          radius=100.,max_area=tile_area(key),cache_only=True)
     assert not out['route_available'] and not out.get('within_tolerance')
+
+
+def test_failed_snap_only_checks_its_own_coverage(tmp_path,monkeypatch):
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    near_boundary=(n-1e-7,(w+e)/2)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.records[key]=TileRecord(key,(),time.time(),'test')
+    def acquire(keys,**kwargs):
+        assert not keys,'other source coverage cannot repair this sealed failed snap'
+        return 0,None
+    monkeypatch.setattr(engine,'_acquire',acquire)
+    out=engine.calculate((Position(center,'car',1.4,12.),Position(near_boundary,'stationary',1.4,0.)),
+                         (False,False),cache_only=False,max_area=1500.)
+    assert not out['route_available'] and not out['search_pending'] and out['map_reason']=='no_public_vehicle_snap'
+
+
+def test_expansion_budget_counts_batches_not_tiles(tmp_path,monkeypatch):
+    from custom_components.meetup.tile_grid import tile_area
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a=destination(center,270.,100.);b=destination(center,90.,100.)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{})])),time.time(),'test')
+    batches=[]
+    def acquire(keys,**kwargs):
+        if keys:batches.append(tuple(keys))
+        for k in keys:engine.records[k]=TileRecord(k,(),time.time(),'test')
+        return len(keys),None
+    monkeypatch.setattr(engine,'_acquire',acquire)
+    actual=search.proof
+    def unresolved(*args,**kw):
+        meta=actual(*args,**kw)
+        meta.update(conditional_map_within_tolerance=False,within_tolerance=False,snap_covered=False,
+                    frontier_scores={},frontier_hints={},target_frontier=(),target_frontier_tiles=())
+        return meta
+    monkeypatch.setattr(search,'proof',unresolved)
+    out=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),(False,False),
+                         radius=10.,cache_only=True,max_area=tile_area(key)*20,max_extensions=1)
+    assert out['route_available'] and len(batches)==1 and len(batches[0])>1
