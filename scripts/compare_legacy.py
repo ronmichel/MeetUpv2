@@ -257,11 +257,50 @@ def legacy_worker(old,side,people,output,regional=False,spacing=140.,scenario=No
                                     routing_seconds=elapsed-timing.get('sensitivity_seconds',0.),**timing))
                     except Exception as exc:
                         rows.append(dict(modes=modes,traffic=traffic,phase=phase,error=repr(exc)))
-                    if regional and modes==('car','stationary') and not traffic and 'error' not in rows[-1]:
+                    if data.get('audit_routes') and 'error' not in rows[-1]:
+                        rows[-1].update(real_route_audit(result,positions,engine))
+                    if regional and region.get('requested_route_km') is not None and modes==('car','stationary') and not traffic and 'error' not in rows[-1]:
                         rows[-1]['car_audit']=car_audit(result,raw['elements'])
                     if regional:print('LEGACY',json.dumps(rows[-1]),flush=True)
     asyncio.run(run())
     output.write_text(json.dumps(dict(raw=raw if not regional else None,starts=starts,moved=moved,key=KEY,feature=feature,rows=rows,**{'region':meta})))
+
+
+def real_route_audit(result,positions,engine):
+    """Check current GPS, complete geometry and paid mobile roots, outside timing."""
+    from math import isfinite
+    from custom_components.meetup.tile_grid import distance
+    ok=bool(result.get('route_available'));errors=[]
+    if ok:
+        times=result.get('individual_seconds') or ()
+        paths=result.get('paths') or ()
+        point=(result.get('latitude'),result.get('longitude'))
+        if len(times)!=len(positions) or not all(isfinite(t) and t>=0 for t in times):
+            errors.append('invalid_times')
+        elif abs(max(times)-result['travel_seconds'])>1e-6:errors.append('invalid_minimax_eta')
+        if len(paths)!=len(positions):errors.append('missing_paths')
+        if result.get('source_points')!=[p.point for p in positions]:errors.append('stale_gps')
+        for i,(p,path) in enumerate(zip(positions,paths)):
+            if p.stationary:continue
+            features=path.get('features',()) if path else ()
+            if not features:
+                if i>=len(times) or times[i]>1e-6:errors.append(f'missing_geometry:{i}')
+                continue
+            start=tuple(reversed(features[0]['geometry']['coordinates'][0]))
+            end=tuple(reversed(features[-1]['geometry']['coordinates'][-1]))
+            if distance(start,p.point)>.1:errors.append(f'stale_start:{i}')
+            if distance(end,point)>.1:errors.append(f'wrong_destination:{i}')
+            if p.mode!='car' and any(f['properties']['mode']=='gps' for f in features):
+                errors.append(f'free_vehicle_snap:{i}')
+        for _,src in engine.source_memo.values():
+            if src.mode!='car' and (src.free_radius or any(a.seconds+1e-7<a.meters/src.walking_mps for a in src.roots)):
+                errors.append('unpaid_connector')
+        if result.get('position_assumption_uncertain') and (not result.get('estimate') or
+                result.get('within_tolerance') or result.get('conditional_map_within_tolerance')):
+            errors.append('certified_uncertain_position')
+    return dict(route_available=ok,estimate=result.get('estimate'),map_reason=result.get('map_reason'),
+                position_assumption_uncertain=result.get('position_assumption_uncertain'),
+                snap_recovered=result.get('snap_recovered'),audit_errors=errors)
 
 
 def modern(data,people,scenario=None):
@@ -349,9 +388,10 @@ def modern(data,people,scenario=None):
                     if phase=='finished':timing.update({k:v['seconds'] for k,v in self.phases.items()})
                 patch.setattr(slowlog.Trace,'mark',traced)
                 flags=tuple(traffic and m in ('car','taxi') for m in modes)
-                for phase in PHASES:
-                    points=data['moved'] if phase=='moved' else data['starts']
-                    positions=tuple(Position(tuple(p),mode,5/3.6,a) for p,mode,a in zip(points,modes,region.get('accuracy',[5.]*people)))
+                for phase in data.get('position_phases',PHASES):
+                    points=data['position_phases'][phase] if 'position_phases' in data else data['moved'] if phase=='moved' else data['starts']
+                    accuracy=data.get('phase_accuracy',{}).get(phase,region.get('accuracy',[5.]*people))
+                    positions=tuple(Position(tuple(p),mode,5/3.6,a) for p,mode,a in zip(points,modes,accuracy))
                     c.snapshot=lambda:(positions,flags)
                     previous_run=client.run if client else None
                     previous_requests=previous_run.requests if previous_run else 0
