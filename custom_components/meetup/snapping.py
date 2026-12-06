@@ -121,7 +121,7 @@ def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,canc
                   recovered=uncertain,position_assumption_uncertain=uncertain)
 
 
-def relax_source(network,guard,src,radius,recovery,accuracy,stage,cancel=None):
+def relax_source(network,guard,src,radius,recovery,accuracy,stage,cancel=None,*,wide=0.):
     """Reuse paid attachment search after an unsuccessful normal solve."""
     if src.mode=='car':return src
     if stage==0:
@@ -129,7 +129,13 @@ def relax_source(network,guard,src,radius,recovery,accuracy,stage,cancel=None):
         g,r=None,accuracy
     else:g,r=(guard if stage==1 else None),max(radius,recovery)
     roots=safe_walk(network,g,src.point,r,cancel)
-    if src.mode=='taxi':roots+=safe_stops(network,g,src.point,r,cancel)
+    if src.mode=='taxi':
+        stops=safe_stops(network,g,src.point,r,cancel)
+        if stage==1 and wide>r and not stops and not any(a.graph=='car' for a in src.roots):
+            # A foot island without a viable boarding route needs paid access
+            # to the next safe stop, not arbitrary growth of the map.
+            stops=safe_stops(network,guard,src.point,wide,cancel,nearest_only=True)
+        roots+=stops
     known={(a.graph,a.edge,a.fraction) for a in src.roots}
     extra=tuple(replace(a,seconds=a.meters/src.walking_mps) for a in roots if (a.graph,a.edge,a.fraction) not in known)
     return replace(src,roots=src.roots+extra,recovered=True,position_assumption_uncertain=True,group=None) if extra else src
