@@ -98,12 +98,12 @@ class SearchEngine:
         guard=ConnectorGuard(network,self.guard if previous is not None else None)
         self._invalidate_graph_memos();self.key=key;self.network=network;self.guard=guard;self.open_index=OpenIndex.build(network,Coverage(frozenset(self.records)),previous);self._prepared_dirty=dirty;self._compiled_records={k:r.fingerprint for k,r in self.records.items()}
     def _static(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.,*,last_loaded=False):
-        key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous,self.near_groups,tolerance)
+        key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous,self.near_groups,tolerance,last_loaded)
         if self.static_memo and self.static_memo[0]==key:return self.static_memo[1]
         sources=[]
         for j,i in enumerate(mobile):
             p=positions[i];prev=previous[j] if previous else None
-            source_key=(p.point,p.mode,p.walking_mps,radius,recovery,p.accuracy if p.mode!='car' else None,prev)
+            source_key=(p.point,p.mode,p.walking_mps,radius,recovery,p.accuracy if p.mode!='car' else None,last_loaded,prev)
             memo=self.source_memo.get(i)
             if memo and memo[0][:-1]==source_key[:-1] and (prev==memo[0][-1] or prev==memo[1].roots[0].point):
                 source=memo[1]
@@ -164,37 +164,36 @@ class SearchEngine:
             for i,src in enumerate(sources):
                 p=positions[mobile[i]]
                 if src.mode!='car':
-                    if stage==0 or stage>=2 and coverage.clearance(src.point)>max(radius,recovery)+SAFETY:
+                    if stage in (0,2) or stage==3 and coverage.clearance(src.point)>max(radius,recovery)+SAFETY:
                         changed[i]=relax_source(self.network,self.guard,src,radius,recovery,p.accuracy,max(0,stage-1),cancel)
                 elif stage<=1 and i in failed:
                     wide=p.accuracy if stage==0 else radius+recovery
-                    if wide is None or wide<=0 or coverage.clearance(src.point)<=wide+SAFETY:continue
+                    if wide is None or wide<=0:continue
                     try:alt=strict_car(self.network,src.point,radius,wide,cancel=cancel,
                                        previous=previous[i] if previous else None,excluded=failed[i],tried={a.edge for a in src.roots})
                     except SnapError:continue
                     changed[i]=replace(src,roots=src.roots+alt.roots,free_radius=max(src.free_radius,alt.free_radius),
                                        recovered=True,position_assumption_uncertain=True,group=None)
             new_target=target
-            if target and stage>=2 and coverage.clearance(target.point)>max(radius,target_recovery)+SAFETY:
+            if target and (stage==2 or stage==3 and coverage.clearance(target.point)>max(radius,target_recovery)+SAFETY):
                 extra=tuple(a for a in safe_walk(self.network,self.guard if stage==2 else None,target.point,max(radius,target_recovery),cancel)
                             if a not in target.walk)
                 if extra:new_target=replace(target,walk=target.walk+extra,recovered=True,air_fallback=True)
             if tuple(changed)!=sources or new_target!=target:
                 sources=tuple(changed);target=new_target;result=route()
-            if stage==1 or stage==3:
+            if stage==1:
                 while result is None and failed:
-                    # Existing directed labels skip an exhausted vehicle pocket.
-                    for i,seen in sorted(failed.items(),key=lambda row:len(row[1])):
+                    # One new directed entry per failed source, one shared solve.
+                    changed=list(sources)
+                    for i,seen in failed.items():
                         src=sources[i]
-                        if coverage.clearance(src.point)<=radius+recovery+SAFETY:continue
                         try:alt=strict_car(self.network,src.point,radius,radius+recovery,cancel=cancel,
                                            previous=previous[i] if previous else None,excluded=seen,tried={a.edge for a in src.roots})
                         except SnapError:continue
-                        changed=list(sources);changed[i]=replace(src,roots=src.roots+alt.roots,free_radius=max(src.free_radius,alt.free_radius),
+                        changed[i]=replace(src,roots=src.roots+alt.roots,free_radius=max(src.free_radius,alt.free_radius),
                             recovered=True,position_assumption_uncertain=True,group=None)
-                        sources=tuple(changed);break
-                    else:break
-                    result=route()
+                    if tuple(changed)==sources:break
+                    sources=tuple(changed);result=route()
         row=(sources,target,result);self.static_memo=(key,row);return row
     def _last_resort(self,sources,target,coverage,cancel):
         """Exhaust alternate directed entries on the loaded physical graph."""
@@ -372,10 +371,11 @@ class SearchEngine:
             component_points=set(meta.get('target_frontier',()))
             if result is None:
                 components.update(car.gps_components[car.edge_u[a.edge]] for s in sources for a in s.roots if a.graph=='car')
-                open_walk=set(self.open_index.walk)
-                for a in [a for src in sources for a in src.roots if a.graph=='walk']+list(target.walk if target else ()):
-                    closed,nodes=walking_component(self.network,a,coverage,cancel=cancel)
-                    if not closed:component_points.update(self.network.walk.point(n) for n in nodes&open_walk)
+                if self.open_index.walk:
+                    nodes=set()
+                    for a in [a for src in sources for a in src.roots if a.graph=='walk']+list(target.walk+target.taxi_walk if target else ()):
+                        walking_component(self.network,a,None,cancel=cancel,seen=nodes)
+                    component_points.update(self.network.walk.point(n) for n in nodes.intersection(self.open_index.walk))
             component_points.update(car.point(n) for n in self.open_index.car if car.gps_components[n] in components)
             candidates=[]
             snap_needed=[(not snap_failed or failed_slot is None or i==failed_slot) and coverage.clearance(p.point)<=r+SAFETY
