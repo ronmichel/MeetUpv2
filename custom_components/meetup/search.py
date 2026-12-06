@@ -73,7 +73,7 @@ class SearchEngine:
         self.provider=provider;self.prepared=prepared;self.client=traffic_client
         self.records={};self._invalidate_graph_memos();self.last_together=False;self.previous_point=None;self.previous_modes=None;self.previous_snaps={};self.map_span=None;self.near_groups=();self.group_sources=();self.witness_tiles=set();self._optional_probe=None
     def _invalidate_graph_memos(self):
-        self.key=None;self.network=None;self.guard=None;self.open_index=None;self.static_memo=None;self.target_memo=None;self.source_memo={};self.proof_memo=None;self._prepared_dirty=False;self._compiled_records={}
+        self.key=None;self.network=None;self.guard=None;self.open_index=None;self.static_memo=None;self.target_memo=None;self.source_memo={};self.proof_memo=None;self.resort_memo=None;self._prepared_dirty=False;self._compiled_records={}
     def clear(self):
         self.records.clear();self.provider.disk.protect(());self._invalidate_graph_memos();self.previous_point=None;self.previous_modes=None;self.previous_snaps.clear();self.map_span=None;self.near_groups=();self._optional_probe=None;self.witness_tiles.clear();self.provider.disk.clear();self.provider.repair_after.clear();self.prepared.clear()
     def activate(self,cancel=None,*,profile='both'):
@@ -201,10 +201,12 @@ class SearchEngine:
         row=(sources,target,result);self.static_memo=(key,row);return row
     def _last_resort(self,sources,target,coverage,cancel,normal):
         """Exhaust alternate directed entries on the loaded physical graph."""
+        key=(sources,target,coverage.keys,normal)
+        if self.resort_memo and self.resort_memo[0]==key:return self.resort_memo[1]
         failed={}
         while True:
             result=solve(self.network,sources,target,cancel=cancel,coverage=coverage,_failed_car=failed)
-            if result is not None:return sources,target,result
+            if result is not None:break
             changed=list(sources)
             for i,src in enumerate(sources):
                 if src.mode=='car':
@@ -224,8 +226,9 @@ class SearchEngine:
             if target:
                 a=last_walk(self.network,target.point,target.walk,cancel,reverse=True)
                 if a is not None:new_target=replace(target,walk=target.walk+(a,),recovered=True,air_fallback=True)
-            if tuple(changed)==sources and new_target==target:return sources,target,None
+            if tuple(changed)==sources and new_target==target:break
             sources=tuple(changed);target=new_target;failed.clear()
+        row=(sources,target,result);self.resort_memo=(key,row);return row
 
     def map_current(self):
         return all(self.provider.current(r) for r in self.records.values())
