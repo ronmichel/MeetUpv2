@@ -170,34 +170,25 @@ class SearchEngine:
             normal=radius+recovery
             return max(src.free_radius,coverage.clearance(src.point)-SAFETY) if src.free_radius>normal else normal
         for stage in range(4):
-            if result is not None:break
-            changed=list(sources)
-            for i,src in enumerate(sources):
-                p=positions[mobile[i]]
-                if src.mode!='car':
-                    if stage in (0,2) or stage==3 and coverage.clearance(src.point)>max(radius,recovery)+SAFETY:
-                        changed[i]=relax_source(self.network,self.guard,src,radius,recovery,p.accuracy,max(0,stage-1),cancel,
-                                                wide=coverage.clearance(src.point)-SAFETY if stage==2 else 0.)
-                elif stage<=1 and i in failed:
-                    changed[i]=_retry_car(self.network,src,radius,p.accuracy if stage==0 else car_width(src),
-                                          failed[i],cancel,previous=previous[i] if previous else None)
-            new_target=target
-            if target and (stage==2 or stage==3 and coverage.clearance(target.point)>max(radius,target_recovery)+SAFETY):
-                extra=tuple(a for a in safe_walk(self.network,self.guard if stage==2 else None,target.point,max(radius,target_recovery),cancel)
-                            if a not in target.walk)
-                if extra:new_target=replace(target,walk=target.walk+extra,recovered=True,air_fallback=True)
-            if tuple(changed)!=sources or new_target!=target:
+            while result is None:
+                changed=list(sources)
+                for i,src in enumerate(sources):
+                    p=positions[mobile[i]]
+                    if src.mode!='car':
+                        if stage in (0,2) or stage==3 and coverage.clearance(src.point)>max(radius,recovery)+SAFETY:
+                            changed[i]=relax_source(self.network,self.guard,src,radius,recovery,p.accuracy,max(0,stage-1),cancel,
+                                                    wide=coverage.clearance(src.point)-SAFETY if stage==2 else 0.)
+                    elif stage<=1 and i in failed:
+                        changed[i]=_retry_car(self.network,src,radius,p.accuracy if stage==0 else car_width(src),
+                                              failed[i],cancel,previous=previous[i] if previous else None)
+                new_target=target
+                if target and (stage==2 or stage==3 and coverage.clearance(target.point)>max(radius,target_recovery)+SAFETY):
+                    extra=tuple(a for a in safe_walk(self.network,self.guard if stage==2 else None,target.point,max(radius,target_recovery),cancel)
+                                if a not in target.walk)
+                    if extra:new_target=replace(target,walk=target.walk+extra,recovered=True,air_fallback=True)
+                if tuple(changed)==sources and new_target==target:break
                 sources=tuple(changed);target=new_target;result=route()
-            if stage==1:
-                while result is None and failed:
-                    # One new directed entry per failed source, one shared solve.
-                    changed=list(sources)
-                    for i,seen in failed.items():
-                        src=sources[i]
-                        changed[i]=_retry_car(self.network,src,radius,car_width(src),seen,cancel,
-                                              previous=previous[i] if previous else None)
-                    if tuple(changed)==sources:break
-                    sources=tuple(changed);result=route()
+                if stage!=1:break
         row=(sources,target,result);self.static_memo=(key,row);return row
     def _last_resort(self,sources,target,coverage,cancel,normal):
         """Exhaust alternate directed entries on the loaded physical graph."""
