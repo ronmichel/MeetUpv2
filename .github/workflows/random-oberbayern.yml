@@ -2,7 +2,7 @@ name: Random Oberbayern OSM routing
 on:
   push:
     branches: [cleanup/solver-ablation]
-    paths: ['scripts/random_oberbayern.py', '.github/workflows/random-oberbayern.yml']
+    paths: ['scripts/random_oberbayern.py', '.github/workflows/random-oberbayern.yml', 'custom_components/meetup/search.py', 'custom_components/meetup/snapping.py']
   workflow_dispatch:
 permissions:
   contents: read
