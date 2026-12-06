@@ -63,7 +63,7 @@ def has_conditional(tags,keys):return any(k.endswith(':conditional') and k.split
 def blocked_node(tags,mode):
     barrier=tags.get('barrier');keys=ACCESS_KEYS[mode]
     if not tags:return False
-    if barrier in BARRIERS or tags.get('locked')=='yes' and barrier or has_conditional(tags,keys) or not accessible(tags,mode):return True
+    if barrier in BARRIERS or tags.get('locked')=='yes' and barrier or not accessible(tags,mode):return True
     explicit=next((tags[k] for k in keys if k in tags),None) in ALLOW
     return bool(barrier and barrier not in PASSABLE[mode] and not explicit or mode=='car' and barrier=='kerb' and tags.get('kerb')=='raised' and not explicit)
 
@@ -79,8 +79,7 @@ def speed(tags,forward):
     return min(CAR_CAP,base/3.6)
 
 def directions(t,walking=False):
-    mode='walk' if walking else 'car';keys=ACCESS_KEYS[mode]
-    if has_conditional(t,keys) or any(k.endswith(':conditional') and (k=='oneway:conditional' and not walking or k.startswith('oneway:foot:') and walking or not walking and k.startswith(('oneway:vehicle:','oneway:motorcar:','oneway:motor_vehicle:'))) for k in t):return 0
+    mode='walk' if walking else 'car'
     v=t.get('oneway:foot','no') if walking else next((t[k] for k in ('oneway:motorcar','oneway:motor_vehicle','oneway:vehicle','oneway') if k in t),'yes' if t.get('junction') in ('roundabout','circular') or t.get('highway') in ('motorway','motorway_link') else 'no')
     if v not in ('yes','1','true','no','0','false','-1'):return 0
     return (FWD if v!='-1' and accessible(t,mode,'forward') else 0)|(BWD if v not in ('yes','1','true') and accessible(t,mode,'backward') else 0)
@@ -387,7 +386,7 @@ def compile_network(elements,previous=None,*,profile='both'):
     @lru_cache(maxsize=512)
     def car_profiles(tags,f):
         t=dict(tags);road=t['highway']
-        stop=road not in ('motorway','motorway_link','trunk','trunk_link') and t.get('motorroad')!='yes' and t.get('junction') not in ('roundabout','circular') and t.get('service') not in ('driveway','emergency_access') and not any((k.startswith(('parking','stopping')) and (v in ('no','none','no_stopping','no_stopping_zone') or k.endswith(':conditional'))) for k,v in t.items())
+        stop=road not in ('motorway','motorway_link','trunk','trunk_link') and t.get('motorroad')!='yes' and t.get('junction') not in ('roundabout','circular') and t.get('service') not in ('driveway','emergency_access') and not any((k.startswith(('parking','stopping')) and not k.endswith(':conditional') and v in ('no','none','no_stopping','no_stopping_zone')) for k,v in t.items())
         gps=t.get('service') not in ('driveway','parking_aisle','drive-through','emergency_access') and not any(t.get(k+s)=='private' for k in ACCESS_KEYS['car'] for s in ('',':forward',':backward'))
         return ROADS.index(road),tuple((forward,speed(t,forward),(FWD if forward else 0)|(STOP if stop else 0)|(GPS if gps else 0)|(UNRESTRICTED if road=='motorway' and not has_conditional(t,('maxspeed',)) and t.get('maxspeed:'+('forward' if forward else 'backward'),t.get('maxspeed','')).lower().strip()=='none' else 0)) for forward in (True,False) if f&(FWD if forward else BWD))
     last_way=None
@@ -402,18 +401,21 @@ def compile_network(elements,previous=None,*,profile='both'):
     oo,oa=extend(len(ci),[(au[a],a) for a in added],old_car,('node_out_offsets','node_out_arcs'))
     io,ia=extend(len(ci),[(av[a],a) for a in added],old_car,('node_in_offsets','node_in_arcs'))
     eo,ea=extend(len(cu),[(ae[a],a) for a in added],old_car,('edge_arc_offsets','edge_arcs'))
-    rules={};blocked=set()
+    rules={};blocked=set();turn_changed=False
     for rel in (() if profile=='walk' else relations.values()):
         t=rel.get('tags',{});kind=t.get('restriction:motorcar',t.get('restriction:motor_vehicle',t.get('restriction:vehicle',t.get('restriction',''))))
         if not car_restriction(t):continue
         members=rel.get('members',[]);fr=[m['ref'] for m in members if m.get('role')=='from' and m.get('type')=='way'];to=[m['ref'] for m in members if m.get('role')=='to' and m.get('type')=='way'];via=[m for m in members if m.get('role')=='via']
         conditional=next((t[k] for k in ('restriction:motorcar:conditional','restriction:motor_vehicle:conditional','restriction:vehicle:conditional','restriction:conditional') if k in t),'')
-        if not kind and conditional:kind=conditional.split('@',1)[0].strip()
+        if conditional:issues.add('conditional_restriction_ignored')
+        if not kind:continue
         if len(fr)==1 and len(to)==1 and len(via)==1 and via[0].get('type')=='node' and kind.startswith(('no_','only_')):
             rules.setdefault((fr[0],via[0]['ref']),[]).append((kind,to[0]))
-            if conditional:issues.add('conditional_restriction_conservative')
             continue
         via_ways=[m['ref'] for m in via if m.get('type')=='way']
+        # An existing unsupported relation can change when a referenced way arrives.
+        if previous is not None and not turn_changed:
+            turn_changed=any(w in ways and w not in previous._raw_tables['way'] for w in chain(fr,via_ways))
         if via_ways and kind.startswith('no_'):
             v=via_ways[0];junctions=set(ways.get(v,{}).get('nodes',()))
             for f in fr:
@@ -425,7 +427,7 @@ def compile_network(elements,previous=None,*,profile='both'):
             for f in fr:
                 blocked.update((f,n) for n in junctions.intersection(ways.get(f,{}).get('nodes',())))
         issues.add('unsupported_restriction')
-    turns=[];turn_base=old_car if old_car is not None and len(relations)==len(previous._raw_tables['relation']) and 'unsupported_restriction' not in issues else None
+    turns=[];turn_base=old_car if old_car is not None and len(relations)==len(previous._raw_tables['relation']) and not turn_changed else None
     plain=turn_base is None and not rules and not blocked
     changed={a for n in set(au[old_arcs:]) for a in row(io,ia,n) if a<old_arcs} if turn_base is not None else ()
     incoming=() if plain else chain(sorted(changed),added) if turn_base is not None else range(len(av))

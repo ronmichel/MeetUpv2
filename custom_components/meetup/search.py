@@ -329,13 +329,15 @@ class SearchEngine:
             # No progress is a scheduling signal, never a proof. Restrict
             # speculative work to one cell, retaining all mandatory repairs.
             if result and not mandatory:
-                lower=meta.get('conditional_lower_seconds') or 0.;keys=frozenset(self.records)
+                lower=meta.get('conditional_lower_seconds') or 0.;keys={k:r.fingerprint for k,r in self.records.items()}
                 old=self._optional_probe;stalled=0
-                if old and old[0]==signature and old[1]<=keys:
-                    stalled=old[4] if old[1]==keys else old[4]+1 if result.seconds>=old[2]-max(1.,tolerance) and lower<=old[3]+max(1.,tolerance) else 0
+                if old and old[0]==signature and old[1].items()<=keys.items():
+                    if result.seconds>=old[2]-max(1.,tolerance) and lower<=old[3]+max(1.,tolerance):
+                        stalled=old[4]+(old[1]!=keys)
                 self._optional_probe=(signature,keys,result.seconds,lower,stalled)
                 if stalled>=2:
-                    if probe_spent:reason='proof_stalled';break
+                    if probe_spent or old[1]==keys:
+                        pending=False;optional_stop=True;reason='proof_stalled';break
                     limit=1;probe_spent=True
             exclude=horizon is not None and meta.get('snap_covered') and all(s.mode!='taxi' for s in sources)
             for priority,_,k in candidates:
