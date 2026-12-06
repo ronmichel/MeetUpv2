@@ -1,7 +1,8 @@
 """Deterministic paid connectors and strict-car GPS correction; no branch ledger."""
 from dataclasses import dataclass,replace
+from math import isfinite,pi
 from .csr_graph import STOP,GPS,FWD,BWD,row
-from .tile_grid import distance,strictly_covered
+from .tile_grid import R,distance,strictly_covered
 
 
 @dataclass(frozen=True,slots=True)
@@ -24,6 +25,7 @@ class Source:
     competitor_components:tuple=()
     recovered:bool=False
     group:int|None=None
+    position_assumption_uncertain:bool=False
 
 
 class SnapError(ValueError):
@@ -61,48 +63,88 @@ def snap_rank(hit,previous=None):
     return (round(d,2),distance(q,previous),d,e,f) if previous is not None else (d,e,f)
 
 
-def strict_car(network,p,radius,wide,*,cancel=None,previous=None):
+def strict_car(network,p,radius,wide,*,cancel=None,previous=None,excluded=(),tried=(),last=False,components=None):
     car=network.car;index=network.car_index
     def component(e):return car.gps_components[car.edge_u[e]]
-    def public(e,q=None):return component(e)>=0 and any(car.arc_flags[a]&GPS for a in car.arcs(e))
+    def public(e,q=None):return component(e)>=0 and (components is None or component(e) in components) and any(car.arc_flags[a]&GPS for a in car.arcs(e))
     def rank(*hit):return snap_rank(hit,previous)
+    def unused(hit):
+        e,f,_,_=hit
+        if e in tried:return False
+        if 0<f<1:return any(a not in excluded for a in car.arcs(e))
+        n=car.edge_u[e] if f<=0 else car.edge_v[e]
+        return any(a not in excluded for a in car.outgoing(n)) or not any(
+            a in excluded and car.arc_flags[a]&STOP for a in row(car.node_in_offsets,car.node_in_arcs,n))
     competitors=()
-    if len(car.component_lengths)==1:
-        hit=index.nearest(p,wide,public,cancel,rank=rank,tie=.011 if previous is not None else 0.)
+    if last or len(car.component_lengths)==1 and not tried:
+        hit=index.nearest(p,wide,lambda e,q:public(e) and e not in tried and any(a not in excluded for a in car.arcs(e)),
+                          cancel,rank=rank,tie=.011 if previous is not None else 0.)
     else:
         # Prefer the longest discovered public component, then the snap rank.
-        candidates=[h for h in index.radius(p,wide,cancel) if public(h[0])]
+        candidates=[h for h in index.radius(p,wide,cancel) if public(h[0]) and (not tried or unused(h))]
         hit=min(candidates,key=lambda h:(-car.component_lengths[component(h[0])],*rank(*h)),default=None)
         if hit:competitors=tuple(sorted({component(h[0]) for h in candidates}-{component(hit[0])}))
     if hit is None:raise SnapError('no_public_vehicle_snap')
     e,f,q,d=hit
-    return Source(p,'car',0.,(Attachment('car',e,f,q,d,0.),),wide if d>radius else radius,competitors,d>radius)
+    return Source(p,'car',0.,(Attachment('car',e,f,q,d,0.),),max(radius,d) if last else wide if d>radius else radius,
+                  competitors,d>radius,position_assumption_uncertain=last or d>radius)
 
 
-def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,cancel=None,previous=None):
+def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,cancel=None,previous=None,accuracy=None,walk_recovery=0.,last_resort=False):
     if not 1/3.6<=walking_mps<=12/3.6:raise ValueError('walking speed outside 1–12 km/h')
     if radius<0 or car_recovery<0:raise ValueError('negative snap radius')
-    if mode=='car':return replace(strict_car(network,p,radius,radius+car_recovery,cancel=cancel,previous=previous),walking_mps=walking_mps)
+    if mode=='car':
+        try:src=strict_car(network,p,radius,radius+car_recovery,cancel=cancel,previous=previous)
+        except SnapError:
+            if not last_resort:raise
+            src=strict_car(network,p,radius,pi*R,cancel=cancel,previous=previous,last=True)
+        return replace(src,walking_mps=walking_mps)
     if mode not in ('walking','taxi'):raise ValueError('invalid mobile mode')
-    foot=safe_walk(network,guard,p,radius,cancel,nearest_only=mode=='walking')
-    roots=foot[:1]
-    if mode=='taxi':
-        direct=safe_stops(network,guard,p,min(radius,10.) if foot else radius,cancel)
-        roots=foot+[a for a in direct if not foot or a.meters<10.]
+    def candidates(g,r,*,gps=False,last=False):
+        foot=safe_walk(network,g,p,r,cancel,nearest_only=last or mode=='walking' and not gps)
+        if mode=='walking':return foot
+        direct=safe_stops(network,g,p,r if gps or last or not foot else min(r,10.),cancel,nearest_only=last)
+        return foot+[a for a in direct if gps or last or not foot or a.meters<10.]
+    roots=candidates(guard,radius);uncertain=not roots
+    if not roots and accuracy is not None and isfinite(accuracy) and accuracy>0:
+        # The attachment itself is a plausible GPS position, not a proven
+        # crossing of the obstacle between the reported point and the road.
+        roots=candidates(None,min(accuracy,radius),gps=True)
+        if previous is not None:roots.sort(key=lambda a:snap_rank((a.edge,a.fraction,a.point,a.meters),previous))
+    if not roots and walk_recovery>0:
+        if walk_recovery>radius:roots=candidates(guard,walk_recovery)
+        if not roots:roots=candidates(None,max(radius,walk_recovery),last=True)
+    if not roots and last_resort:
+        roots=candidates(guard,pi*R,last=True) or candidates(None,pi*R,last=True)
     if not roots:raise SnapError('no_safe_walk_snap')
-    return Source(p,mode,walking_mps,tuple(replace(a,seconds=a.meters/walking_mps) for a in roots))
+    return Source(p,mode,walking_mps,tuple(replace(a,seconds=a.meters/walking_mps) for a in roots),
+                  recovered=uncertain,position_assumption_uncertain=uncertain)
 
 
-def walking_component(network,attachment,coverage,*,limit=None,cancel=None,directed=False,reverse=False):
+def relax_source(network,guard,src,radius,recovery,accuracy,stage,cancel=None):
+    """Reuse paid attachment search after an unsuccessful normal solve."""
+    if src.mode=='car':return src
+    if stage==0:
+        if accuracy is None or not isfinite(accuracy) or accuracy<=0:return src
+        g,r=None,accuracy
+    else:g,r=(guard if stage==1 else None),max(radius,recovery)
+    roots=safe_walk(network,g,src.point,r,cancel)
+    if src.mode=='taxi':roots+=safe_stops(network,g,src.point,r,cancel)
+    known={(a.graph,a.edge,a.fraction) for a in src.roots}
+    extra=tuple(replace(a,seconds=a.meters/src.walking_mps) for a in roots if (a.graph,a.edge,a.fraction) not in known)
+    return replace(src,roots=src.roots+extra,recovered=True,position_assumption_uncertain=True,group=None) if extra else src
+
+
+def walking_component(network,attachment,coverage,*,limit=None,cancel=None,directed=False,reverse=False,seen=None):
     """Sealed physical component, or sealed directed snap reachability."""
-    g=network.walk;seen=set();a,b=g.endpoints(attachment.edge);f=attachment.fraction;flags=g.edge_flags[attachment.edge]
+    g=network.walk;seen=set() if seen is None else seen;a,b=g.endpoints(attachment.edge);f=attachment.fraction;flags=g.edge_flags[attachment.edge]
     stack=[n for n,allowed in ((a,f<=0 or flags&(FWD if reverse else BWD)),(b,f>=1 or flags&(BWD if reverse else FWD))) if allowed] if directed else [a,b]
     while stack:
         if cancel:cancel()
         u=stack.pop()
         if u in seen:continue
         seen.add(u)
-        if (limit is not None and len(seen)>limit) or not strictly_covered(g.point(u),coverage.keys):return False,seen
+        if (limit is not None and len(seen)>limit) or coverage is not None and not strictly_covered(g.point(u),coverage.keys):return False,seen
         if directed:stack.extend(v for v,_,_ in g.outgoing(u,reverse))
         else:
             for e in row(g.incidence_offsets,g.incidence_edges,u):
@@ -127,3 +169,25 @@ def recovery_walk_roots(network,guard,attachment,p,radius,coverage,cancel=None,*
         seen.update(nodes);out.append(a)
         if not closed:break
     return tuple(out)
+
+
+
+def last_walk(network,p,roots,cancel=None,*,reverse=False):
+    """Nearest new directed entry on an already connected physical network.
+
+    Do not jump between sealed physical islands simply to manufacture a route.
+    The off-network connector remains a paid, uncertain position hypothesis.
+    """
+    g=network.walk;physical=set();reached=set()
+    for a in roots:
+        if a.graph!='walk':continue
+        walking_component(network,a,None,cancel=cancel,seen=physical)
+        walking_component(network,a,None,cancel=cancel,directed=True,reverse=reverse,seen=reached)
+    if not physical:return None
+    def accept(e,q):
+        a,b=g.endpoints(e);f=g.edge_flags[e]
+        return a in physical and b in physical and (
+            a not in reached and (f&(FWD if reverse else BWD) or q==g.point(a)) or
+            b not in reached and (f&(BWD if reverse else FWD) or q==g.point(b)))
+    hit=network.walk_index.nearest(p,pi*R,accept,cancel)
+    return Attachment('walk',*hit,0.) if hit else None

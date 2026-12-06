@@ -1,0 +1,72 @@
+name: Random Oberbayern OSM routing
+on:
+  push:
+    branches: [cleanup/solver-ablation]
+    paths: ['scripts/random_oberbayern.py', '.github/workflows/random-oberbayern.yml', 'custom_components/meetup/search.py', 'custom_components/meetup/snapping.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: random-oberbayern-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  osm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: oberbayern-pbf
+          run-id: 47646664203
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/osm
+      - name: Verify the exact baseline extract
+        run: (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oberbayern-pbf
+          path: ${{ runner.temp }}/osm/
+          compression-level: 0
+          retention-days: 14
+  random:
+    needs: osm
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        people: [2, 3, 4]
+        distance:
+          - {min: 1, max: 5, seed: 101}
+          - {min: 5, max: 15, seed: 202}
+          - {min: 15, max: 25, seed: 303}
+          - {min: 25, max: 40, seed: 404}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pytest aiohttp
+      - uses: actions/download-artifact@v4
+        with:
+          name: oberbayern-pbf
+          path: ${{ runner.temp }}/osm
+      - name: Verify identical data and run unfiltered scenarios without traffic
+        env:
+          PEOPLE: ${{ matrix.people }}
+          MIN_KM: ${{ matrix.distance.min }}
+          MAX_KM: ${{ matrix.distance.max }}
+          SEED: ${{ matrix.distance.seed }}
+        run: |
+          set -euo pipefail
+          (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
+          python -u scripts/random_oberbayern.py --pbf "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" --people "$PEOPLE" --min-km "$MIN_KM" --max-km "$MAX_KM" --seed "$((SEED * 10 + PEOPLE))" --output "$RUNNER_TEMP/random.json" | tee "$RUNNER_TEMP/random.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: random-${{ matrix.people }}-${{ matrix.distance.min }}-${{ matrix.distance.max }}
+          path: |
+            ${{ runner.temp }}/random.json
+            ${{ runner.temp }}/random.log
+          retention-days: 14

@@ -1,0 +1,45 @@
+name: Oberbayern exact failure replay
+on:
+  push:
+    branches: [cleanup/solver-ablation]
+    paths: ['scripts/replay_oberbayern.py', 'scripts/oberbayern_failures.json', '.github/workflows/replay-oberbayern.yml', 'custom_components/meetup/search.py', 'custom_components/meetup/snapping.py', 'custom_components/meetup/solver.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pytest aiohttp
+      - uses: actions/download-artifact@v4
+        with:
+          name: oberbayern-pbf
+          run-id: 47646664203
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/osm
+      - name: Replay original coordinates and log snap/graph evidence
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
+          extra=(); if [[ "$SHARD" == 5 ]]; then extra+=(--diagnose-only); fi
+          python -u scripts/replay_oberbayern.py --pbf "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" --shard "$SHARD" --output "$RUNNER_TEMP/replay.json" "${extra[@]}" | tee "$RUNNER_TEMP/replay.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: replay-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/replay.json
+            ${{ runner.temp }}/replay.log
+          retention-days: 14
