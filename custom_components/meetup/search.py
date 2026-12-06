@@ -150,11 +150,8 @@ class SearchEngine:
             # branch ledger. A sealed normal component remains admissible.
             changed=list(sources)
             for i,src in enumerate(sources):
-                if target and failed and i not in failed:continue
-                foot=next((a for a in src.roots if a.graph=='walk'),None)
-                if src.mode=='taxi' or foot is None or coverage.clearance(src.point)<=radius+SAFETY:continue
-                alternatives=recovery_walk_roots(self.network,self.guard,foot,src.point,radius,coverage,cancel)
-                changed[i]=extend_roots(src,alternatives,uncertain=False)
+                if src.mode!='walking' or target and failed and i not in failed or coverage.clearance(src.point)<=radius+SAFETY:continue
+                changed[i]=extend_roots(src,recovery_walk_roots(self.network,self.guard,src.roots[0],src.point,radius,coverage,cancel),uncertain=False)
             if tuple(changed)!=sources:
                 sources=tuple(changed)
                 result=route()

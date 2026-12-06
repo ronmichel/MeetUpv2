@@ -81,12 +81,11 @@ def strict_car(network,p,radius,wide,*,cancel=None,previous=None,excluded=(),tri
         hit=index.nearest(p,wide,available,cancel,rank=rank,tie=.011 if previous is not None else 0.)
         hits=[hit] if hit else []
     else:
-        # Keep the normal longest-component preference. Recovery can solve
-        # the remaining bounded entry hypotheses together instead of N times.
-        candidates=[h for h in index.radius(p,wide,cancel) if available(h[0],h[2])]
-        hit=min(candidates,key=lambda h:(-car.component_lengths[component(h[0])],*rank(*h)),default=None)
-        hits=candidates if batch else [hit] if hit else []
-        if hit:competitors=tuple(sorted({component(h[0]) for h in candidates}-{component(hit[0])}))
+        hits=[h for h in index.radius(p,wide,cancel) if available(h[0],h[2])]
+        if hits:
+            hit=min(hits,key=lambda h:(-car.component_lengths[component(h[0])],*rank(*h)))
+            competitors=tuple(sorted({component(h[0]) for h in hits}-{component(hit[0])}))
+            if not batch:hits=[hit]
     if not hits:raise SnapError('no_public_vehicle_snap')
     d=max(h[3] for h in hits)
     return Source(p,'car',0.,tuple(Attachment('car',*h,0.) for h in hits),max(radius,d) if last else wide if d>radius else radius,
@@ -143,13 +142,10 @@ def relax_source(network,guard,src,radius,recovery,accuracy,stage,cancel=None,*,
 
 
 def extend_roots(src,roots,*,uncertain=True):
-    known={(a.graph,a.edge,a.fraction) for a in src.roots}
-    extra=[]
-    for a in roots:
-        key=(a.graph,a.edge,a.fraction)
-        if key not in known:
-            known.add(key);extra.append(replace(a,seconds=a.meters/src.walking_mps))
-    return replace(src,roots=src.roots+tuple(extra),recovered=True,position_assumption_uncertain=src.position_assumption_uncertain or uncertain,group=None if uncertain else src.group) if extra else src
+    def key(a):return a.graph,a.edge,a.fraction
+    known={key(a) for a in src.roots}
+    extra={key(a):replace(a,seconds=a.meters/src.walking_mps) for a in roots if key(a) not in known}
+    return replace(src,roots=src.roots+tuple(extra.values()),recovered=True,position_assumption_uncertain=src.position_assumption_uncertain or uncertain,group=None if uncertain else src.group) if extra else src
 
 
 def walking_component(network,attachment,coverage,*,limit=None,cancel=None,directed=False,reverse=False,seen=None):
