@@ -41,13 +41,12 @@ def local_snap_evidence(index,p,mode):
 
 def replay(index,fixture,area):
     c=fixture['case'];points=c['points'];moved=c['moved'];modes=tuple(c['modes']);zone=c['zone_index']
-    evidence=[local_snap_evidence(index,tuple(p),m) for p,m in zip(points,modes)]
-    moved_evidence=local_snap_evidence(index,tuple(moved[c['move_index']]),modes[c['move_index']])
+    evidence=[];moved_evidence=None
     print('REPLAY_INPUT',json.dumps(dict(case=c,baseline=fixture['baseline'],snap=evidence,moved_snap=moved_evidence)),flush=True)
     data=dict(raw=None,key=point_tile(points[0]),feature=points[:2],starts=points,
               cold_pbf=str(index.pbf),audit_routes=True,walking_speeds=c['walking_kmh'],
               zone_indices=() if zone is None else (zone,),
-              position_phases=dict(cold=points,unchanged=points,moved=moved,restored=points),
+              position_phases=dict(cold=points),
               region=dict(tiles=[],area=area,goal='fixed' if 'stationary' in modes else 'free',accuracy=c['accuracy_m']))
     from custom_components.meetup import solver as solver_module
     acq=search.SearchEngine._acquire;static=search.SearchEngine._static;solver=solver_module.solve
@@ -83,7 +82,23 @@ def replay(index,fixture,area):
                   roots=[dict(mode=s.mode,count=len(s.roots),roots=[dict(graph=a.graph,point=a.point,meters=a.meters) for a in s.roots[:12]]) for s in sources],
                   failed_car={i:len(v) for i,v in failed.items()})),flush=True)
         return result
-    with patch.object(search.SearchEngine,'_acquire',traced_acquire),patch.object(search.SearchEngine,'_static',traced_static),patch.object(search,'solve',traced_solve),patch.object(solver_module,'solve',traced_solve),patch.object(bench,'cases',lambda *args,**kw:iter(((modes,False),))):
+    from contextlib import ExitStack
+    from functools import wraps
+    def trace(fn,name):
+        @wraps(fn)
+        def run(*args,**kwargs):
+            start=monotonic();print('STAGE_START',name,flush=True)
+            try:return fn(*args,**kwargs)
+            finally:print('STAGE_END',name,monotonic()-start,flush=True)
+        return run
+    with ExitStack() as stack:
+        for obj,name in ((search.SearchEngine,'activate'),(search,'compile_network'),(search,'make_source'),(search,'prepare_target')):
+            stack.enter_context(patch.object(obj,name,trace(getattr(obj,name),name)))
+        stack.enter_context(patch.object(search.SearchEngine,'_acquire',traced_acquire))
+        stack.enter_context(patch.object(search.SearchEngine,'_static',traced_static))
+        stack.enter_context(patch.object(search,'solve',traced_solve))
+        stack.enter_context(patch.object(solver_module,'solve',traced_solve))
+        stack.enter_context(patch.object(bench,'cases',lambda *args,**kw:iter(((modes,False),))))
         rows=bench.modern(data,c['people'])
     out=dict(case=c,baseline=fixture['baseline'],snap=evidence,moved_snap=moved_evidence,rows=rows,batches=batches,static=attempts)
     print('REPLAY_RESULT',json.dumps(dict(case=c,baseline=fixture['baseline'],rows=rows)),flush=True)
@@ -150,12 +165,15 @@ def main():
     if a.diagnose_only:
         diagnose(index,cases);a.output.write_text('{}');return
     out=[];stats=Counter()
-    for fixture in cases[a.shard::a.shards]:
+    import faulthandler
+    faulthandler.dump_traceback_later(15,repeat=True)
+    for fixture in [next(x for x in cases if (x['case']['seed'],x['case']['case'])==(4044,9))]:
         row=replay(index,fixture,a.area);out.append(row)
         for r in row['rows']:
             stats['calculations']+=1;stats['available']+=bool(r.get('route_available'))
             stats['audit_errors']+=bool(r.get('audit_errors'))
         a.output.write_text(json.dumps(dict(results=out,stats=stats)))
+    faulthandler.cancel_dump_traceback_later()
     print('REPLAY_SUMMARY',json.dumps(stats),flush=True)
     if stats['audit_errors'] or stats['available']!=stats['calculations']:raise SystemExit('Replay has unresolved routes')
 

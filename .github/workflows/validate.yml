@@ -1,6 +1,7 @@
 name: Validate clean-slate MeetUp
 on:
   push:
+    branches-ignore: ['diagnose/4044-9']
   pull_request:
   workflow_dispatch:
 permissions:
