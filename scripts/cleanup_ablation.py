@@ -18,6 +18,9 @@ import ablation
 import compare_legacy as bench
 from custom_components.meetup import solver,uncertainty
 from custom_components.meetup.csr_graph import compile_network,STOP
+from custom_components.meetup.connector import ConnectorGuard,intersects
+from custom_components.meetup.snapping import safe_walk,safe_stops
+from custom_components.meetup.tile_grid import interpolate
 from custom_components.meetup.pbf import PBFIndex
 from custom_components.meetup.tile_grid import Coverage,point_tile,tile_bbox,tile_area,destination,distance
 from custom_components.meetup.zone_approach import TargetSnap
@@ -39,6 +42,24 @@ def guided_taxi(network,sources,target,view=None,cancel=None):
                  for r in (solver.solve(network,(src,),target,cost_views=(view,),
                             cancel=cancel,use_potential=True if warm else None,
                             _prepared=(overlay,field)),))
+
+
+def diagnose_snap(network,raw,p):
+    guard=ConnectorGuard(network)
+    if safe_walk(network,guard,p,100.) or safe_stops(network,guard,p,100.):return
+    nodes={i:(e['lat'],e['lon']) for (kind,i),e in raw.items() if kind=='node'}
+    for kind,find in (('walk',safe_walk),('stop',safe_stops)):
+        for a in find(network,None,p,100.)[:3]:
+            segments=[guard.segments[e] for e in guard.index.candidates(interpolate(p,a.point,.5),a.meters/2+1e-4)
+                      if intersects(p,a.point,*guard.segments[e])]
+            for x,y in segments:
+                ids={i for i,q in nodes.items() if q==x or q==y}
+                origins=[(k,i,e.get('tags',{})) for (k,i),e in raw.items()
+                         if k=='node' and x==y and i in ids or k=='way' and x!=y and
+                         any(u in ids and v in ids and {nodes[u],nodes[v]}=={x,y}
+                             for u,v in zip(e.get('nodes',()),e.get('nodes',())[1:]))]
+                print('SNAP_BLOCKER',json.dumps(dict(kind=kind,meters=a.meters,point=p,snap=a.point,
+                    segment=(x,y),zero_length=x==y,origins=origins)),flush=True)
 
 
 def real_fixture(pbf,scale,goal,people):
@@ -79,6 +100,7 @@ def real_fixture(pbf,scale,goal,people):
     if goal=='fixed':starts[-1]=anchor(center,700.)
     if len(set(starts))!=people:raise RuntimeError('Duplicate real benchmark starts')
     moved=[destination(starts[0],65.,12.),*starts[1:]]
+    if scale=='regional':diagnose_snap(n,raw,moved[0])
     features=[]
     for p in starts:
         for edge,_,_,_ in n.car_index.radius(p,300.):
