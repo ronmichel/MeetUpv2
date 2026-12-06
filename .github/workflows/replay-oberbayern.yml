@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4]
+        shard: [0, 1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7.1.0
@@ -33,7 +33,8 @@ jobs:
         run: |
           set -euo pipefail
           (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
-          python -u scripts/replay_oberbayern.py --pbf "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" --shard "$SHARD" --output "$RUNNER_TEMP/replay.json" | tee "$RUNNER_TEMP/replay.log"
+          extra=(); if [[ "$SHARD" == 5 ]]; then extra+=(--diagnose-only); fi
+          python -u scripts/replay_oberbayern.py --pbf "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" --shard "$SHARD" --output "$RUNNER_TEMP/replay.json" "${extra[@]}" | tee "$RUNNER_TEMP/replay.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

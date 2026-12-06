@@ -7,7 +7,7 @@ from unittest.mock import patch
 from cleanup_ablation import bench,compile_network
 from custom_components.meetup import search
 from custom_components.meetup.pbf import PBFIndex
-from custom_components.meetup.csr_graph import GPS
+from custom_components.meetup.csr_graph import GPS,BARRIERS
 from custom_components.meetup.connector import ConnectorGuard
 from custom_components.meetup.snapping import safe_walk,safe_stops
 from custom_components.meetup.tile_grid import Coverage,point_tile,tile_bbox
@@ -84,14 +84,65 @@ def replay(index,fixture,area):
     return out
 
 
+def diagnose(index,cases):
+    from custom_components.meetup.connector import intersects
+    from custom_components.meetup.snapping import make_source
+    from custom_components.meetup.zone_approach import prepare_target
+    from custom_components.meetup.solver import solve
+    from custom_components.meetup.tile_grid import corridor
+    for fixture in cases:
+        c=fixture['case']
+        if (c['seed'],c['case']) not in ((2023,3),(1014,6)):continue
+        points=tuple(map(tuple,c['moved'] if c['seed']==2023 else c['points']))
+        modes=c['modes'];keys=frozenset(corridor(points,limit=40));keys|=Coverage(keys).frontier()
+        raw={}
+        for k in sorted(keys):
+            if index.covers(tile_bbox(k)):
+                raw.update(((e['type'],e['id']),e) for e in index.tile(tile_bbox(k),build=False))
+        n=compile_network(raw.values());g=ConnectorGuard(n)
+        if c['seed']==2023:
+            p=points[c['move_index']];a=safe_walk(n,None,p,50.,nearest_only=True)[0]
+            obstacles=[]
+            for e in raw.values():
+                t=e.get('tags',{})
+                if e['type']=='node':
+                    from custom_components.meetup.csr_graph import blocked_node
+                    q=(e['lat'],e['lon'])
+                    if blocked_node(t,'walk') and intersects(p,a.point,q,q):obstacles.append(e)
+                elif e['type']=='way' and (t.get('barrier') in BARRIERS or t.get('highway') in ('motorway','motorway_link') or t.get('motorroad')=='yes'):
+                    for u,v in zip(e['nodes'],e['nodes'][1:]):
+                        x,y=raw.get(('node',u)),raw.get(('node',v))
+                        if x and y and intersects(p,a.point,(x['lat'],x['lon']),(y['lat'],y['lon'])):obstacles.append(dict(id=e['id'],tags=t,nodes=[u,v]))
+            print('CONNECTOR_BLOCKER',json.dumps(dict(point=p,snap=a.point,meters=a.meters,permitted=g.permits(p,a.point),obstacles=obstacles)),flush=True)
+        else:
+            anchor=modes.index('stationary');coverage=Coverage(keys)
+            def trial(raw):
+                n=compile_network(raw);g=ConnectorGuard(n);target=prepare_target(n,g,points[anchor],100.,taxi=True)
+                rows=[]
+                for i,m in enumerate(modes):
+                    if m=='stationary':continue
+                    src=make_source(n,g,points[i],m,c['walking_kmh'][i]/3.6,100.,500.,accuracy=c['accuracy_m'][i],walk_recovery=500.)
+                    r=solve(n,(src,),target,coverage=coverage)
+                    rows.append(dict(mode=m,eta=r.seconds if r else None,roots=[dict(graph=a.graph,way=(n.car if a.graph=='car' else n.walk).edge_way[a.edge],meters=a.meters) for a in src.roots]))
+                return rows
+            normal=trial(raw.values())
+            # Test only: remove the track exclusion while retaining explicit access prohibitions.
+            track=[e for e in raw.values() if e['type']=='way' and e.get('tags',{}).get('highway')=='track']
+            changed=[{**e,'tags':{**e['tags'],'highway':'service'}} if e['type']=='way' and e.get('tags',{}).get('highway')=='track' else e for e in raw.values()]
+            print('SHORT_GRAPH',json.dumps(dict(case=c,normal=normal,track_counterfactual=trial(changed),tracks=len(track))),flush=True)
+
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--pbf',type=Path,required=True);p.add_argument('--output',type=Path,required=True)
     p.add_argument('--shard',type=int,required=True);p.add_argument('--shards',type=int,default=5)
     p.add_argument('--area',type=float,default=600.)
+    p.add_argument('--diagnose-only',action='store_true')
     a=p.parse_args()
     index=PBFIndex(a.pbf,a.pbf.with_suffix('.sqlite'));index.build()
     cases=json.loads(Path(__file__).with_name('oberbayern_failures.json').read_text())
+    if a.diagnose_only:
+        diagnose(index,cases);a.output.write_text('{}');return
     out=[];stats=Counter()
     for fixture in cases[a.shard::a.shards]:
         row=replay(index,fixture,a.area);out.append(row)
