@@ -59,6 +59,15 @@ def _witness_current(old,network,result,records,compiled):
     return True
 
 
+def _retry_car(network,src,radius,wide,seen,cancel,*,previous=None,last=False,components=None):
+    if wide is None or wide<=0:return src
+    try:alt=strict_car(network,src.point,radius,wide,cancel=cancel,previous=previous,
+                       excluded=seen,tried={a.edge for a in src.roots},last=last,components=components)
+    except SnapError:return src
+    return replace(src,roots=src.roots+alt.roots,free_radius=max(src.free_radius,alt.free_radius),
+                   recovered=True,position_assumption_uncertain=True,group=None)
+
+
 class SearchEngine:
     def __init__(self,provider,prepared,traffic_client=None):
         self.provider=provider;self.prepared=prepared;self.client=traffic_client
@@ -156,8 +165,10 @@ class SearchEngine:
                 if alternatives:
                     target=replace(target,walk=target.walk+alternatives,recovered=True)
                     result=route()
-        # First try plausible GPS hypotheses for all modes; only then wider
-        # paid access. Reuse the same graph and solver, never Cartesian trials.
+        # First try plausible GPS hypotheses, then wider paid access.
+        def car_width(src):
+            normal=radius+recovery
+            return max(src.free_radius,coverage.clearance(src.point)-SAFETY) if src.free_radius>normal else normal
         for stage in range(4):
             if result is not None:break
             changed=list(sources)
@@ -165,15 +176,11 @@ class SearchEngine:
                 p=positions[mobile[i]]
                 if src.mode!='car':
                     if stage in (0,2) or stage==3 and coverage.clearance(src.point)>max(radius,recovery)+SAFETY:
-                        changed[i]=relax_source(self.network,self.guard,src,radius,recovery,p.accuracy,max(0,stage-1),cancel)
+                        changed[i]=relax_source(self.network,self.guard,src,radius,recovery,p.accuracy,max(0,stage-1),cancel,
+                                                wide=coverage.clearance(src.point)-SAFETY if stage==2 else 0.)
                 elif stage<=1 and i in failed:
-                    wide=p.accuracy if stage==0 else radius+recovery
-                    if wide is None or wide<=0:continue
-                    try:alt=strict_car(self.network,src.point,radius,wide,cancel=cancel,
-                                       previous=previous[i] if previous else None,excluded=failed[i],tried={a.edge for a in src.roots})
-                    except SnapError:continue
-                    changed[i]=replace(src,roots=src.roots+alt.roots,free_radius=max(src.free_radius,alt.free_radius),
-                                       recovered=True,position_assumption_uncertain=True,group=None)
+                    changed[i]=_retry_car(self.network,src,radius,p.accuracy if stage==0 else car_width(src),
+                                          failed[i],cancel,previous=previous[i] if previous else None)
             new_target=target
             if target and (stage==2 or stage==3 and coverage.clearance(target.point)>max(radius,target_recovery)+SAFETY):
                 extra=tuple(a for a in safe_walk(self.network,self.guard if stage==2 else None,target.point,max(radius,target_recovery),cancel)
@@ -187,15 +194,12 @@ class SearchEngine:
                     changed=list(sources)
                     for i,seen in failed.items():
                         src=sources[i]
-                        try:alt=strict_car(self.network,src.point,radius,radius+recovery,cancel=cancel,
-                                           previous=previous[i] if previous else None,excluded=seen,tried={a.edge for a in src.roots})
-                        except SnapError:continue
-                        changed[i]=replace(src,roots=src.roots+alt.roots,free_radius=max(src.free_radius,alt.free_radius),
-                            recovered=True,position_assumption_uncertain=True,group=None)
+                        changed[i]=_retry_car(self.network,src,radius,car_width(src),seen,cancel,
+                                              previous=previous[i] if previous else None)
                     if tuple(changed)==sources:break
                     sources=tuple(changed);result=route()
         row=(sources,target,result);self.static_memo=(key,row);return row
-    def _last_resort(self,sources,target,coverage,cancel):
+    def _last_resort(self,sources,target,coverage,cancel,normal):
         """Exhaust alternate directed entries on the loaded physical graph."""
         failed={}
         while True:
@@ -206,16 +210,16 @@ class SearchEngine:
                 if src.mode=='car':
                     c=self.network.car
                     components={c.gps_components[c.edge_u[a.edge]] for a in src.roots}
-                    try:alt=strict_car(self.network,src.point,src.free_radius,pi*R,cancel=cancel,last=True,
-                                       excluded=failed.get(i,()),tried={a.edge for a in src.roots},components=components)
-                    except SnapError:continue
-                    a=alt.roots[0];free=max(src.free_radius,a.meters)
+                    # A far, already uncertain vehicle hypothesis may lie on
+                    # a tiny pocket. Prefer the next larger public component.
+                    if src.free_radius>normal and min(components)>0:
+                        components=set(range(min(components)))
+                    changed[i]=_retry_car(self.network,src,src.free_radius,pi*R,failed.get(i,()),cancel,
+                                          last=True,components=components)
                 else:
                     a=last_walk(self.network,src.point,src.roots,cancel)
-                    if a is None:continue
-                    a=replace(a,seconds=a.meters/src.walking_mps);free=0.
-                changed[i]=replace(src,roots=src.roots+(a,),free_radius=free,
-                                   recovered=True,position_assumption_uncertain=True,group=None)
+                    if a is not None:changed[i]=replace(src,roots=src.roots+(replace(a,seconds=a.meters/src.walking_mps),),
+                                                       recovered=True,position_assumption_uncertain=True,group=None)
             new_target=target
             if target:
                 a=last_walk(self.network,target.point,target.walk,cancel,reverse=True)
@@ -358,7 +362,7 @@ class SearchEngine:
                 meta=dict(self.proof_memo[1])
                 if session is None:remember()
             elif sources and sealed_unreachable(self.network,self.open_index,sources,target,coverage,tuple(domains[i] for i in mobile),cancel):
-                sources,target,result=self._last_resort(sources,target,coverage,cancel)
+                sources,target,result=self._last_resort(sources,target,coverage,cancel,radius+car_recovery)
                 if result is None:pending=False;reason='sealed_unreachable_conditional';break
                 connected=True;retained=True;pending=False;optional_stop=True;reason='retained_route'
                 meta=dict(within_tolerance=False,conditional_map_within_tolerance=False,proof_scope='physical_lower_only',conditional_lower_seconds=0.)
@@ -477,7 +481,7 @@ class SearchEngine:
                     pending=False;optional_stop=True;reason='traffic_map_deferred';break
             if not candidates or not budget or blocked or not memory_ok or monotonic()>=deadline:
                 if result is None and sources and session is None and not connected:
-                    sources,target,result=self._last_resort(sources,target,coverage,cancel)
+                    sources,target,result=self._last_resort(sources,target,coverage,cancel,radius+car_recovery)
                     if result is not None:
                         retained=True;pending=False;optional_stop=True;reason='retained_route'
                         meta=dict(within_tolerance=False,conditional_map_within_tolerance=False,proof_scope='physical_lower_only',conditional_lower_seconds=0.)
