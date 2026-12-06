@@ -292,3 +292,29 @@ def test_gps_relaxation_can_fix_existing_but_unreachable_snap(mode):
     recovered=relax_source(n,g,src,100.,500.,25.,0)
     assert recovered.position_assumption_uncertain and solve(n,(recovered,),target)
     assert all(a.seconds==pytest.approx(a.meters/1.4) for a in recovered.roots)
+
+
+def test_connection_search_can_exceed_optimization_area(tmp_path,monkeypatch):
+    from custom_components.meetup.tile_grid import tile_area,neighbors,interpolate
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key)
+    a=((s+n)/2,w+.0001);b=((s+n)/2,e-.0001)
+    middle=destination(a,270.,150.)
+    other=point_tile(middle)
+    assert other in neighbors(key)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    # Source road stubs are disconnected until a tile containing a detour arrives.
+    raw=osm([a,b,destination(a,90.,30.),destination(b,270.,30.),middle],
+            [((1,3),{}),((4,2),{}),((3,5,4),{})])
+    engine.records[key]=TileRecord(key,tuple(raw[:-1]),time.time(),'test')
+    def acquire(keys,**kwargs):
+        loaded=0
+        for k in keys:
+            if k in engine.records:continue
+            if k==other:
+                engine.records[k]=TileRecord(k,tuple(raw),time.time(),'test');loaded+=1
+        return loaded,None
+    monkeypatch.setattr(engine,'_acquire',acquire)
+    out=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'stationary',1.4,0.)),(False,False),
+                         radius=10.,car_recovery=0.,max_area=tile_area(key),cache_only=True,max_extensions=1)
+    assert out['route_available'],out
+    assert out['search_area_km2']>tile_area(key)

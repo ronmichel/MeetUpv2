@@ -130,8 +130,8 @@ def relax_source(network,guard,src,radius,recovery,accuracy,stage,cancel=None):
     else:g,r=(guard if stage==1 else None),max(radius,recovery)
     roots=safe_walk(network,g,src.point,r,cancel)
     if src.mode=='taxi':roots+=safe_stops(network,g,src.point,r,cancel)
-    extra=tuple(replace(a,seconds=a.meters/src.walking_mps) for a in roots
-                if not any((a.graph,a.edge,a.fraction)==(b.graph,b.edge,b.fraction) for b in src.roots))
+    known={(a.graph,a.edge,a.fraction) for a in src.roots}
+    extra=tuple(replace(a,seconds=a.meters/src.walking_mps) for a in roots if (a.graph,a.edge,a.fraction) not in known)
     return replace(src,roots=src.roots+extra,recovered=True,position_assumption_uncertain=True,group=None) if extra else src
 
 
