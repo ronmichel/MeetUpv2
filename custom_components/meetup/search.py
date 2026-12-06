@@ -4,12 +4,12 @@ from math import inf,radians,pi
 from types import SimpleNamespace
 from time import monotonic
 from functools import lru_cache
-from itertools import combinations
+from itertools import combinations,chain
 from .tile_grid import Coverage,SAFETY,R,point_tile,tile_bbox,tile_area,distance,corridor
 from .tiles import records_key
 from .csr_graph import compile_network,routing_element,STOP
 from .connector import ConnectorGuard
-from .snapping import make_source,strict_car,relax_source,last_walk,safe_walk,walking_component,recovery_walk_roots,SnapError
+from .snapping import make_source,strict_car,relax_source,last_walk,safe_walk,walking_component,recovery_walk_roots,extend_roots,SnapError
 from .zone_approach import prepare_target
 from .solver import solve
 from .bounds import OpenIndex,proof,outside_for_result,sealed_unreachable
@@ -42,20 +42,18 @@ def _witness_current(old,network,result,records,compiled):
     if old is network:return True
     if not old.clean or not network.clean or not records.items()<=compiled.items():return False
     a,b=old.car,network.car
+    def identity(c,x):
+        return (c.edge_way[c.arc_edge[x]],c.point(c.arc_u[x]),c.point(c.arc_v[x]),c.arc_flags[x],c.arc_base_time[x])
     for route in result.routes:
         previous=None
-        for mode,_,_,_,arc in route.steps:
+        for mode,_,_,_,arc in chain(route.steps,((None,None,None,None,None),)):
             if mode!='car':
                 if previous is not None and not b.arc_flags[previous]&STOP and not any(b.arc_flags[x]&STOP for x in b.turns(previous)):return False
                 previous=None;continue
             if arc is None or arc>=len(b.arc_edge):return False
-            def identity(c,x):
-                return (c.edge_way[c.arc_edge[x]],c.point(c.arc_u[x]),c.point(c.arc_v[x]),c.arc_flags[x],c.arc_base_time[x])
             if identity(a,arc)!=identity(b,arc):return False
             if previous is not None and arc!=previous and arc not in b.turns(previous):return False
             previous=arc
-        # A non-stoppable arrival requires a still-legal outgoing stop.
-        if previous is not None and not b.arc_flags[previous]&STOP and not any(b.arc_flags[x]&STOP for x in b.turns(previous)):return False
     return True
 
 
@@ -117,17 +115,18 @@ class SearchEngine:
             if memo and memo[0][:-1]==source_key[:-1] and (prev==memo[0][-1] or prev==memo[1].roots[0].point):
                 source=memo[1]
             else:
+                normal=radius+recovery if p.mode=='car' else max(radius,recovery)
+                clearance=coverage.clearance(p.point)
                 try:source=make_source(self.network,self.guard,p.point,p.mode,p.walking_mps,radius,recovery,cancel=cancel,previous=prev,accuracy=p.accuracy,walk_recovery=recovery,
-                                       last_resort=last_loaded or coverage.clearance(p.point)>(radius+recovery if p.mode=='car' else max(radius,recovery))+SAFETY)
+                                       last_resort=last_loaded or clearance>normal+SAFETY)
                 except SnapError as exc:
                     exc.slot=i
                     # No local entry even after the bounded stages: keep
                     # looking outward at this source, not at unrelated slots.
-                    exc.radius=max(radius+recovery if p.mode=='car' else max(radius,recovery),coverage.clearance(p.point)+2*SAFETY)
+                    exc.radius=max(normal,clearance+2*SAFETY)
                     raise
-                normal=radius+recovery if p.mode=='car' else max(radius,recovery)
                 nearest=min(a.meters for a in source.roots)
-                if not last_loaded and nearest>normal and nearest>coverage.clearance(p.point)+SAFETY:
+                if not last_loaded and nearest>max(normal,clearance+SAFETY):
                     exc=SnapError('no_public_vehicle_snap' if p.mode=='car' else 'no_safe_walk_snap')
                     exc.slot=i;exc.radius=nearest;raise exc
             self.source_memo[i]=(source_key,source);sources.append(replace(source,group=self.near_groups[i]))
@@ -155,9 +154,7 @@ class SearchEngine:
                 foot=next((a for a in src.roots if a.graph=='walk'),None)
                 if src.mode=='taxi' or foot is None or coverage.clearance(src.point)<=radius+SAFETY:continue
                 alternatives=recovery_walk_roots(self.network,self.guard,foot,src.point,radius,coverage,cancel)
-                if alternatives:
-                    roots=src.roots+tuple(replace(a,seconds=a.meters/src.walking_mps) for a in alternatives)
-                    changed[i]=replace(src,roots=roots,recovered=True)
+                changed[i]=extend_roots(src,alternatives,uncertain=False)
             if tuple(changed)!=sources:
                 sources=tuple(changed)
                 result=route()
@@ -182,8 +179,7 @@ class SearchEngine:
                                           failed[i],cancel,previous=previous[i] if previous else None,batch=stage==2)
             new_target=target
             if target and (stage==3 or stage==4 and coverage.clearance(target.point)>max(radius,target_recovery)+SAFETY):
-                extra=tuple(a for a in safe_walk(self.network,self.guard if stage==3 else None,target.point,max(radius,target_recovery),cancel)
-                            if a not in target.walk)
+                extra=tuple(a for a in safe_walk(self.network,self.guard if stage==3 else None,target.point,max(radius,target_recovery),cancel) if a not in target.walk)
                 if extra:new_target=replace(target,walk=target.walk+extra,recovered=True,air_fallback=True)
             if tuple(changed)!=sources or new_target!=target:
                 sources=tuple(changed);target=new_target;result=route()
@@ -210,8 +206,7 @@ class SearchEngine:
                                           last=True,components=components)
                 else:
                     a=last_walk(self.network,src.point,src.roots,cancel)
-                    if a is not None:changed[i]=replace(src,roots=src.roots+(replace(a,seconds=a.meters/src.walking_mps),),
-                                                       recovered=True,position_assumption_uncertain=True,group=None)
+                    if a is not None:changed[i]=extend_roots(src,(a,))
             new_target=target
             if target:
                 a=last_walk(self.network,target.point,target.walk,cancel,reverse=True)
@@ -289,9 +284,9 @@ class SearchEngine:
         profile='walk' if modes=={'walking'} else 'car' if anchor is None and modes=={'car'} else 'both'
         optional_stop=False;pending=True;result=None;meta={};sources=();target=None;traffic=None;views=None;blocked=False;recovered_traffic=()
         connected=False;best_route=None;retained=False;traffic_missing=False
+        fallback_meta=dict(within_tolerance=False,conditional_map_within_tolerance=False,proof_scope='physical_lower_only',conditional_lower_seconds=0.)
         def remember():
             nonlocal best_route
-            if result is None:return
             snapshot=frozenset(session.run.snapshot) if session else None
             if (best_route is None or result.seconds<best_route[0].seconds
                     or not _witness_current(best_route[7],self.network,best_route[0],best_route[8],self._compiled_records)
@@ -336,9 +331,10 @@ class SearchEngine:
                 try:hint=corridor(tuple(p.point for p in positions))
                 except ValueError:hint=()
                 for k in hint:
-                    if len(self.records)+len(batch)>=connection_tiles:break
-                    if k in self.records or k in unavailable_tiles or area+tile_area(k)>area_limit:continue
-                    batch.append(k);area+=tile_area(k)
+                    if len(batch)>=connection_tiles-len(self.records):break
+                    size=tile_area(k)
+                    if k in self.records or k in unavailable_tiles or area+size>area_limit:continue
+                    batch.append(k);area+=size
                 if batch:
                     if not connecting:remaining-=1
                     mark('map_expansion')
@@ -349,7 +345,7 @@ class SearchEngine:
             mark('map_proof')
             if result:
                 if session is None:connected=True
-                proof_key=(self.static_memo[0],tuple(domains[i] for i in mobile),tolerance)
+                proof_key=(self.static_memo[0],tuple(domains[i] for i in mobile))
                 if self.proof_memo is None or self.proof_memo[0]!=proof_key:
                     self.proof_memo=(proof_key,proof(self.network,self.open_index,sources,target,result,coverage,proof_key[1],tolerance,cancel))
                 meta=dict(self.proof_memo[1])
@@ -358,7 +354,7 @@ class SearchEngine:
                 sources,target,result=self._last_resort(sources,target,coverage,cancel,radius)
                 if result is None:pending=False;reason='sealed_unreachable_conditional';break
                 connected=True;retained=True;pending=False;optional_stop=True;reason='retained_route'
-                meta=dict(within_tolerance=False,conditional_map_within_tolerance=False,proof_scope='physical_lower_only',conditional_lower_seconds=0.)
+                meta=fallback_meta.copy()
                 if session is None:break
                 connecting=False;area_limit=max_area;deadline=expansion_deadline;budget=remaining>0
             # A sealed certificate already excludes mandatory snap/target repairs.
@@ -409,7 +405,7 @@ class SearchEngine:
                 except SnapError:pass
                 if result is not None:
                     retained=True;pending=False;optional_stop=True;reason='retained_route'
-                    meta=dict(within_tolerance=False,conditional_map_within_tolerance=False,proof_scope='physical_lower_only',conditional_lower_seconds=0.)
+                    meta=fallback_meta.copy()
                     if session is None:break
             if session is not None and result and (not mandatory or terminal or best_route is None or traffic_missing):
                 mark('traffic_routing')
@@ -477,7 +473,7 @@ class SearchEngine:
                     sources,target,result=self._last_resort(sources,target,coverage,cancel,radius)
                     if result is not None:
                         retained=True;pending=False;optional_stop=True;reason='retained_route'
-                        meta=dict(within_tolerance=False,conditional_map_within_tolerance=False,proof_scope='physical_lower_only',conditional_lower_seconds=0.)
+                        meta=fallback_meta.copy()
                         break
                 if not candidates:
                     pending=False;optional_stop=not bool(meta.get('conditional_map_within_tolerance'));reason=reason or 'area_limit_or_no_frontier'
@@ -595,7 +591,7 @@ class SearchEngine:
         for i,parking,route in zip(mobile,result.parkings,result.routes):
             if parking is not None:distances[i]=sum(step[3] for step in route.steps if step[0]=='walk')
         data['target_parking_walk_meters']=distances
-        if uncertain or data['target_air_fallback']:
+        if uncertain:
             data.update(estimate=True,within_tolerance=False,conditional_map_within_tolerance=False,traffic_model_within_tolerance=False)
             if data['status'] in ('optimal_model','within_tolerance'):data['status']='estimate'
         data['traffic_gps_recovery_sources']=list(recovered_traffic)

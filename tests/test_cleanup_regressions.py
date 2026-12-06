@@ -450,3 +450,15 @@ def test_remote_taxi_target_searches_nearest_once(monkeypatch,blocked):
     assert len(calls)==(4 if blocked else 3)
     assert all(nearest for _,_,nearest in calls[2:])
     assert calls[-1][0]==blocked
+
+
+def test_recovery_roots_are_unique_and_preserve_paid_costs():
+    from dataclasses import replace
+    from custom_components.meetup.snapping import Attachment,Source,extend_roots
+    a=Attachment('walk',1,.5,(48.,11.),20.,10.)
+    b=replace(a,edge=2,meters=30.,seconds=0.)
+    src=Source((48.,11.),'walking',2.,(a,),group=1)
+    result=extend_roots(src,(replace(a,seconds=0.),b,b),uncertain=False)
+    assert result.roots==(a,replace(b,seconds=15.))
+    assert result.group==1 and result.recovered and not result.position_assumption_uncertain
+    assert extend_roots(result,(a,b)) is result

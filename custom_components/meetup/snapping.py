@@ -139,9 +139,17 @@ def relax_source(network,guard,src,radius,recovery,accuracy,stage,cancel=None,*,
             # to the next safe stop, not arbitrary growth of the map.
             stops=safe_stops(network,guard,src.point,wide,cancel,nearest_only=True)
         roots+=stops
+    return extend_roots(src,roots)
+
+
+def extend_roots(src,roots,*,uncertain=True):
     known={(a.graph,a.edge,a.fraction) for a in src.roots}
-    extra=tuple(replace(a,seconds=a.meters/src.walking_mps) for a in roots if (a.graph,a.edge,a.fraction) not in known)
-    return replace(src,roots=src.roots+extra,recovered=True,position_assumption_uncertain=True,group=None) if extra else src
+    extra=[]
+    for a in roots:
+        key=(a.graph,a.edge,a.fraction)
+        if key not in known:
+            known.add(key);extra.append(replace(a,seconds=a.meters/src.walking_mps))
+    return replace(src,roots=src.roots+tuple(extra),recovered=True,position_assumption_uncertain=src.position_assumption_uncertain or uncertain,group=None if uncertain else src.group) if extra else src
 
 
 def walking_component(network,attachment,coverage,*,limit=None,cancel=None,directed=False,reverse=False,seen=None):
@@ -171,8 +179,7 @@ def recovery_walk_roots(network,guard,attachment,p,radius,coverage,cancel=None,*
     out=[]
     for a in safe_walk(network,guard,p,radius,cancel):
         if cancel:cancel()
-        if a==attachment:continue
-        if all(n in seen for n in network.walk.endpoints(a.edge)):continue
+        if (a.edge,a.fraction)==(attachment.edge,attachment.fraction) or all(n in seen for n in network.walk.endpoints(a.edge)):continue
         closed,nodes=walking_component(network,a,coverage,cancel=cancel,directed=True,reverse=reverse)
         if closed and nodes<=seen:continue
         seen.update(nodes);out.append(a)

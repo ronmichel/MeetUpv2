@@ -734,18 +734,17 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         # references and traffic interval cuts retain their exact identities.
         results=[]
         for i,src in enumerate(sources):
-            failed={}
+            failed={} if _failed_car is not None else None
             result=solve(network,(src,),target,cost_views=(views[i],),cancel=cancel,
                          geometric=geometric,use_grid=use_grid,use_potential=use_potential,
                          _prepared=(overlay,approach),coverage=coverage,
                          parking_reference=None if parking_reference is None else (parking_reference[i],),
                          _weights=(1,),proof_index=proof_index,_proof_boarding=_proof_boarding,
-                         max_seconds=limit,reuse=reuse,_failed_car=failed if _failed_car is not None else None)
-            if result is None:
-                if _failed_car is None:return None
-                _failed_car[i]=failed.get(0,set())
-            results.append(result)
-        if any(r is None for r in results):return None
+                         max_seconds=limit,reuse=reuse,_failed_car=failed)
+            if result is not None:results.append(result)
+            elif _failed_car is None:return None
+            else:_failed_car[i]=failed.get(0,set())
+        if len(results)!=len(sources):return None
         forward=(weakref(network),sources,proof_index,target,max(r.seconds for r in results),
                  tuple(r.forward[-2][0] if r.forward else (r.seconds,(),()) for r in results),
                  tuple(r.forward[-1][0] if r.forward else None for r in results)) if any(r.forward for r in results) else ()
