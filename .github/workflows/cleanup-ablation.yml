@@ -1,0 +1,48 @@
+name: Solver cleanup paired ablations
+on:
+  push:
+    branches: [cleanup/solver-ablation]
+    paths: ['scripts/cleanup_ablation.py', '.github/workflows/cleanup-ablation.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cleanup-ablation-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [dense-car, taxi-batch]
+        fixture: [synthetic-local, synthetic-city, synthetic-regional, real-local, real-city, real-regional]
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pytest aiohttp
+      - if: startsWith(matrix.fixture, 'real-')
+        name: Acquire actual Geofabrik OSM map and coverage
+        run: |
+          curl --fail --location --retry 3 https://download.geofabrik.de/europe/luxembourg-latest.osm.pbf -o "$RUNNER_TEMP/luxembourg-latest.osm.pbf"
+          curl --fail --location --retry 3 https://download.geofabrik.de/europe/luxembourg.poly -o "$RUNNER_TEMP/luxembourg.poly"
+          sha256sum "$RUNNER_TEMP/luxembourg-latest.osm.pbf"
+      - name: Alternate unchanged and ablated routing on the same runner
+        env:
+          FIXTURE: ${{ matrix.fixture }}
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$FIXTURE" == real-* ]]; then args=(--pbf "$RUNNER_TEMP/luxembourg-latest.osm.pbf"); fi
+          python -u scripts/cleanup_ablation.py "$VARIANT" "${FIXTURE#*-}" "${args[@]}" --repeat 7 --people 3 --output "$RUNNER_TEMP/cleanup.json" | tee "$RUNNER_TEMP/cleanup.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cleanup-${{ matrix.variant }}-${{ matrix.fixture }}
+          path: |
+            ${{ runner.temp }}/cleanup.json
+            ${{ runner.temp }}/cleanup.log
