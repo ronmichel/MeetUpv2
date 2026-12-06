@@ -318,3 +318,41 @@ def test_connection_search_can_exceed_optimization_area(tmp_path,monkeypatch):
                          radius=10.,car_recovery=0.,max_area=tile_area(key),cache_only=True,max_extensions=1)
     assert out['route_available'],out
     assert out['search_area_km2']>tile_area(key)
+
+
+def test_optional_growth_cannot_discard_valid_current_route(tmp_path,monkeypatch):
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a=destination(center,270.,100.);b=destination(center,90.,100.)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{})])),time.time(),'test')
+    original=engine._static
+    def static(*args,**kwargs):
+        src,target,r=original(*args,**kwargs)
+        return src,target,r if len(engine.records)==1 else None
+    monkeypatch.setattr(engine,'_static',static)
+    actual=search.proof
+    def unresolved(*args,**kw):
+        meta=actual(*args,**kw);meta.update(conditional_map_within_tolerance=False,within_tolerance=False,snap_covered=False,
+                                          frontier_scores={},frontier_hints={},target_frontier=(),target_frontier_tiles=())
+        return meta
+    monkeypatch.setattr(search,'proof',unresolved)
+    def acquire(keys,**kwargs):
+        for k in keys:engine.records[k]=TileRecord(k,(),time.time(),'test')
+        return len(keys),None
+    monkeypatch.setattr(engine,'_acquire',acquire)
+    out=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),(False,False),
+                         radius=10.,cache_only=True,max_area=1500.,max_extensions=1)
+    assert out['route_available'] and out['estimate'] and not out['within_tolerance']
+    assert out['travel_seconds']==pytest.approx(100/1.4,abs=.01)
+
+
+def test_retention_rejects_changed_tiles_and_new_turn_prohibition():
+    raw=osm([xy(0),xy(100),xy(200)],[((1,2),{'oneway':'yes'}),((2,3),{'oneway':'yes'})])
+    n=compile_network(raw);src=make_source(n,ConnectorGuard(n),xy(0),'car',1.4,5.,0.)
+    target=prepare_target(n,ConnectorGuard(n),xy(200),5.)
+    r=solve(n,(src,),target);assert r and len(r.routes[0].arcs)>=2
+    rel={'type':'relation','id':99,'tags':{'type':'restriction','restriction':'no_straight_on'},'members':[
+        {'type':'way','role':'from','ref':100},{'type':'node','role':'via','ref':2},{'type':'way','role':'to','ref':101}]}
+    grown=compile_network([rel],n)
+    assert not search._witness_current(n,grown,r,{(1,1):'old'},{(1,1):'old',(1,2):'new'})
+    assert not search._witness_current(n,compile_network([],n),r,{(1,1):'old'},{(1,1):'changed'})

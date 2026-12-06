@@ -7,7 +7,7 @@ from functools import lru_cache
 from itertools import combinations
 from .tile_grid import Coverage,SAFETY,R,point_tile,tile_bbox,tile_area,distance,corridor
 from .tiles import records_key
-from .csr_graph import compile_network,routing_element
+from .csr_graph import compile_network,routing_element,STOP
 from .connector import ConnectorGuard
 from .snapping import make_source,strict_car,relax_source,safe_walk,walking_component,recovery_walk_roots,SnapError
 from .zone_approach import prepare_target
@@ -35,6 +35,26 @@ def tile_distance(p,key):
 
 def _prefer(old,new):
     return new if new and (not old or new not in ('overpass_cooldown','overpass_busy','map_time_limit','osm_unavailable')) else old
+
+
+def _witness_current(old,network,result,records,compiled):
+    """Full-way append: no old tile changed and no used turn was invalidated."""
+    if old is network:return True
+    if not old.clean or not network.clean or not records.items()<=compiled.items():return False
+    a,b=old.car,network.car
+    for route in result.routes:
+        previous=None
+        for mode,_,_,_,arc in route.steps:
+            if mode!='car':previous=None;continue
+            if arc is None or arc>=len(b.arc_edge):return False
+            def identity(c,x):
+                return (c.edge_way[c.arc_edge[x]],c.point(c.arc_u[x]),c.point(c.arc_v[x]),c.arc_flags[x],c.arc_base_time[x])
+            if identity(a,arc)!=identity(b,arc):return False
+            if previous is not None and arc!=previous and arc not in b.turns(previous):return False
+            previous=arc
+        # A non-stoppable arrival requires a still-legal outgoing stop.
+        if previous is not None and not b.arc_flags[previous]&STOP and not any(b.arc_flags[x]&STOP for x in b.turns(previous)):return False
+    return True
 
 
 class SearchEngine:
@@ -149,19 +169,20 @@ class SearchEngine:
                 if extra:new_target=replace(target,walk=target.walk+extra,recovered=True,air_fallback=True)
             if tuple(changed)!=sources or new_target!=target:
                 sources=tuple(changed);target=new_target;result=route()
-        while result is None and failed:
-            # Existing directed labels skip an exhausted vehicle pocket.
-            for i,seen in sorted(failed.items(),key=lambda row:len(row[1])):
-                src=sources[i]
-                if coverage.clearance(src.point)<=radius+recovery+SAFETY:continue
-                try:alt=strict_car(self.network,src.point,radius,radius+recovery,cancel=cancel,
-                                   previous=previous[i] if previous else None,excluded=seen,tried={a.edge for a in src.roots})
-                except SnapError:continue
-                changed=list(sources);changed[i]=replace(src,roots=src.roots+alt.roots,free_radius=max(src.free_radius,alt.free_radius),
-                    recovered=True,position_assumption_uncertain=True,group=None)
-                sources=tuple(changed);break
-            else:break
-            result=route()
+            if stage==1 or stage==3:
+                while result is None and failed:
+                    # Existing directed labels skip an exhausted vehicle pocket.
+                    for i,seen in sorted(failed.items(),key=lambda row:len(row[1])):
+                        src=sources[i]
+                        if coverage.clearance(src.point)<=radius+recovery+SAFETY:continue
+                        try:alt=strict_car(self.network,src.point,radius,radius+recovery,cancel=cancel,
+                                           previous=previous[i] if previous else None,excluded=seen,tried={a.edge for a in src.roots})
+                        except SnapError:continue
+                        changed=list(sources);changed[i]=replace(src,roots=src.roots+alt.roots,free_radius=max(src.free_radius,alt.free_radius),
+                            recovered=True,position_assumption_uncertain=True,group=None)
+                        sources=tuple(changed);break
+                    else:break
+                    result=route()
         row=(sources,target,result);self.static_memo=(key,row);return row
     def map_current(self):
         return all(self.provider.current(r) for r in self.records.values())
@@ -231,7 +252,16 @@ class SearchEngine:
         modes={positions[i].mode for i in mobile}
         profile='walk' if modes=={'walking'} else 'car' if anchor is None and modes=={'car'} else 'both'
         optional_stop=False;pending=True;result=None;meta={};sources=();target=None;traffic=None;views=None;blocked=False;recovered_traffic=()
-        connected=False
+        connected=False;best_route=None;retained=False
+        def remember():
+            nonlocal best_route
+            if result is None:return
+            snapshot=frozenset(session.run.snapshot) if session else None
+            if (best_route is None or result.seconds<best_route[0].seconds
+                    or not _witness_current(best_route[7],self.network,best_route[0],best_route[8],self._compiled_records)
+                    or best_route[9]!=snapshot):
+                best_route=(result,sources,target,dict(meta),traffic,views,recovered_traffic,self.network,
+                            dict(self._compiled_records),snapshot)
         while True:
             if cancel:cancel()
             mark('graph_activation')
@@ -284,6 +314,7 @@ class SearchEngine:
                 if self.proof_memo is None or self.proof_memo[0]!=proof_key:
                     self.proof_memo=(proof_key,proof(self.network,self.open_index,sources,target,result,coverage,proof_key[1],tolerance,cancel))
                 meta=dict(self.proof_memo[1])
+                if session is None:remember()
             elif sources and sealed_unreachable(self.network,self.open_index,sources,target,coverage,tuple(domains[i] for i in mobile),cancel):
                 pending=False;reason='sealed_unreachable_conditional';break
             # A sealed certificate already excludes mandatory snap/target repairs.
@@ -377,6 +408,7 @@ class SearchEngine:
                 meta.update(conditional_map_within_tolerance=certified,within_tolerance=certified,optimality_gap_seconds=None,
                     proof_scope=('conditional_stable_snap_traffic_restriction_model' if self.network.issues else 'conditional_stable_snap_traffic') if certified else 'physical_lower_only')
                 if recovered_traffic:meta['proof_scope']='traffic_gps_recovery_assumed'
+                remember()
                 if result and traffic.reason=='time_limit':break
                 if result and not mandatory and outside_ok:
                     pending=False;reason='traffic_map_bound';break
@@ -426,6 +458,16 @@ class SearchEngine:
                 # A missing local tile must not suppress other available frontier tiles.
                 blocked=bool(error and error in ('request_budget','download_budget','overpass_cooldown','overpass_unavailable','budget_ledger_error','map_time_limit'));continue
             self.map_span=max(self.map_span,span);reason=None
+        # A later optional solve can have a different snap domain or fail.
+        # Keep the best still-valid witness for these exact inputs, never a
+        # route from a previous GPS snapshot or invalidated traffic evidence.
+        if best_route is not None and (result is None or result.seconds>best_route[0].seconds+1e-8):
+            old,old_sources,old_target,old_meta,old_traffic,old_views,old_recovered,old_network,old_records,snapshot=best_route
+            if snapshot==(frozenset(session.run.snapshot) if session else None) and _witness_current(old_network,self.network,old,old_records,self._compiled_records):
+                result,sources,target,traffic,views,recovered_traffic=old,old_sources,old_target,old_traffic,old_views,old_recovered
+                meta=dict(old_meta,within_tolerance=False,conditional_map_within_tolerance=False,global_certified=False,
+                          conditional_gap_seconds=None,optimality_gap_seconds=None,proof_scope='physical_lower_only')
+                retained=True;pending=True;reason=reason or 'retained_route'
         if self._prepared_dirty:
             if cancel:cancel()
             mark('prepared_save');self.prepared.save(self.records,self.network);self._prepared_dirty=False
@@ -438,7 +480,7 @@ class SearchEngine:
         mark('finalize')
         held=False;optimum=result
         modes=tuple(p.mode for p in positions)
-        if target is None and (not any(enabled) or traffic and meta.get('within_tolerance') and not traffic.incomplete and not recovered_traffic) and tolerance>0 and self.previous_point is not None and self.previous_modes==modes and distance(self.previous_point,result.point)>1e-5:
+        if not retained and target is None and (not any(enabled) or traffic and meta.get('within_tolerance') and not traffic.incomplete and not recovered_traffic) and tolerance>0 and self.previous_point is not None and self.previous_modes==modes and distance(self.previous_point,result.point)>1e-5:
             try:
                 goal=exact_target(self.network,self.guard,self.previous_point,cancel)
                 hold_limit=min(result.seconds,meta['conditional_lower_seconds'] if meta['conditional_map_within_tolerance'] else result.seconds)+tolerance
@@ -469,10 +511,10 @@ class SearchEngine:
                                  if s.mode=='car' and len(s.roots)>1 and r.steps else s.roots[0].point
                                  for i,s,r in zip(mobile,sources,result.routes)}
         self.witness_tiles=set()
-        if session:
+        if session and not retained:
             matcher=Matcher.shared(self.network,self.client)
             self.witness_tiles={k for f,r in zip(enabled,result.routes) if f for a in r.arcs for k in matcher.tiles(a)}
-        uncertain=bool(recovered_traffic) or bool(target and target.air_fallback) or any(s.position_assumption_uncertain for s in sources)
+        uncertain=bool(recovered_traffic) or bool(target and target.air_fallback) or any(s.position_assumption_uncertain for s in sources) or retained
         if uncertain:meta.update(within_tolerance=False,conditional_map_within_tolerance=False,global_certified=False,
                                  conditional_gap_seconds=None,optimality_gap_seconds=None,proof_scope='physical_lower_only')
         data=publish(result,positions,mobile,meta,traffic)
