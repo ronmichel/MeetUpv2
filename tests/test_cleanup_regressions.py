@@ -428,3 +428,25 @@ def test_fixed_mixed_routes_are_independent_and_report_only_failed_sources(monke
     failed={}
     assert solve(n,(sources[0],unreachable,sources[2]),target,_failed_car=failed) is None
     assert set(failed)=={1}
+
+
+@pytest.mark.parametrize('blocked',[False,True])
+def test_remote_taxi_target_searches_nearest_once(monkeypatch,blocked):
+    from custom_components.meetup import zone_approach as za
+    p=xy(0)
+    pts=[xy(-100,800),xy(100,800),xy(-2000,400),xy(2000,400)]
+    ways=[((1,2),{'highway':'footway'})]
+    if blocked:ways.append(((3,4),{'highway':'','barrier':'fence'}))
+    n=compile_network(osm(pts,ways));g=ConnectorGuard(n)
+    original=za.safe_walk;calls=[]
+    def traced(network,guard,point,radius,*args,**kw):
+        calls.append((guard is None,radius,kw.get('nearest_only',False)))
+        return original(network,guard,point,radius,*args,**kw)
+    monkeypatch.setattr(za,'safe_walk',traced)
+    target=za.prepare_target(n,g,p,100.,zone=True,recovery=500.,taxi=True)
+    assert target.air_fallback and target.recovered
+    assert target.walk[0].meters==pytest.approx(800.,abs=.01)
+    assert not target.taxi_walk
+    assert len(calls)==(4 if blocked else 3)
+    assert all(nearest for _,_,nearest in calls[2:])
+    assert calls[-1][0]==blocked
