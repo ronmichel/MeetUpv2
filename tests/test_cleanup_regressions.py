@@ -103,3 +103,72 @@ def test_diagnostics_preserve_new_statuses_without_private_data():
                             'latitude':48.,'map_issues':['conditional_restriction_ignored']})=={
             'map_reason':reason,'uncertainty_status':'fixed_point_estimated','optimal_uncertainty_status':'time_limit',
             'traffic_verified_alternative_gap_seconds':1.5,'map_issues':['conditional_restriction_ignored']}
+
+
+@pytest.mark.parametrize('mode',['walking','taxi','car'])
+def test_twelve_meter_gps_shift_behind_wall_keeps_route(tmp_path,mode):
+    a,b,p,q=xy(0),xy(200),xy(-150,5),xy(350,5)
+    raw=osm([a,b,p,q],[((1,2),{'maxspeed':'36'}),((3,4),{'highway':'','barrier':'wall'})])
+    n=compile_network(raw);guard=ConnectorGuard(n);moved=destination(a,0.,12.)
+    from custom_components.meetup.snapping import safe_walk,safe_stops
+    assert not safe_walk(n,guard,moved,100.) and not safe_stops(n,guard,moved,100.)
+    source=make_source(n,guard,moved,mode,1.4,100.,accuracy=12.,previous=a,walk_recovery=500.)
+    assert source.position_assumption_uncertain==(mode!='car')
+    assert all(r.seconds==pytest.approx(r.meters/1.4 if mode!='car' else 0.) for r in source.roots)
+    assert source.free_radius==0. if mode!='car' else source.free_radius>=100.
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    key=point_tile(a);engine.records[key]=TileRecord(key,tuple(raw),time.time(),'test')
+    from custom_components.meetup.tile_grid import tile_area
+    def calculate(start):
+        return engine.calculate((Position(start,mode,1.4,12.),Position(b,'stationary',1.4,0.)),
+                                (False,False),radius=100.,max_area=tile_area(key),cache_only=True,source_ids=('a','b'))
+    initial=calculate(a);assert initial['route_available']
+    out=calculate(moved);assert out['route_available'],out
+    assert out['position_assumption_uncertain']==(mode!='car')
+    if mode!='car':
+        assert out['estimate'] and not out['within_tolerance'] and not out['conditional_map_within_tolerance']
+        assert out['uncertainty_status']=='position_assumption_uncertain'
+        assert out['individual_seconds'][0]>initial['individual_seconds'][0]+8.
+
+
+@pytest.mark.parametrize('mode',['walking','taxi'])
+def test_paid_recovery_is_bounded_and_not_a_free_vehicle(mode):
+    a,b=xy(0),xy(200)
+    n=compile_network(osm([a,b],[((1,2),{})]));g=ConnectorGuard(n)
+    p=destination(a,0.,200.)
+    source=make_source(n,g,p,mode,1.4,100.,accuracy=0.,walk_recovery=500.)
+    assert source.recovered and source.position_assumption_uncertain and source.free_radius==0.
+    assert min(r.seconds for r in source.roots)==pytest.approx(200/1.4,abs=.001)
+    from custom_components.meetup.snapping import SnapError
+    with pytest.raises(SnapError):make_source(n,g,destination(a,0.,600.),mode,1.4,100.,walk_recovery=500.)
+
+
+def test_failed_covered_snap_does_not_load_remote_tiles(tmp_path,monkeypatch):
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a=destination(center,270.,100.);b=destination(center,90.,100.)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.records[key]=TileRecord(key,(),time.time(),'test')
+    def acquire(keys,**kwargs):
+        assert not keys,'covered failed snap must not expand the corridor'
+        return 0,None
+    monkeypatch.setattr(engine,'_acquire',acquire)
+    out=engine.calculate((Position(a,'walking',1.4,12.),Position(b,'stationary',1.4,0.)),(False,False),
+                         radius=100.,cache_only=False,max_area=1500.)
+    assert not out['route_available'] and not out['search_pending'] and out['map_reason']=='no_safe_walk_snap'
+
+
+def test_map_deadline_preserves_completed_route(tmp_path,monkeypatch):
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a=destination(center,270.,100.);b=destination(center,90.,100.)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{})])),time.time(),'test')
+    actual=search.proof
+    def proof(*args,**kwargs):
+        meta=actual(*args,**kwargs);meta.update(conditional_map_within_tolerance=False,within_tolerance=False)
+        return meta
+    monkeypatch.setattr(search,'proof',proof)
+    clock=iter((0.,46.))
+    monkeypatch.setattr(search,'monotonic',lambda:next(clock,46.))
+    out=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),(False,False),
+                         radius=10.,cache_only=False,max_area=1500.)
+    assert out['route_available'] and not out['within_tolerance'] and out['map_reason']=='map_time_limit',out

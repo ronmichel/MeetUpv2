@@ -1,5 +1,6 @@
 """Deterministic paid connectors and strict-car GPS correction; no branch ledger."""
 from dataclasses import dataclass,replace
+from math import isfinite
 from .csr_graph import STOP,GPS,FWD,BWD,row
 from .tile_grid import distance,strictly_covered
 
@@ -24,6 +25,7 @@ class Source:
     competitor_components:tuple=()
     recovered:bool=False
     group:int|None=None
+    position_assumption_uncertain:bool=False
 
 
 class SnapError(ValueError):
@@ -79,18 +81,28 @@ def strict_car(network,p,radius,wide,*,cancel=None,previous=None):
     return Source(p,'car',0.,(Attachment('car',e,f,q,d,0.),),wide if d>radius else radius,competitors,d>radius)
 
 
-def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,cancel=None,previous=None):
+def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,cancel=None,previous=None,accuracy=None,walk_recovery=0.):
     if not 1/3.6<=walking_mps<=12/3.6:raise ValueError('walking speed outside 1–12 km/h')
     if radius<0 or car_recovery<0:raise ValueError('negative snap radius')
     if mode=='car':return replace(strict_car(network,p,radius,radius+car_recovery,cancel=cancel,previous=previous),walking_mps=walking_mps)
     if mode not in ('walking','taxi'):raise ValueError('invalid mobile mode')
-    foot=safe_walk(network,guard,p,radius,cancel,nearest_only=mode=='walking')
-    roots=foot[:1]
-    if mode=='taxi':
-        direct=safe_stops(network,guard,p,min(radius,10.) if foot else radius,cancel)
-        roots=foot+[a for a in direct if not foot or a.meters<10.]
+    def candidates(g,r,*,gps=False,last=False):
+        foot=safe_walk(network,g,p,r,cancel,nearest_only=last or mode=='walking' and not gps)
+        if mode=='walking':return foot
+        direct=safe_stops(network,g,p,r if gps or last or not foot else min(r,10.),cancel,nearest_only=last)
+        return foot+[a for a in direct if gps or last or not foot or a.meters<10.]
+    roots=candidates(guard,radius);uncertain=not roots
+    if not roots and accuracy is not None and isfinite(accuracy) and accuracy>0:
+        # The attachment itself is a plausible GPS position, not a proven
+        # crossing of the obstacle between the reported point and the road.
+        roots=candidates(None,min(accuracy,radius),gps=True)
+        if previous is not None:roots.sort(key=lambda a:snap_rank((a.edge,a.fraction,a.point,a.meters),previous))
+    if not roots and walk_recovery>0:
+        if walk_recovery>radius:roots=candidates(guard,walk_recovery)
+        if not roots:roots=candidates(None,max(radius,walk_recovery),last=True)
     if not roots:raise SnapError('no_safe_walk_snap')
-    return Source(p,mode,walking_mps,tuple(replace(a,seconds=a.meters/walking_mps) for a in roots))
+    return Source(p,mode,walking_mps,tuple(replace(a,seconds=a.meters/walking_mps) for a in roots),
+                  recovered=uncertain,position_assumption_uncertain=uncertain)
 
 
 def walking_component(network,attachment,coverage,*,limit=None,cancel=None,directed=False,reverse=False):
