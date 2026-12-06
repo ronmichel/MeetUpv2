@@ -83,17 +83,20 @@ def replay(index,fixture,area):
                   failed_car={i:len(v) for i,v in failed.items()})),flush=True)
         return result
     from contextlib import ExitStack
+    from custom_components.meetup import zone_approach
     from functools import wraps
     def trace(fn,name):
         @wraps(fn)
         def run(*args,**kwargs):
-            start=monotonic();print('STAGE_START',name,flush=True)
+            start=monotonic();print('STAGE_START',name,('radius',args[3],kwargs) if name in ('safe_walk','safe_stops') else '',flush=True)
             try:return fn(*args,**kwargs)
             finally:print('STAGE_END',name,monotonic()-start,flush=True)
         return run
     with ExitStack() as stack:
         for obj,name in ((search.SearchEngine,'activate'),(search,'compile_network'),(search,'make_source'),(search,'prepare_target')):
             stack.enter_context(patch.object(obj,name,trace(getattr(obj,name),name)))
+        for name in ('safe_walk','safe_stops'):
+            stack.enter_context(patch.object(zone_approach,name,trace(getattr(zone_approach,name),name)))
         stack.enter_context(patch.object(search.SearchEngine,'_acquire',traced_acquire))
         stack.enter_context(patch.object(search.SearchEngine,'_static',traced_static))
         stack.enter_context(patch.object(search,'solve',traced_solve))
@@ -160,19 +163,28 @@ def main():
     p.add_argument('--area',type=float,default=600.)
     p.add_argument('--diagnose-only',action='store_true')
     a=p.parse_args()
+    print('PBF_INDEX_START',flush=True)
     index=PBFIndex(a.pbf,a.pbf.with_suffix('.sqlite'));index.build()
+    print('PBF_INDEX_READY',flush=True)
     cases=json.loads(Path(__file__).with_name('oberbayern_failures.json').read_text())
     if a.diagnose_only:
         diagnose(index,cases);a.output.write_text('{}');return
     out=[];stats=Counter()
-    import faulthandler
-    faulthandler.dump_traceback_later(15,repeat=True)
+    import faulthandler,signal
+    def stop(signum,frame):
+        print('DIAGNOSIS_TIMEOUT',flush=True)
+        faulthandler.dump_traceback()
+        raise SystemExit(124)
+    signal.signal(signal.SIGALRM,stop)
+    signal.alarm(90)
+    faulthandler.dump_traceback_later(10,repeat=True)
     for fixture in [next(x for x in cases if (x['case']['seed'],x['case']['case'])==(4044,9))]:
         row=replay(index,fixture,a.area);out.append(row)
         for r in row['rows']:
             stats['calculations']+=1;stats['available']+=bool(r.get('route_available'))
             stats['audit_errors']+=bool(r.get('audit_errors'))
         a.output.write_text(json.dumps(dict(results=out,stats=stats)))
+    signal.alarm(0)
     faulthandler.cancel_dump_traceback_later()
     print('REPLAY_SUMMARY',json.dumps(stats),flush=True)
     if stats['audit_errors'] or stats['available']!=stats['calculations']:raise SystemExit('Replay has unresolved routes')

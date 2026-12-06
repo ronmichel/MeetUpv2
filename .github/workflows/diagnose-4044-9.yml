@@ -10,7 +10,7 @@ permissions:
 jobs:
   diagnose:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7.1.0
@@ -23,11 +23,11 @@ jobs:
           run-id: 47713086463
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/osm
-      - name: Trace one cold calculation, stop after 240 seconds
+      - name: Trace one cold calculation, 90 seconds after index is ready
         run: |
           set -euo pipefail
           (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
-          timeout --signal=TERM --kill-after=5s 240s python -u scripts/replay_oberbayern.py --pbf "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" --shard 0 --output "$RUNNER_TEMP/diagnosis.json" 2>&1 | tee "$RUNNER_TEMP/diagnosis.log"
+          python -u scripts/replay_oberbayern.py --pbf "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" --shard 0 --output "$RUNNER_TEMP/diagnosis.json" 2>&1 | tee "$RUNNER_TEMP/diagnosis.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
