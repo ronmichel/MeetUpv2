@@ -48,7 +48,8 @@ def replay(index,fixture,area):
               zone_indices=() if zone is None else (zone,),
               position_phases=dict(cold=points,unchanged=points,moved=moved,restored=points),
               region=dict(tiles=[],area=area,goal='fixed' if 'stationary' in modes else 'free',accuracy=c['accuracy_m']))
-    acq=search.SearchEngine._acquire;static=search.SearchEngine._static;solver=search.solve
+    from custom_components.meetup import solver as solver_module
+    acq=search.SearchEngine._acquire;static=search.SearchEngine._static;solver=solver_module.solve
     attempts=[];batches=[]
     def traced_acquire(self,keys,**kw):
         keys=tuple(keys);loaded,reason=acq(self,keys,**kw)
@@ -73,11 +74,12 @@ def replay(index,fixture,area):
     def traced_solve(network,sources,target=None,**kw):
         result=solver(network,sources,target,**kw)
         failed=kw.get('_failed_car') or {}
-        print('REPLAY_SOLVE',json.dumps(dict(eta=result.seconds if result else None,
-              roots=[dict(mode=s.mode,roots=[dict(graph=a.graph,point=a.point,meters=a.meters) for a in s.roots]) for s in sources],
-              failed_car={i:len(v) for i,v in failed.items()})),flush=True)
+        if kw.get('_failed_car') is not None:
+            print('REPLAY_SOLVE',json.dumps(dict(eta=result.seconds if result else None,
+                  roots=[dict(mode=s.mode,count=len(s.roots),roots=[dict(graph=a.graph,point=a.point,meters=a.meters) for a in s.roots[:12]]) for s in sources],
+                  failed_car={i:len(v) for i,v in failed.items()})),flush=True)
         return result
-    with patch.object(search.SearchEngine,'_acquire',traced_acquire),patch.object(search.SearchEngine,'_static',traced_static),patch.object(search,'solve',traced_solve),patch.object(bench,'cases',lambda *args,**kw:iter(((modes,False),))):
+    with patch.object(search.SearchEngine,'_acquire',traced_acquire),patch.object(search.SearchEngine,'_static',traced_static),patch.object(search,'solve',traced_solve),patch.object(solver_module,'solve',traced_solve),patch.object(bench,'cases',lambda *args,**kw:iter(((modes,False),))):
         rows=bench.modern(data,c['people'])
     out=dict(case=c,baseline=fixture['baseline'],snap=evidence,moved_snap=moved_evidence,rows=rows,batches=batches,static=attempts)
     print('REPLAY_RESULT',json.dumps(dict(case=c,baseline=fixture['baseline'],rows=rows)),flush=True)

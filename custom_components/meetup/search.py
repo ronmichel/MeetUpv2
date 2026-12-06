@@ -362,6 +362,7 @@ class SearchEngine:
                 connected=True;pending=False;optional_stop=True;reason='retained_route'
                 meta=dict(within_tolerance=False,conditional_map_within_tolerance=False,proof_scope='physical_lower_only',conditional_lower_seconds=0.)
                 if session is None:break
+                connecting=False;area_limit=max_area;deadline=expansion_deadline;budget=remaining>0
             # A sealed certificate already excludes mandatory snap/target repairs.
             if session is None and result and meta.get('conditional_map_within_tolerance'):
                 pending=False;reason='conditional_map_bound';break
