@@ -67,7 +67,7 @@ def diagnose_snap(network,raw,p):
 def real_fixture(pbf,scale,goal,people):
     index=PBFIndex(pbf,pbf.with_suffix('.sqlite'))
     index.build()
-    center=(49.75,6.10) if scale!='city' else (49.61,6.13)
+    center={'local':(48.10,11.32),'city':(48.137,11.575),'regional':(48.09,12.20)}[scale]
     y,x=point_tile(center)
     radius=4 if scale=='regional' else 1 if scale=='city' else 0
     keys=sorted((i,j) for i in range(y-radius,y+radius+1)
