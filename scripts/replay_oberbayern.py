@@ -1,0 +1,106 @@
+"""Replay the exact GPS inputs of failed Oberbayern scenarios on the same PBF."""
+import argparse
+from collections import Counter
+import json
+from pathlib import Path
+from unittest.mock import patch
+from cleanup_ablation import bench,compile_network
+from custom_components.meetup import search
+from custom_components.meetup.pbf import PBFIndex
+from custom_components.meetup.csr_graph import GPS,STOP
+from custom_components.meetup.connector import ConnectorGuard
+from custom_components.meetup.snapping import safe_walk,safe_stops
+from custom_components.meetup.tile_grid import Coverage,point_tile,tile_bbox,distance
+
+
+def local_snap_evidence(index,p,mode):
+    keys=frozenset((point_tile(p),));keys|=Coverage(keys).frontier()
+    raw={};missing=[]
+    for k in sorted(keys):
+        box=tile_bbox(k)
+        if not index.covers(box):
+            missing.append((k,'polygon'));continue
+        try:part=index.tile(box,build=False)
+        except (OSError,ValueError) as e:
+            missing.append((k,str(e)));continue
+        raw.update(((e['type'],e['id']),e) for e in part)
+    n=compile_network(raw.values());g=ConnectorGuard(n);c=n.car
+    def describe(h,graph):
+        return dict(meters=h[3],way=graph.edge_way[h[0]],point=h[2],fraction=h[1]) if h else None
+    h=n.car_index.nearest(p,3000.,lambda e,q:any(c.arc_flags[x]&GPS for x in c.arcs(e)))
+    w=n.walk_index.nearest(p,3000.,lambda e,q:True)
+    clearance=Coverage(keys-{tuple(k) for k,_ in missing}).clearance(p)
+    conditional=sum(any(k.endswith(':conditional') for k in e.get('tags',{})) for e in raw.values())
+    return dict(mode=mode,point=p,clearance=clearance,missing=missing,nearest_public_car=describe(h,c),
+                nearest_walk=describe(w,n.walk),safe_walk_100=len(safe_walk(n,g,p,100.)),
+                safe_walk_500=len(safe_walk(n,g,p,500.)),safe_stops_100=len(safe_stops(n,g,p,100.)),
+                car_radius_600_sealed=clearance>602 and (h is None or h[3]>600),
+                conditional_elements=conditional,map_issues=n.issues)
+
+
+def replay(index,fixture,area):
+    c=fixture['case'];points=c['points'];moved=c['moved'];modes=tuple(c['modes']);zone=c['zone_index']
+    evidence=[local_snap_evidence(index,tuple(p),m) for p,m in zip(points,modes)]
+    moved_evidence=local_snap_evidence(index,tuple(moved[c['move_index']]),modes[c['move_index']])
+    print('REPLAY_INPUT',json.dumps(dict(case=c,baseline=fixture['baseline'],snap=evidence,moved_snap=moved_evidence)),flush=True)
+    data=dict(raw=None,key=point_tile(points[0]),feature=points[:2],starts=points,
+              cold_pbf=str(index.path),audit_routes=True,walking_speeds=c['walking_kmh'],
+              zone_indices=() if zone is None else (zone,),
+              position_phases=dict(cold=points,unchanged=points,moved=moved,restored=points),
+              region=dict(tiles=[],area=area,goal='fixed' if 'stationary' in modes else 'free',accuracy=c['accuracy_m']))
+    acq=search.SearchEngine._acquire;static=search.SearchEngine._static;solver=search.solve
+    attempts=[];batches=[]
+    def traced_acquire(self,keys,**kw):
+        keys=tuple(keys);loaded,reason=acq(self,keys,**kw)
+        missing=[dict(key=k,pbf_covered=self.provider.pbf_covers(k)) for k in keys if k not in self.records]
+        if keys:
+            row=dict(keys=keys,loaded=loaded,reason=reason,missing=missing,tiles=len(self.records))
+            batches.append(row);print('REPLAY_BATCH',json.dumps(row),flush=True)
+        return loaded,reason
+    def traced_static(self,*args,**kw):
+        try:src,target,result=static(self,*args,**kw)
+        except search.SnapError as e:
+            row=dict(error=str(e),slot=getattr(e,'slot',None),tiles=len(self.records))
+            attempts.append(row);print('REPLAY_SNAP_ERROR',json.dumps(row),flush=True);raise
+        row=dict(tiles=len(self.records),eta=result.seconds if result else None,
+                 sources=[dict(mode=s.mode,point=s.point,roots=[dict(graph=a.graph,
+                   way=self.network.car.edge_way[a.edge] if a.graph=='car' else self.network.walk.edge_way[a.edge],
+                   point=a.point,meters=a.meters,fraction=a.fraction) for a in s.roots],
+                   recovered=s.recovered,uncertain=s.position_assumption_uncertain) for s in src],
+                 target=target.point if target else None,issues=self.network.issues)
+        attempts.append(row);print('REPLAY_STATIC',json.dumps(row),flush=True)
+        return src,target,result
+    def traced_solve(network,sources,target=None,**kw):
+        result=solver(network,sources,target,**kw)
+        failed=kw.get('_failed_car') or {}
+        print('REPLAY_SOLVE',json.dumps(dict(eta=result.seconds if result else None,
+              roots=[dict(mode=s.mode,roots=[dict(graph=a.graph,point=a.point,meters=a.meters) for a in s.roots]) for s in sources],
+              failed_car={i:len(v) for i,v in failed.items()})),flush=True)
+        return result
+    with patch.object(search.SearchEngine,'_acquire',traced_acquire),patch.object(search.SearchEngine,'_static',traced_static),patch.object(search,'solve',traced_solve),patch.object(bench,'cases',lambda *args,**kw:iter(((modes,False),))):
+        rows=bench.modern(data,c['people'])
+    out=dict(case=c,baseline=fixture['baseline'],snap=evidence,moved_snap=moved_evidence,rows=rows,batches=batches,static=attempts)
+    print('REPLAY_RESULT',json.dumps(dict(case=c,baseline=fixture['baseline'],rows=rows)),flush=True)
+    return out
+
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument('--pbf',type=Path,required=True);p.add_argument('--output',type=Path,required=True)
+    p.add_argument('--shard',type=int,required=True);p.add_argument('--shards',type=int,default=5)
+    p.add_argument('--area',type=float,default=600.)
+    a=p.parse_args()
+    index=PBFIndex(a.pbf,a.pbf.with_suffix('.sqlite'));index.build()
+    cases=json.loads(Path(__file__).with_name('oberbayern_failures.json').read_text())
+    out=[];stats=Counter()
+    for fixture in cases[a.shard::a.shards]:
+        row=replay(index,fixture,a.area);out.append(row)
+        for r in row['rows']:
+            stats['calculations']+=1;stats['available']+=bool(r.get('route_available'))
+            stats['audit_errors']+=bool(r.get('audit_errors'))
+        a.output.write_text(json.dumps(dict(results=out,stats=stats)))
+    print('REPLAY_SUMMARY',json.dumps(stats),flush=True)
+    if stats['audit_errors'] or stats['available']!=stats['calculations']:raise SystemExit('Replay has unresolved routes')
+
+
+if __name__=='__main__':main()
