@@ -63,7 +63,7 @@ def snap_rank(hit,previous=None):
     return (round(d,2),distance(q,previous),d,e,f) if previous is not None else (d,e,f)
 
 
-def strict_car(network,p,radius,wide,*,cancel=None,previous=None,excluded=(),tried=(),last=False,components=None):
+def strict_car(network,p,radius,wide,*,cancel=None,previous=None,excluded=(),tried=(),last=False,components=None,batch=False):
     car=network.car;index=network.car_index
     def component(e):return car.gps_components[car.edge_u[e]]
     def rank(*hit):return snap_rank(hit,previous)
@@ -77,16 +77,19 @@ def strict_car(network,p,radius,wide,*,cancel=None,previous=None,excluded=(),tri
         return any(a not in excluded for a in car.outgoing(n)) or not any(
             a in excluded and car.arc_flags[a]&STOP for a in row(car.node_in_offsets,car.node_in_arcs,n))
     competitors=()
-    if last or len(car.component_lengths)==1 and not tried:
+    if last or len(car.component_lengths)==1 and not tried and not batch:
         hit=index.nearest(p,wide,available,cancel,rank=rank,tie=.011 if previous is not None else 0.)
+        hits=[hit] if hit else []
     else:
-        # Prefer the longest discovered public component, then the snap rank.
+        # Keep the normal longest-component preference. Recovery can solve
+        # the remaining bounded entry hypotheses together instead of N times.
         candidates=[h for h in index.radius(p,wide,cancel) if available(h[0],h[2])]
         hit=min(candidates,key=lambda h:(-car.component_lengths[component(h[0])],*rank(*h)),default=None)
+        hits=candidates if batch else [hit] if hit else []
         if hit:competitors=tuple(sorted({component(h[0]) for h in candidates}-{component(hit[0])}))
-    if hit is None:raise SnapError('no_public_vehicle_snap')
-    e,f,q,d=hit
-    return Source(p,'car',0.,(Attachment('car',e,f,q,d,0.),),max(radius,d) if last else wide if d>radius else radius,
+    if not hits:raise SnapError('no_public_vehicle_snap')
+    d=max(h[3] for h in hits)
+    return Source(p,'car',0.,tuple(Attachment('car',*h,0.) for h in hits),max(radius,d) if last else wide if d>radius else radius,
                   competitors,d>radius,position_assumption_uncertain=last or d>radius)
 
 

@@ -59,10 +59,10 @@ def _witness_current(old,network,result,records,compiled):
     return True
 
 
-def _retry_car(network,src,radius,wide,seen,cancel,*,previous=None,last=False,components=None):
+def _retry_car(network,src,radius,wide,seen,cancel,*,previous=None,last=False,components=None,batch=False):
     if wide is None or wide<=0:return src
     try:alt=strict_car(network,src.point,radius,wide,cancel=cancel,previous=previous,
-                       excluded=seen,tried={a.edge for a in src.roots},last=last,components=components)
+                       excluded=seen,tried={a.edge for a in src.roots},last=last,components=components,batch=batch)
     except SnapError:return src
     return replace(src,roots=src.roots+alt.roots,free_radius=max(src.free_radius,alt.free_radius),
                    recovered=True,position_assumption_uncertain=True,group=None)
@@ -165,30 +165,26 @@ class SearchEngine:
                 if alternatives:
                     target=replace(target,walk=target.walk+alternatives,recovered=True)
                     result=route()
-        # First try plausible GPS hypotheses, then wider paid access.
-        def car_width(src):
-            normal=radius+recovery
-            return max(normal,coverage.clearance(src.point)-SAFETY) if src.roots[0].meters>radius else normal
-        for stage in range(4):
-            while result is None:
-                changed=list(sources)
-                for i,src in enumerate(sources):
-                    p=positions[mobile[i]]
-                    if src.mode!='car':
-                        if stage in (0,2) or stage==3 and coverage.clearance(src.point)>max(radius,recovery)+SAFETY:
-                            changed[i]=relax_source(self.network,self.guard,src,radius,recovery,p.accuracy,max(0,stage-1),cancel,
-                                                    wide=coverage.clearance(src.point)-SAFETY if stage==2 else 0.)
-                    elif stage<=1 and i in failed:
-                        changed[i]=_retry_car(self.network,src,radius,p.accuracy if stage==0 else car_width(src),
-                                              failed[i],cancel,previous=previous[i] if previous else None)
-                new_target=target
-                if target and (stage==2 or stage==3 and coverage.clearance(target.point)>max(radius,target_recovery)+SAFETY):
-                    extra=tuple(a for a in safe_walk(self.network,self.guard if stage==2 else None,target.point,max(radius,target_recovery),cancel)
-                                if a not in target.walk)
-                    if extra:new_target=replace(target,walk=target.walk+extra,recovered=True,air_fallback=True)
-                if tuple(changed)==sources and new_target==target:break
+        # GPS, nearest Car retry, remaining bounded entries, then paid access.
+        for stage in range(5):
+            if result is not None:break
+            changed=list(sources)
+            for i,src in enumerate(sources):
+                p=positions[mobile[i]]
+                if src.mode!='car':
+                    if stage in (0,3) or stage==4 and coverage.clearance(src.point)>max(radius,recovery)+SAFETY:
+                        changed[i]=relax_source(self.network,self.guard,src,radius,recovery,p.accuracy,max(0,stage-2),cancel,
+                                                wide=coverage.clearance(src.point)-SAFETY if stage==3 else 0.)
+                elif stage<=2 and i in failed:
+                    changed[i]=_retry_car(self.network,src,radius,p.accuracy if stage==0 else max(radius+recovery,coverage.clearance(src.point)-SAFETY) if src.roots[0].meters>radius else radius+recovery,
+                                          failed[i],cancel,previous=previous[i] if previous else None,batch=stage==2)
+            new_target=target
+            if target and (stage==3 or stage==4 and coverage.clearance(target.point)>max(radius,target_recovery)+SAFETY):
+                extra=tuple(a for a in safe_walk(self.network,self.guard if stage==3 else None,target.point,max(radius,target_recovery),cancel)
+                            if a not in target.walk)
+                if extra:new_target=replace(target,walk=target.walk+extra,recovered=True,air_fallback=True)
+            if tuple(changed)!=sources or new_target!=target:
                 sources=tuple(changed);target=new_target;result=route()
-                if stage!=1 or target is None and all(s.mode=='car' for s in sources) and any(s.roots[0].meters>radius for s in sources):break
         row=(sources,target,result);self.static_memo=(key,row);return row
     def _last_resort(self,sources,target,coverage,cancel,radius):
         """Exhaust alternate directed entries on the loaded physical graph."""

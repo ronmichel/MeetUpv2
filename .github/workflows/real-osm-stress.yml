@@ -10,7 +10,42 @@ concurrency:
   group: real-osm-stress-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  osm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        region: [luxembourg, oberbayern]
+    steps:
+      - uses: actions/cache@v4
+        id: fixture
+        with:
+          path: ${{ runner.temp }}/osm
+          key: real-osm-fixture-v1-${{ matrix.region }}
+      - name: Download unmodified extract and coverage polygon once
+        if: steps.fixture.outputs.cache-hit != 'true'
+        env:
+          REGION: ${{ matrix.region }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/osm"
+          cd "$RUNNER_TEMP/osm"
+          base=https://download.geofabrik.de/europe/luxembourg
+          if [[ "$REGION" == oberbayern ]]; then
+            base=https://download.geofabrik.de/europe/germany/bayern/oberbayern
+          fi
+          curl --fail --location --retry 8 --retry-all-errors --connect-timeout 20 --max-time 900 "$base-latest.osm.pbf" -o map-latest.osm.pbf
+          curl --fail --location --retry 8 --retry-all-errors --connect-timeout 20 --max-time 180 "$base.poly" -o map.poly
+          sha256sum map-latest.osm.pbf map.poly > SHA256SUMS
+      - run: (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: real-osm-${{ matrix.region }}
+          path: ${{ runner.temp }}/osm
+          compression-level: 0
+          retention-days: 14
   diagnose-city:
+    needs: osm
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -19,18 +54,21 @@ jobs:
         with:
           python-version: '3.13'
       - run: python -m pip install pytest aiohttp
+      - uses: actions/download-artifact@v4
+        with:
+          name: real-osm-luxembourg
+          path: ${{ runner.temp }}/osm
       - run: |
           set -euo pipefail
-          base=https://download.geofabrik.de/europe/luxembourg
-          curl --fail --location --retry 5 --retry-all-errors --connect-timeout 20 "$base-latest.osm.pbf" -o "$RUNNER_TEMP/map-latest.osm.pbf"
-          curl --fail --location --retry 5 --retry-all-errors --connect-timeout 20 "$base.poly" -o "$RUNNER_TEMP/map.poly"
-          python -u scripts/real_osm_stress.py --pbf "$RUNNER_TEMP/map-latest.osm.pbf" --scale city --people 3 --diagnose-only --output "$RUNNER_TEMP/diagnosis.json"
+          (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
+          python -u scripts/real_osm_stress.py --pbf "$RUNNER_TEMP/osm/map-latest.osm.pbf" --scale city --people 3 --diagnose-only --output "$RUNNER_TEMP/diagnosis.json"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: city-routing-diagnosis
           path: ${{ runner.temp }}/diagnosis.json
   stress:
+    needs: osm
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -44,25 +82,18 @@ jobs:
         with:
           python-version: '3.13'
       - run: python -m pip install pytest aiohttp
-      - name: Download unmodified OSM extract and coverage polygon
-        env:
-          SCALE: ${{ matrix.scale }}
-        run: |
-          set -euo pipefail
-          if [[ "$SCALE" == commute ]]; then
-            base=https://download.geofabrik.de/europe/germany/bayern/oberbayern
-          else
-            base=https://download.geofabrik.de/europe/luxembourg
-          fi
-          curl --fail --location --retry 5 --retry-all-errors --connect-timeout 20 --max-time 900 "$base-latest.osm.pbf" -o "$RUNNER_TEMP/map-latest.osm.pbf"
-          curl --fail --location --retry 5 --retry-all-errors --connect-timeout 20 --max-time 180 "$base.poly" -o "$RUNNER_TEMP/map.poly"
+      - uses: actions/download-artifact@v4
+        with:
+          name: real-osm-${{ matrix.scale == 'commute' && 'oberbayern' || 'luxembourg' }}
+          path: ${{ runner.temp }}/osm
       - name: GPS to published route, with availability and geometry gates
         env:
           SCALE: ${{ matrix.scale }}
           PEOPLE: ${{ matrix.people }}
         run: |
           set -euo pipefail
-          python -u scripts/real_osm_stress.py --pbf "$RUNNER_TEMP/map-latest.osm.pbf" --scale "$SCALE" --people "$PEOPLE" --output "$RUNNER_TEMP/stress.json" | tee "$RUNNER_TEMP/stress.log"
+          (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
+          python -u scripts/real_osm_stress.py --pbf "$RUNNER_TEMP/osm/map-latest.osm.pbf" --scale "$SCALE" --people "$PEOPLE" --output "$RUNNER_TEMP/stress.json" | tee "$RUNNER_TEMP/stress.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
