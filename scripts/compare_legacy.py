@@ -397,7 +397,9 @@ def modern(data,people,scenario=None):
                 for phase in data.get('position_phases',PHASES):
                     points=data['position_phases'][phase] if 'position_phases' in data else data['moved'] if phase=='moved' else data['starts']
                     accuracy=data.get('phase_accuracy',{}).get(phase,region.get('accuracy',[5.]*people))
-                    positions=tuple(Position(tuple(p),mode,5/3.6,a) for p,mode,a in zip(points,modes,accuracy))
+                    speeds=data.get('walking_speeds',[5.]*people);zones=data.get('zone_indices',())
+                    positions=tuple(Position(tuple(p),mode,speed/3.6,a,i in zones)
+                                    for i,(p,mode,a,speed) in enumerate(zip(points,modes,accuracy,speeds)))
                     c.snapshot=lambda:(positions,flags)
                     previous_run=client.run if client else None
                     previous_requests=previous_run.requests if previous_run else 0
