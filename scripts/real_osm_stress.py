@@ -87,7 +87,7 @@ def barrier_tests(data):
             shift=min(40.,max(6.,d+3.))
             p=destination(q,bearing(q,mid),shift)
             if not intersects(q,p,a,b) or safe_walk(n,g,p,100.) or safe_stops(n,g,p,100.):continue
-            if not (safe_walk(n,None,p,shift+1e-5) or safe_stops(n,None,p,shift+1e-5)):continue
+            if not safe_walk(n,None,p,shift+1e-5):continue
             target=max((car.point(v) for v in car.endpoints(edge)),key=lambda t:distance(q,t))
             if distance(target,q)<15.:continue
             found=dict(tag=tag,osm_id=ident,shift_m=shift,point=p,target=target,results=[])
@@ -96,7 +96,7 @@ def barrier_tests(data):
                     src=make_source(n,g,p,mode,5/3.6,100.,accuracy=shift+1e-5,walk_recovery=500.)
                     r=solve(n,(src,),prepare_target(n,g,target,100.,taxi=mode=='taxi'))
                     valid=bool(r and src.position_assumption_uncertain and not src.free_radius and
-                               all(a.seconds+1e-7>=a.meters/src.walking_mps for a in src.roots))
+                               all(a.meters<=shift+1e-4 and a.seconds+1e-7>=a.meters/src.walking_mps for a in src.roots))
                     found['results'].append(dict(mode=mode,valid=valid,eta=r.seconds if r else None))
                     if not valid:errors.append(f'{tag}:{ident}:{mode}')
                 except Exception as exc:errors.append(f'{tag}:{ident}:{mode}:{exc!r}')
@@ -128,6 +128,17 @@ def main():
     a=p.parse_args()
     with a.pbf.open('rb') as f:print('PBF_SHA256',hashlib.file_digest(f,'sha256').hexdigest(),flush=True)
     rows=[];errors=[];findings=[]
+    def run_case(data,mode,traffic,goal,acquisition='preloaded'):
+        case=dict(goal=goal,modes=mode,traffic=traffic,people=a.people,scale=a.scale,acquisition=acquisition)
+        with patch.object(bench,'cases',lambda *args,**kw:iter(((mode,traffic),))):
+            result=bench.modern(data,a.people)
+        rows.extend(dict(case=case,result=r) for r in result)
+        for r in result:
+            if 'error' in r or not r.get('route_available') or r.get('audit_errors'):
+                errors.append(dict(case=case,phase=r.get('phase'),reason=r.get('error',r.get('map_reason')),
+                                   audit=r.get('audit_errors')))
+            print('REAL_STRESS',json.dumps(dict(case=case,result=r)),flush=True)
+        a.output.write_text(json.dumps(dict(rows=rows,barriers=findings,errors=errors)))
     for goal in ('fixed','free'):
         data=commute_fixture(a.pbf,a.people) if a.scale=='commute' else real_fixture(a.pbf,a.scale,goal,a.people)
         if goal=='fixed' and a.people==2:
@@ -138,16 +149,11 @@ def main():
         if goal=='fixed':modes=[m[:-1]+('stationary',) for m in modes]
         for mode in dict.fromkeys(modes):
             for traffic in (False,True) if any(m in ('car','taxi') for m in mode) else (False,):
-                case=dict(goal=goal,modes=mode,traffic=traffic,people=a.people,scale=a.scale)
-                with patch.object(bench,'cases',lambda *args,**kw:iter(((mode,traffic),))):
-                    result=bench.modern(data,a.people)
-                rows.extend(dict(case=case,**{'result':r}) for r in result)
-                for r in result:
-                    if 'error' in r or not r.get('route_available') or r.get('audit_errors'):
-                        errors.append(dict(case=case,phase=r.get('phase'),reason=r.get('error',r.get('map_reason')),
-                                           audit=r.get('audit_errors')))
-                    print('REAL_STRESS',json.dumps(dict(case=case,result=r)),flush=True)
-                a.output.write_text(json.dumps(dict(rows=rows,barriers=findings,errors=errors)))
+                run_case(data,mode,traffic,goal)
+        if goal=='fixed' and a.people==2:
+            cold={**data,'cold_pbf':str(a.pbf),'position_phases':{k:v for k,v in data['position_phases'].items()
+                  if k in ('cold','shift_12','restored')}}
+            run_case(cold,('taxi','stationary'),False,goal,'cold_tile_cache')
     stats=Counter(r['result'].get('status','exception') for r in rows)
     print('REAL_STRESS_SUMMARY',json.dumps(dict(cases=len(rows),available=sum(bool(r['result'].get('route_available')) for r in rows),
           uncertain=sum(bool(r['result'].get('position_assumption_uncertain')) for r in rows),

@@ -259,7 +259,7 @@ def legacy_worker(old,side,people,output,regional=False,spacing=140.,scenario=No
                         rows.append(dict(modes=modes,traffic=traffic,phase=phase,error=repr(exc)))
                     if data.get('audit_routes') and 'error' not in rows[-1]:
                         rows[-1].update(real_route_audit(result,positions,engine))
-                    if regional and region.get('requested_route_km') is not None and modes==('car','stationary') and not traffic and 'error' not in rows[-1]:
+                    if regional and not data.get('audit_routes') and modes==('car','stationary') and not traffic and 'error' not in rows[-1]:
                         rows[-1]['car_audit']=car_audit(result,raw['elements'])
                     if regional:print('LEGACY',json.dumps(rows[-1]),flush=True)
     asyncio.run(run())
@@ -293,6 +293,8 @@ def real_route_audit(result,positions,engine):
             if p.mode!='car' and any(f['properties']['mode']=='gps' for f in features):
                 errors.append(f'free_vehicle_snap:{i}')
         for _,src in engine.source_memo.values():
+            if src.position_assumption_uncertain and not result.get('position_assumption_uncertain'):
+                errors.append('missing_uncertain_position_flag')
             if src.mode!='car' and (src.free_radius or any(a.seconds+1e-7<a.meters/src.walking_mps for a in src.roots)):
                 errors.append('unpaid_connector')
         if result.get('position_assumption_uncertain') and (not result.get('estimate') or
@@ -322,7 +324,8 @@ def modern(data,people,scenario=None):
         with tempfile.TemporaryDirectory() as td:
             disk=TileDisk(td)
             tiles=region.get('tiles',[(key,data['raw']['elements'] if data['raw'] else ())])
-            for k,elements in tiles:disk.write(TileRecord(tuple(k),tuple(elements),time.time(),'benchmark'))
+            if not data.get('cold_pbf'):
+                for k,elements in tiles:disk.write(TileRecord(tuple(k),tuple(elements),time.time(),'benchmark'))
             feature=tuple(map(tuple,data['feature']))
             client=FakeClient((Feature(feature,'residential',.5,15.,False),)) if traffic else None
             if regional and traffic:
@@ -344,14 +347,19 @@ def modern(data,people,scenario=None):
                         run.requests+=1;run.snapshot[kind,k]=tuple(feature_tiles.get(k,()))
                     return run.snapshot[kind,k]
                 client.begin=begin;client.fetch=fetch
-            engine=SearchEngine(TileProvider(disk),PreparedDisk(td),client)
+            pbf=None
+            if data.get('cold_pbf'):
+                from custom_components.meetup.pbf import PBFIndex
+                pbf_path=Path(data['cold_pbf']);pbf=PBFIndex(pbf_path,pbf_path.with_suffix('.sqlite'))
+                assert pbf.ready(),'fixture PBF index not ready'
+            engine=SearchEngine(TileProvider(disk,pbf=pbf),PreparedDisk(td),client)
             with MonkeyPatch.context() as patch:
                 module=load_coordinator(patch);c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
                 c._engine=engine;c._engine_lock=RLock();c._closed=False;c._generation=0
                 if regional:
                     c._engine=None
                     def build():
-                        engine.records={tuple(k):disk.read(tuple(k)) for k,_ in tiles}
+                        if not data.get('cold_pbf'):engine.records={tuple(k):disk.read(tuple(k)) for k,_ in tiles}
                         return engine
                     c._build=build
                 c._last_input=None;c._last_calculated=monotonic();c.data={}
