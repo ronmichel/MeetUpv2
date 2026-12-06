@@ -2,7 +2,7 @@ name: Diagnose only Oberbayern 4044-9
 on:
   push:
     branches: ['diagnose/4044-9']
-    paths: ['.github/workflows/diagnose-4044-9.yml']
+    paths: ['.github/workflows/diagnose-4044-9.yml', 'custom_components/meetup/zone_approach.py']
   workflow_dispatch:
 permissions:
   contents: read

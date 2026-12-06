@@ -34,14 +34,8 @@ def prepare_target(network,guard,p,radius,*,zone=False,recovery=500.,cancel=None
         used=recovery;foot=safe_walk(network,guard,p,used,cancel,nearest_only=not taxi)
     fallback=False
     if not foot and len(network.walk.edge_len):
-        # The rare last resort scans the loaded graph, never the PBF extent.
-        r=min(pi*R,max(1.,2*used)) if taxi else pi*R
-        while not foot:
-            if cancel:cancel()
-            foot=safe_walk(network,guard,p,r,cancel,nearest_only=not taxi)
-            if r>=pi*R:break
-            r=min(pi*R,2*r)
-        if not foot:foot=safe_walk(network,None,p,pi*R,cancel,nearest_only=not taxi)
+        # Geographic branch-and-bound: never rescan expanding radii.
+        foot=safe_walk(network,guard,p,pi*R,cancel,nearest_only=True) or safe_walk(network,None,p,pi*R,cancel,nearest_only=True)
         fallback=bool(foot)
     direct_radius=max(min(radius,25.),foot[0].meters) if foot else radius
     direct=tuple(a for a in safe_stops(network,guard,p,direct_radius,cancel)
