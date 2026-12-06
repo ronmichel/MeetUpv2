@@ -167,6 +167,8 @@ def diagnose_city(pbf,people):
                     way_ids={c.edge_way[c.arc_edge[overlay.arc(x)[0]]] for x in seen}
                     print('TRAPPED_CAR',json.dumps(dict(root_fraction=root.fraction,root_way=c.edge_way[root.edge],
                         arcs=[arc_info(x) for x in sorted(seen)],
+                        blocked_nodes=[raw['node',j] for j in sorted({j for wid in way_ids for j in raw['way',wid]['nodes']})
+                                       if blocked_node(raw['node',j].get('tags',{}),'car')],
                         relations=[e for (kind,_),e in raw.items() if kind=='relation' and any(m.get('type')=='way' and m['ref'] in way_ids for m in e.get('members',()))],
                         nearby=[dict(edge=e,way=c.edge_way[e],meters=d,fraction=f,component=c.gps_components[c.edge_u[e]],
                                      tags=raw['way',c.edge_way[e]].get('tags',{})) for e,f,q,d in nearby[:30]])),flush=True)
@@ -205,7 +207,15 @@ def diagnose_city(pbf,people):
         plain=solve(n,sources,target,coverage=coverage,geometric=False,use_potential=False,use_grid=False)
         row=dict(goal=goal,people=people,common_nodes=len(common),eta=result.seconds if result else None,
                  plain_eta=plain.seconds if plain else None,details=details,points=data['starts'])
-        print('CITY_DIAGNOSIS',json.dumps(row),flush=True);reports.append(row)
+        print('CITY_DIAGNOSIS',json.dumps(row),flush=True)
+        data['position_phases']={'cold':data['starts']};data['audit_routes']=True
+        modes=modes+('stationary',) if goal=='fixed' else modes
+        with patch.object(bench,'cases',lambda *args,**kw:iter(((modes,False),))):
+            recovered=bench.modern(data,people)[0]
+        row['recovered']=recovered
+        print('CITY_RECOVERY',json.dumps(dict(goal=goal,result=recovered)),flush=True);reports.append(row)
+    if any(not r['recovered'].get('route_available') or r['recovered'].get('audit_errors') for r in reports):
+        raise AssertionError('Real OSM Car recovery failed')
     return reports
 
 
@@ -240,6 +250,7 @@ def main():
         phases(data,goal)
         modes=[('walking',)*a.people,('car',)*a.people,('taxi',)*a.people,
                ('walking','taxi','car','taxi')[:a.people]]
+        if a.scale=='city':modes.append(('walking',)+('car',)*(a.people-1))
         if goal=='fixed':modes=[m[:-1]+('stationary',) for m in modes]
         for mode in dict.fromkeys(modes):
             for traffic in (False,True) if any(m in ('car','taxi') for m in mode) else (False,):

@@ -2,7 +2,7 @@ name: Real OSM GPS and route stress
 on:
   push:
     branches: [cleanup/solver-ablation]
-    paths: ['scripts/real_osm_stress.py', '.github/workflows/real-osm-stress.yml']
+    paths: ['scripts/real_osm_stress.py', '.github/workflows/real-osm-stress.yml', 'custom_components/meetup/snapping.py', 'custom_components/meetup/search.py', 'custom_components/meetup/solver.py']
   workflow_dispatch:
 permissions:
   contents: read
