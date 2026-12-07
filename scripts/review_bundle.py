@@ -25,7 +25,7 @@ files = [
     and "__pycache__" not in p.parts
 ]
 
-for extra in (Path("hacs.json"), Path(f"RELEASE_NOTES_{version}.md")):
+for extra in (Path("hacs.json"), Path(f"release_notes/RELEASE_NOTES_{version}.md")):
     if extra.is_file():
         files.append(extra)
 

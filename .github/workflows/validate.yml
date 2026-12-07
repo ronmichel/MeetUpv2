@@ -83,7 +83,7 @@ jobs:
           set -euo pipefail
           version="$(python3 -c 'import json; print(json.load(open("custom_components/meetup/manifest.json"))["version"])')"
           export RELEASE_TAG="v$version"
-          notes="RELEASE_NOTES_$version.md"
+          notes="release_notes/RELEASE_NOTES_$version.md"
           if [[ ! -f "$notes" ]]; then exit 0; fi
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release already exists; leaving it unchanged."
