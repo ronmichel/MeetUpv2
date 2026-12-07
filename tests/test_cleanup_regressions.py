@@ -334,6 +334,10 @@ def test_optional_growth_cannot_discard_valid_current_route(tmp_path,monkeypatch
         src,target,r=original(*args,**kwargs)
         return src,target,r if len(engine.records)==1 else None
     monkeypatch.setattr(engine,'_static',static)
+    # Exercise witness restoration, not the independent sealed-graph recovery.
+    monkeypatch.setattr(search,'sealed_unreachable',lambda *args,**kw:False)
+    frontier=search.Coverage.frontier
+    monkeypatch.setattr(search.Coverage,'frontier',lambda c:set() if exhausted and len(c.keys)>1 else frontier(c))
     actual=search.proof
     def unresolved(*args,**kw):
         meta=actual(*args,**kw);meta.update(conditional_map_within_tolerance=False,within_tolerance=False,snap_covered=False,
@@ -344,13 +348,12 @@ def test_optional_growth_cannot_discard_valid_current_route(tmp_path,monkeypatch
         for k in keys:engine.records[k]=TileRecord(k,(),time.time(),'test')
         return len(keys),None
     monkeypatch.setattr(engine,'_acquire',acquire)
-    from custom_components.meetup.tile_grid import tile_area,Coverage
-    area=tile_area(key)+min(map(tile_area,Coverage(frozenset((key,))).frontier()))+1e-8 if exhausted else 1500.
     out=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),(False,False),
-                         radius=10.,cache_only=True,max_area=area,max_extensions=1)
+                         radius=10.,cache_only=True,max_area=1500.,max_extensions=1)
     assert out['route_available'] and out['estimate'] and not out['within_tolerance']
     assert out['search_pending']==(not exhausted),out
     assert out['map_deferred']==exhausted,out
+    assert out['map_reason']==('area_limit_or_no_frontier' if exhausted else 'map_step_limit'),out
     assert out['travel_seconds']==pytest.approx(100/1.4,abs=.01)
 
 
