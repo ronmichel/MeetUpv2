@@ -92,7 +92,7 @@ def revalidate_witness(network,sources,target,flags,traffic,session,client,snaps
         routes.append(replace(route,seconds=seconds))
     nominal=replace(traffic.nominal,routes=tuple(routes),forward=(),group_lower=None)
     return replace(traffic,nominal=nominal,lower=None,upper=None,observations=observations,nominal_views=tuple(view if f else None for f in flags),
-                   incomplete=not view.complete(used),reason='time_limit',requests=session.run.requests,alternative_gap=0.)
+                   incomplete=not view.complete(used),requests=session.run.requests,alternative_gap=0.)
 
 
 @traced('traffic_eval',lambda r:dict(lower=r.lower.seconds if r.lower else None,nominal=r.nominal.seconds if r.nominal else None,upper=r.upper.seconds if r.upper else None,observed_arcs=len(r.observations),reason=r.reason,incomplete=r.incomplete,requests=r.requests))

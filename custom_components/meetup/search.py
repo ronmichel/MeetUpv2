@@ -65,6 +65,10 @@ def _retry_car(network,src,radius,wide,seen,cancel,*,previous=None,last=False,co
     return replace(extend_roots(src,alt.roots),free_radius=max(src.free_radius,alt.free_radius))
 
 
+def _witness_rank(result,traffic):
+    return (bool(traffic and traffic.incomplete),result.seconds) if result is not None else (True,inf)
+
+
 def _incomplete_proof(meta):
     return dict(meta,within_tolerance=False,conditional_map_within_tolerance=False,global_certified=False,
                 conditional_gap_seconds=None,optimality_gap_seconds=None,proof_scope='physical_lower_only')
@@ -410,7 +414,7 @@ class SearchEngine:
         modes={positions[i].mode for i in mobile}
         profile='walk' if modes=={'walking'} else 'car' if anchor is None and modes=={'car'} else 'both'
         optional_stop=False;pending=True;result=None;meta={};sources=();target=None;traffic=None;views=None;blocked=False;recovered_traffic=()
-        saved_routes={};retained=False;traffic_missing=False;fallback_snap=False
+        saved_routes={};retained=False;restored=False;traffic_missing=False;fallback_snap=False
         failed_traffic=None;traffic_expansions=0
         fallback_meta=dict(within_tolerance=False,conditional_map_within_tolerance=False,proof_scope='physical_lower_only',conditional_lower_seconds=0.)
         def remember(checkpoint=None):
@@ -439,18 +443,21 @@ class SearchEngine:
             update_domains();retained=True;pending=False;optional_stop=True;reason='retained_route';meta=fallback_meta.copy()
             return True
         def restore_saved():
-            nonlocal result,sources,target,traffic,views,recovered_traffic,meta,retained,pending,reason
-            for incomplete in sorted(saved_routes):
-                old,ss,tt,mm,tr,vv,rr,net,records,snapshot=saved_routes[incomplete]
+            nonlocal result,sources,target,traffic,views,recovered_traffic,meta,retained,restored,pending,reason
+            best=None;rank=_witness_rank(result,traffic)
+            for old,ss,tt,mm,tr,vv,rr,net,records,snapshot in saved_routes.values():
                 if not _witness_current(net,self.network,old,records,self._compiled_records):continue
                 if session and (net is not self.network or snapshot!=frozenset(session.run.snapshot)):
                     tr=revalidate_witness(self.network,ss,tt,enabled,tr,session,self.client,snapshot,external_cancel)
                     if tr is None:continue
                     old,vv=tr.nominal,tr.nominal_views
-                if result is not None and old.seconds>=result.seconds-1e-8:continue
-                result,sources,target,traffic,views,recovered_traffic=old,ss,tt,tr,vv,rr
-                meta=_incomplete_proof(mm);retained=True;pending=pending and not optional_stop;reason=reason or 'retained_route'
-                event('best_route_retained',seconds=result.seconds,reason=reason);return True
+                quality=_witness_rank(old,tr)
+                if quality[0]<rank[0] or quality[0]==rank[0] and quality[1]<rank[1]-1e-8:
+                    best=old,ss,tt,mm,tr,vv,rr;rank=quality
+            if best is not None:
+                result,sources,target,mm,traffic,views,recovered_traffic=best
+                meta=_incomplete_proof(mm);retained=True;restored=True;pending=pending and not optional_stop;reason=reason or 'retained_route'
+                event('best_route_retained',seconds=result.seconds,reason=reason)
             return result is not None
         cancel=timed_cancel
         while True:
@@ -542,7 +549,7 @@ class SearchEngine:
                 repair_distances={}
                 area=coverage.area;scores=meta.get('frontier_scores',{});target_tiles=set(meta.get('target_frontier_tiles',()))
                 for k in coverage.frontier():
-                    if k in unavailable_tiles or area+tile_area(k)>area_limit+1e-8:continue
+                    if k in unavailable_tiles or area+tile_area(k)>connection_area+1e-8:continue
                     distances=tuple(tile_distance(p.point,k) for p in positions) if k not in scores else None
                     snap=any(need and (distances[i] if distances is not None else tile_distance(p.point,k))<=r+SAFETY for i,(p,r,need) in enumerate(zip(positions,domains,snap_needed)))
                     if snap_failed and not snap:continue
@@ -562,7 +569,9 @@ class SearchEngine:
                     priority,rank,k=row;hint=meta.get('frontier_hints',{}).get(k,inf)
                     plausible=priority==2 and result and hint<result.seconds
                     return priority,not plausible,hint if plausible else rank,k
+                candidates=[(p,r,k) for p,r,k in candidates if area+tile_area(k)<=(connection_area if connecting or p<2 else max_area)+1e-8]
                 candidates.sort(key=order);mandatory=bool(candidates and candidates[0][0]<2) or not meta.get('snap_covered',False)
+                budget=budget or bool(max_extensions>0 and candidates and candidates[0][0]<2)
                 static_ready=bool(result and not mandatory and meta.get('conditional_map_within_tolerance'))
                 terminal=not candidates or not budget or blocked or not memory_ok or monotonic()>=deadline
                 traffic=None;views=None;recovered_traffic=()
@@ -619,7 +628,7 @@ class SearchEngine:
                                 baseline=solve(self.network,ss,tt,cancel=cancel,coverage=coverage)
                                 if baseline:
                                     sources,target=ss,tt
-                                    recovered_traffic=tuple(mobile[i] for i,s in enumerate(sources) if s.position_assumption_uncertain)
+                                    recovered_traffic=tuple(mobile[i] for i,s in enumerate(sources) if enabled[i] and s.position_assumption_uncertain)
                                     traffic=evaluate(self.network,sources,target,enabled,self.client,static=baseline,tolerance=tolerance,session=session,cache_only=cache_only or traffic_cache_only,cancel=cancel,coverage=coverage,on_validated=remember,optimization_remaining=lambda:expansion_deadline-monotonic())
                                     result,views=traffic.nominal,traffic.nominal_views
                     if result:remember(replace(traffic,lower=None,upper=None,reason='time_limit'))
@@ -694,7 +703,7 @@ class SearchEngine:
                     if len(batch)>=limit or priority!=candidates[0][0]:break
                     if priority==2 and exclude and meta.get('frontier_scores',{}).get(k,-inf)>=horizon.seconds-tolerance-1e-8:continue
                     size=tile_area(k)
-                    if area+size>area_limit+1e-8:continue
+                    if area+size>(connection_area if connecting or priority<2 else max_area)+1e-8:continue
                     batch.append(k);area+=size
                 if not batch:
                     pending=False;optional_stop=True;reason=reason or 'area_limit_or_no_frontier';break
@@ -720,7 +729,7 @@ class SearchEngine:
         # Keep the best still-valid witness for these exact inputs, never a
         # route from a previous GPS snapshot or invalidated traffic evidence.
         if session and (traffic is None or result is not traffic.nominal):result=None
-        restore_saved()
+        if not restored:restore_saved()
         if self._prepared_dirty:
             if cancel:cancel()
             self.prepared.save(self.records,self.network);self._prepared_dirty=False
@@ -764,7 +773,7 @@ class SearchEngine:
                                  if s.mode=='car' and len(s.roots)>1 and r.steps else s.roots[0].point
                                  for i,s,r in zip(mobile,sources,result.routes)}
         self.witness_tiles=set()
-        if session and not retained:
+        if session:
             matcher=Matcher.shared(self.network,self.client)
             self.witness_tiles={k for f,r in zip(enabled,result.routes) if f for a in r.arcs for k in matcher.tiles(a)}
         uncertain=bool(recovered_traffic) or bool(target and target.air_fallback) or any(s.position_assumption_uncertain for s in sources)
