@@ -58,7 +58,7 @@ class TrafficCostView:
         pos={'lower':0,'nominal':1,'upper':2}[kind]
         for a,o in (observations or {}).items():
             base=car.arc_base_time[a];rate=(o.lo,o.nominal,o.hi)[pos]
-            if kind=='lower' and car.arc_flags[a]&UNRESTRICTED and (not o.known or o.state=='raster_green'):rate=min(rate,.75)
+            if kind=='lower' and car.arc_flags[a]&UNRESTRICTED and (not o.known or o.state in ('raster_green','unmonitored')):rate=min(rate,.75)
             if o.state=='closed':rate=inf
             faster.discard(a)
             if rate<1 or any((lo,nom,hi)[pos]<1 for _,_,lo,nom,hi in o.pieces):faster.add(a)
@@ -181,9 +181,10 @@ class Matcher:
     def _index(self,key,features,run,cancel=None):
         # The pinned run owns temporary indices, even if the persistent
         # geometry cache is disabled or cannot fit this payload.
-        local=getattr(run,'_meetup_indices',None)
-        if local is None:local={};run._meetup_indices=local
-        local_key=(self,key)
+        owner=getattr(run,'_meetup_index_owner',None)
+        if owner is not self.network:
+            run._meetup_index_owner=self.network;run._meetup_indices={}
+        local=run._meetup_indices;local_key=key
         cached=local.get(local_key)
         if cached is not None and cached[0] is features:return cached
         cached=self.indices.pop(key,None)
@@ -270,7 +271,7 @@ class Matcher:
             exact|=bool(definite);uncertain|=bool(possible);has_gap|=not rows
             nom=max(definite,default=1.)
             lo=nom if definite else min([1.]+[rate for rate in possible if rate is not None])
-            if not definite and c.arc_flags[arc]&UNRESTRICTED and (possible or not full):lo=min(lo,.75)
+            if not definite and c.arc_flags[arc]&UNRESTRICTED:lo=min(lo,.75)
             hi=max([nom]+[inf if rate is None else rate for rate in possible]) if full else inf
             if not full:lo=min(lo,.75 if c.arc_flags[arc]&UNRESTRICTED else 1.)
             if (lo,nom,hi)!=(1.,1.,1. if full else inf):pieces.append((l,r,lo,nom,hi))
