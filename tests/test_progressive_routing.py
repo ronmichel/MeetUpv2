@@ -38,3 +38,26 @@ def test_first_estimate_precedes_map_proof(tmp_path,monkeypatch):
     result=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),(False,False),
                             radius=5.,cache_only=True,on_progress=previews.append)
     assert previews and result['route_available'] and result['within_tolerance']
+
+
+def test_matcher_append_keeps_only_unaffected_feature_domains():
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.traffic.matching import Matcher
+    from custom_components.meetup.traffic.mvt import Feature
+    from test_traffic import FakeRun
+    from test_core import xy,osm
+    points=[xy(0),xy(100),xy(50000),xy(50100),xy(0,5),xy(100,5)]
+    raw=osm(points,[((1,2),{}),((3,4),{}),((5,6),{})])
+    n=compile_network(raw[:6]+[raw[6],raw[7]])
+    matcher=Matcher(n);run=FakeRun()
+    near=next(iter(matcher.tiles(next(iter(n.car.arcs(0))))));far=next(iter(matcher.tiles(next(iter(n.car.arcs(1))))))
+    assert near!=far
+    near_features=(Feature(tuple(points[:2]),'residential',.5,None,False),)
+    far_features=(Feature(tuple(points[2:4]),'residential',.5,None,False),)
+    before_near=matcher._index(near,near_features,run)
+    before_far=matcher._index(far,far_features,run)
+    grown=compile_network([raw[8]],n);after=matcher.for_append(grown)
+    assert near not in after.indices
+    assert after.indices[far] is before_far
+    assert after._index(near,near_features,run) is not before_near
+    assert after.size==sum(entry[2] for entry in after.indices.values())

@@ -588,10 +588,10 @@ class SearchEngine:
                     priority,rank,k=row;hint=meta.get('frontier_hints',{}).get(k,inf)
                     plausible=priority==2 and result and hint<result.seconds
                     return priority,not plausible,hint if plausible else rank,k
-                candidates=[(p,r,k) for p,r,k in candidates if area+tile_area(k)<=(connection_area if connecting or p<2 else max_area)+1e-8]
                 candidates.sort(key=order);mandatory=bool(candidates and candidates[0][0]<2) or not meta.get('snap_covered',False)
                 budget=budget or bool(max_extensions>0 and candidates and candidates[0][0]<2)
-                terminal=not candidates or not budget or blocked or not memory_ok or monotonic()>=deadline
+                eligible=any(connecting or p<2 or area+tile_area(k)<=max_area+1e-8 for p,_,k in candidates)
+                terminal=not eligible or not budget or blocked or not memory_ok or monotonic()>=deadline
                 traffic=None;views=None;recovered_traffic=()
                 if terminal and snap_failed and not connected:
                     try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel,previous,tolerance,last_loaded=True)
@@ -658,7 +658,7 @@ class SearchEngine:
                         dynamic=proof(self.network,self.open_index,sources,target,witness,coverage,tuple(domains[i] for i in mobile),tolerance,cancel,continuous=traffic.lower or False)
                         meta.update(dynamic)
                         mandatory=bool(candidates and candidates[0][0]<2) or not meta.get('snap_covered',False)
-                                outside=outside_for_result(meta,witness)
+                        outside=outside_for_result(meta,witness)
                         outside_ok=meta.get('snap_covered') and meta.get('graph_outside_complete') and outside>=witness.seconds-tolerance-1e-8
                     else:outside_ok=False
                     certified=False
@@ -676,7 +676,7 @@ class SearchEngine:
                     if result:
                         if certified and traffic.reason not in TRAFFIC_ERRORS and traffic.reason!='time_limit' and not retained and not any(x.position_assumption_uncertain for x in sources) and not (target and target.air_fallback):mark_route(result,optimal=True,tiles=len(self.records))
                         connected=True;traffic_missing=False;traffic_expansions=0;failed_traffic=None;remember()
-                        connecting=False;area_limit=max_area;deadline=hard_deadline();budget=remaining>0
+                        connecting=False;area_limit=max_area;deadline=hard_deadline();budget=remaining>0 or bool(max_extensions>0 and candidates and candidates[0][0]<2)
                     elif not traffic_missing:
                         # A confirmed traffic blockage is a new connectivity
                         # problem, not an optional optimization failure.
@@ -686,6 +686,13 @@ class SearchEngine:
                         pending=traffic.reason=='refresh_limit';reason='traffic_map_bound';break
                 elif active() and session is not None:
                     event('traffic_evaluate_skipped',reason='mandatory_map_repair' if result else 'no_static_route',snap_covered=meta.get('snap_covered'),tiles=len(self.records))
+                if traffic is not None:
+                    frontier=meta.get('target_frontier',())
+                    if frontier:
+                        candidates=[(0 if k in meta.get('target_frontier_tiles',()) or any(tile_distance(p,k)<=SAFETY for p in frontier) else priority,rank,k) for priority,rank,k in candidates]
+                        mandatory=mandatory or any(priority==0 for priority,_,_ in candidates)
+                    candidates=[(p,meta.get('frontier_scores',{}).get(k,r),k) for p,r,k in candidates];candidates.sort(key=order)
+                    budget=budget or bool(max_extensions>0 and candidates and candidates[0][0]<2)
                 if session is None and result and not mandatory and target is None and meta.get('snap_covered') and meta.get('graph_outside_complete') and outside_for_result(meta,result)>=result.seconds-tolerance-1e-8:
                     pending=False;optional_stop=True;reason='loaded_model_gap';break
                 if not candidates or not budget or blocked or not memory_ok or monotonic()>=deadline:
@@ -693,12 +700,6 @@ class SearchEngine:
                         pending=False;optional_stop=not bool(meta.get('conditional_map_within_tolerance'));reason=reason or 'area_limit_or_no_frontier'
                     else:reason=reason or ('osm_unavailable' if blocked else 'connection_memory_limit' if not memory_ok else 'map_time_limit' if monotonic()>=deadline else 'map_step_limit')
                     break
-                if traffic is not None:
-                    frontier=meta.get('target_frontier',())
-                    if frontier:
-                        candidates=[(0 if k in meta.get('target_frontier_tiles',()) or any(tile_distance(p,k)<=SAFETY for p in frontier) else priority,rank,k) for priority,rank,k in candidates]
-                        mandatory=mandatory or any(priority==0 for priority,_,_ in candidates)
-                    candidates=[(p,meta.get('frontier_scores',{}).get(k,r),k) for p,r,k in candidates];candidates.sort(key=order)
                 # Load a ranked frontier batch before rebuilding the CSR once.
                 area=coverage.area;batch=[];limit=min(connection_tiles-len(self.records),24 if self.provider.pbf_ready() else 8)
                 horizon=traffic.upper if traffic is not None else result if session is None else None
@@ -711,7 +712,7 @@ class SearchEngine:
                     batch.append(k);area+=size
                 if not batch:
                     pending=False;optional_stop=True;reason=reason or 'area_limit_or_no_frontier';break
-                if not connecting:remaining-=1
+                if not connecting and candidates[0][0]>=2:remaining-=1
                 if active():event('expansion',connecting=connecting,mandatory=mandatory,selected=[(p,score,k) for p,score,k in candidates if k in batch],deadline_remaining_seconds=deadline-monotonic())
                 loaded,error=self._acquire(batch,cache_only=cache_only,cancel=cancel,deadline=deadline)
                 unavailable_tiles.update(k for k in batch if k not in self.records)
