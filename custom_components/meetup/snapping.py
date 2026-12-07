@@ -3,6 +3,7 @@ from dataclasses import dataclass,replace
 from math import isfinite,pi
 from .csr_graph import STOP,GPS,FWD,BWD,row
 from .tile_grid import R,distance,strictly_covered
+from .flightlog import traced
 
 
 @dataclass(frozen=True,slots=True)
@@ -78,7 +79,11 @@ def strict_car(network,p,radius,wide,*,cancel=None,previous=None,excluded=(),tri
             a in excluded and car.arc_flags[a]&STOP for a in row(car.node_in_offsets,car.node_in_arcs,n))
     competitors=()
     if last or len(car.component_lengths)==1 and not tried and not batch:
-        hit=index.nearest(p,wide,available,cancel,rank=rank,tie=.011 if previous is not None else 0.)
+        hit=None
+        if last and components is None and len(car.component_lengths)>1:
+            main=car.main_component_id
+            if main>=0 and car.component_lengths[main]>=5000.:hit=index.nearest(p,wide,lambda e,q:component(e)==main and available(e,q),cancel,rank=rank,tie=.011 if previous is not None else 0.)
+        if hit is None:hit=index.nearest(p,wide,available,cancel,rank=rank,tie=.011 if previous is not None else 0.)
         hits=[hit] if hit else []
     else:
         hits=[h for h in index.radius(p,wide,cancel) if available(h[0],h[2])]
@@ -100,6 +105,7 @@ def paid_roots(network,guard,p,mode,radius,cancel,*,broad=False,nearest=False):
     return foot+[a for a in direct if unrestricted or a.meters<10.]
 
 
+@traced('make_source')
 def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,cancel=None,previous=None,accuracy=None,walk_recovery=0.,last_resort=False):
     if not 1/3.6<=walking_mps<=12/3.6:raise ValueError('walking speed outside 1–12 km/h')
     if radius<0 or car_recovery<0:raise ValueError('negative snap radius')
@@ -119,12 +125,13 @@ def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,canc
         if walk_recovery>radius:roots=paid_roots(network,guard,p,mode,walk_recovery,cancel)
         if not roots:roots=paid_roots(network,None,p,mode,max(radius,walk_recovery),cancel,nearest=True)
     if not roots and last_resort:
-        roots=paid_roots(network,guard,p,mode,pi*R,cancel,nearest=True) or paid_roots(network,None,p,mode,pi*R,cancel,nearest=True)
+        roots=paid_roots(network,None,p,mode,pi*R,cancel,nearest=True)
     if not roots:raise SnapError('no_safe_walk_snap')
     return Source(p,mode,walking_mps,tuple(replace(a,seconds=a.meters/walking_mps) for a in roots),
                   recovered=uncertain,position_assumption_uncertain=uncertain)
 
 
+@traced('relax_source')
 def relax_source(network,guard,src,radius,recovery,accuracy,stage,cancel=None,*,wide=0.):
     """Reuse paid attachment search after an unsuccessful normal solve."""
     if src.mode=='car':return src
@@ -134,7 +141,8 @@ def relax_source(network,guard,src,radius,recovery,accuracy,stage,cancel=None,*,
     else:g,r=(guard if stage=='guarded' else None),max(radius,recovery)
     roots=paid_roots(network,g,src.point,src.mode,r,cancel,broad=True)
     if src.mode=='taxi' and stage=='guarded' and wide>r and not any(a.graph=='car' for a in (*roots,*src.roots)):
-        roots+=safe_stops(network,guard,src.point,wide,cancel,nearest_only=True)
+        # Bounded guarded search already ran; a distant paid hypothesis is uncertain.
+        roots+=safe_stops(network,None,src.point,wide,cancel,nearest_only=True)
     return extend_roots(src,roots)
 
 
@@ -162,7 +170,7 @@ def walking_component(network,attachment,coverage,*,limit=None,cancel=None,direc
     return True,seen
 
 
-def recovery_walk_roots(network,guard,attachment,p,radius,coverage,cancel=None,*,reverse=False):
+def recovery_walk_roots(network,guard,attachment,p,radius,coverage,cancel=None,*,reverse=False,max_roots=None):
     """One nearest candidate per sealed component; stop at an open one.
 
     A normal open component needs map repair, not another speculative snap.
@@ -176,11 +184,12 @@ def recovery_walk_roots(network,guard,attachment,p,radius,coverage,cancel=None,*
         closed,nodes=walking_component(network,a,coverage,cancel=cancel,directed=True,reverse=reverse)
         if closed and nodes<=seen:continue
         seen.update(nodes);out.append(a)
-        if not closed:break
+        if not closed or max_roots is not None and len(out)>=max_roots:break
     return tuple(out)
 
 
 
+@traced('last_walk')
 def last_walk(network,p,roots,cancel=None,*,reverse=False,guard=None,coverage=None):
     """Nearest new directed entry on an already connected physical network.
 
@@ -201,6 +210,5 @@ def last_walk(network,p,roots,cancel=None,*,reverse=False,guard=None,coverage=No
     hit=network.walk_index.nearest(p,pi*R,accept,cancel)
     if hit is None and coverage is not None and all(strictly_covered(g.point(v),coverage.keys) for v in physical):
         def outside(e,q):return all(v not in physical for v in g.endpoints(e))
-        hit=network.walk_index.nearest(p,pi*R,lambda e,q:outside(e,q) and (guard is None or guard.permits(p,q)),cancel)
-        if hit is None and guard is not None:hit=network.walk_index.nearest(p,pi*R,outside,cancel)
+        hit=network.walk_index.nearest(p,pi*R,outside,cancel)
     return Attachment('walk',*hit,0.) if hit else None

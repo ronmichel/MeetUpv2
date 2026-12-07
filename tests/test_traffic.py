@@ -720,3 +720,51 @@ def test_taxi_egress_changes_when_unused_stop_arc_closes(monkeypatch):
     traffic=evaluate(n,starts,goal,[True],FakeClient(),static=solve(n,starts,goal),tolerance=.01)
     assert stop_arc in traffic.observations
     assert traffic.nominal and traffic.nominal.seconds==pytest.approx(cold.seconds)
+
+
+def test_validated_checkpoint_precedes_optional_proof_timeout(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    a,b=xy(0),xy(100)
+    n=compile_network(osm([a,b],[((1,2),{'maxspeed':'36','oneway':'yes'})]))
+    starts=(src(n,a,'car'),);goal=prepare_target(n,ConnectorGuard(n),b,1.)
+    static=solve(n,starts,goal);client=FakeClient();saved=[]
+    monkeypatch.setattr(Matcher,'observe',lambda *args:Observation('unknown',1.,2.,inf))
+    original=scheduler.solve
+    def interrupted(*args,**kw):
+        assert client.run.requests>0
+        if kw['cost_views'][0].kind=='upper':
+            assert saved and saved[-1].nominal.seconds==pytest.approx(20.)
+            raise InterruptedError
+        return original(*args,**kw)
+    monkeypatch.setattr(scheduler,'solve',interrupted)
+    with pytest.raises(InterruptedError):
+        evaluate(n,starts,goal,[True],client,static=static,on_validated=saved.append)
+    assert saved[-1].incomplete and saved[-1].lower is None and saved[-1].upper is None
+
+
+def test_partial_closure_after_snap_blocks_departure(monkeypatch):
+    from custom_components.meetup.traffic.scheduler import _start_evidence
+    from custom_components.meetup.snapping import Attachment
+    a,b=xy(0),xy(100)
+    n=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
+    root=Attachment('car',0,.1,xy(10),0.,0.)
+    monkeypatch.setattr(Matcher,'observe',lambda *args:Observation('vector_fallback',1.,1.,1.,((.4,.7,inf,inf,inf),)))
+    assert _start_evidence(n,root,Matcher(n),FakeRun())=='blocked'
+    root=Attachment('car',0,.8,xy(80),0.,0.)
+    assert _start_evidence(n,root,Matcher(n),FakeRun())=='open'
+
+
+def test_revalidate_witness_rejects_new_closure_but_accepts_unchanged_cost(monkeypatch):
+    from custom_components.meetup.traffic.scheduler import TrafficSession,revalidate_witness
+    a,b=xy(0),xy(100)
+    n=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
+    starts=(src(n,a,'car'),);goal=prepare_target(n,ConnectorGuard(n),b,1.)
+    client=FakeClient();session=TrafficSession(client.begin())
+    static=solve(n,starts,goal);traffic=evaluate(n,starts,goal,[True],client,static=static,session=session)
+    assert traffic.nominal
+    old=frozenset(session.run.snapshot)
+    # Force rematching the same actual route, using an additional raster tile.
+    session.run.snapshot['raster',(13,0,0)]=()
+    assert revalidate_witness(n,starts,goal,[True],traffic,session,client,old)
+    monkeypatch.setattr(Matcher,'observe',lambda *args:Observation('closed'))
+    assert revalidate_witness(n,starts,goal,[True],traffic,session,client,old) is None

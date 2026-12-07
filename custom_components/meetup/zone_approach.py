@@ -7,6 +7,7 @@ from .tile_grid import R,SAFETY,strictly_covered
 from .snapping import safe_walk,safe_stops,SnapError
 from .csr_graph import FWD,BWD
 from .csr_overlay import TransferOverlay
+from .flightlog import traced
 
 TIE_METERS=.5
 EXACT_METERS=1e-5
@@ -26,6 +27,7 @@ class Target:
     def attachments(self):return self.walk+self.parking_cuts+self.taxi_walk
 
 
+@traced('prepare_target')
 def prepare_target(network,guard,p,radius,*,zone=False,recovery=500.,cancel=None,taxi=False):
     """One anchor; an unbounded loaded-map connector is an estimate."""
     foot=safe_walk(network,guard,p,radius,cancel,nearest_only=not taxi)
@@ -35,14 +37,15 @@ def prepare_target(network,guard,p,radius,*,zone=False,recovery=500.,cancel=None
     fallback=False
     if not foot and len(network.walk.edge_len):
         # Geographic branch-and-bound: never rescan expanding radii.
-        foot=safe_walk(network,guard,p,pi*R,cancel,nearest_only=True) or safe_walk(network,None,p,pi*R,cancel,nearest_only=True)
+        foot=safe_walk(network,None,p,pi*R,cancel,nearest_only=True)
         fallback=bool(foot)
     direct_radius=max(min(radius,25.),foot[0].meters) if foot else radius
-    direct=tuple(a for a in safe_stops(network,guard,p,direct_radius,cancel)
+    direct=tuple(a for a in safe_stops(network,None if fallback else guard,p,min(direct_radius,max(radius,recovery)) if fallback else direct_radius,cancel)
                  if a.meters<=1e-6 or network.car_to_walk_edge[a.edge]<0)
+    if fallback and not direct and direct_radius>max(radius,recovery):
+        direct=tuple(safe_stops(network,None,p,direct_radius,cancel,nearest_only=True,allowed=lambda e:network.car_to_walk_edge[e]<0))
     if not foot and not direct:
-        direct=tuple(safe_stops(network,guard,p,pi*R,cancel,nearest_only=True)
-                     or safe_stops(network,None,p,pi*R,cancel,nearest_only=True))
+        direct=tuple(safe_stops(network,None,p,pi*R,cancel,nearest_only=True))
     if not foot and not direct:raise SnapError('no_target_snap')
     # A car-only map has no walking anchor; use its nearest stop as the
     # last-resort anchor, with the same charged connector.

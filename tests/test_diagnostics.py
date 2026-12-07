@@ -29,7 +29,8 @@ def test_pbf_status_live_diagnostics(tmp_path,monkeypatch):
     from custom_components.meetup.diagnostics import pbf_status
     index=PBFIndex.__new__(PBFIndex);index.index=tmp_path/'private.sqlite'
     engine=SimpleNamespace(provider=SimpleNamespace(pbf=index))
-    assert pbf_status(engine,False)=='disabled'
+    assert pbf_status(None,False)=='disabled'
+    assert pbf_status(engine,False)=='pending'
     assert pbf_status(None,True)=='pending'
     assert pbf_status(engine,True)=='pending'
     key=str(index.index.resolve())
@@ -38,7 +39,7 @@ def test_pbf_status_live_diagnostics(tmp_path,monkeypatch):
     finally:
         with index._lock:index._building.discard(key)
     index.ready=lambda:True
-    assert pbf_status(engine,True)=='ready'
+    assert pbf_status(engine,True)==pbf_status(engine,False)=='ready'
     entry=SimpleNamespace(runtime_data=SimpleNamespace(_engine=engine,settings={'pbf_path':'/secret'},data={}))
     async def executor(fn,*args):return fn(*args)
     assert asyncio.run(async_get_config_entry_diagnostics(SimpleNamespace(async_add_executor_job=executor),entry))['pbf_status']=='ready'

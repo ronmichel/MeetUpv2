@@ -41,3 +41,36 @@ def test_all_vehicle_modes_rotate_traffic_profiles(monkeypatch):
         flags=[random_flags(modes,Random(seed),1,seed) for seed in range(3)]
         assert [False,False,False] in flags and [True,True,False] in flags
         assert all(not f[-1] for f in flags)
+
+
+def test_replay_certification_deadline(monkeypatch):
+    import asyncio
+    import signal
+    from types import SimpleNamespace
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from compare_legacy import replay_until_certified,ReplayDeadline
+    import time
+    monkeypatch.setattr(time,'sleep',lambda _:None)
+    progress=[]
+    answers=iter([dict(route_available=True,within_tolerance=False),dict(route_available=True,within_tolerance=True,status='optimal_model')])
+    async def update():return next(answers)
+    coordinator=SimpleNamespace(_async_update_data=update,_generation=1)
+    result,attempts,timeout=replay_until_certified(coordinator,600,lambda n,r:progress.append(n))
+    assert result['status']=='optimal_model' and attempts==2 and not timeout and progress==[1,2]
+    assert coordinator._last_input is None
+    async def interrupted():raise ReplayDeadline()
+    coordinator._async_update_data=interrupted
+    result,attempts,timeout=replay_until_certified(coordinator,600,lambda *_:None)
+    assert result is None and attempts==1 and timeout
+    assert signal.getitimer(signal.ITIMER_REAL)==(0.,0.)
+
+
+def test_replay_accepts_only_explicit_uncertain_estimate(monkeypatch):
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from compare_legacy import replay_accepted
+    base=dict(route_available=True,within_tolerance=False,estimate=True)
+    assert not replay_accepted(base)
+    assert not replay_accepted(dict(base,position_assumption_uncertain=True))
+    assert replay_accepted(dict(base,position_assumption_uncertain=True,uncertainty_status='position_assumption_uncertain'))
+    assert replay_accepted(dict(base,within_tolerance=True))
+    assert not replay_accepted(dict(base,route_available=False,position_assumption_uncertain=True,uncertainty_status='position_assumption_uncertain'))
