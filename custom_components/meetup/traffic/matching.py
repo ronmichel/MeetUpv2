@@ -3,8 +3,10 @@ from array import array
 from collections import OrderedDict,defaultdict
 from dataclasses import dataclass
 from math import inf,isfinite,ceil,cos,radians,degrees,hypot,floor,asinh,tan,pi
+from bisect import bisect_right
+from functools import lru_cache
 from ..csr_graph import ROADS,UNRESTRICTED,row
-from ..tile_grid import R,point_tile,interpolate,distance
+from ..tile_grid import R,point_tile,tile_bbox,interpolate,distance,project
 
 KNOWN={'vector','vector_fallback','unmonitored','raster_green'}
 
@@ -27,7 +29,7 @@ class Observation:
             last=b
 
     @property
-    def known(self):return self.state in KNOWN or self.state=='closed' or self.state=='ambiguous' and isfinite(self.hi)
+    def known(self):return (self.state in KNOWN or self.state=='closed' or self.state in ('ambiguous','partial_vector') and isfinite(self.hi)) and all(isfinite(hi) or nom==inf for _,_,_,nom,hi in self.pieces)
 
 
 def interval_cost(base,pieces,l,r):
@@ -57,7 +59,7 @@ class TrafficCostView:
         for a,o in (observations or {}).items():
             base=car.arc_base_time[a];rate=(o.lo,o.nominal,o.hi)[pos]
             if kind=='lower' and car.arc_flags[a]&UNRESTRICTED and (not o.known or o.state=='raster_green'):rate=min(rate,.75)
-            if kind=='upper' and not o.known or o.state=='closed':rate=inf
+            if o.state=='closed':rate=inf
             faster.discard(a)
             if rate<1 or any((lo,nom,hi)[pos]<1 for _,_,lo,nom,hi in o.pieces):faster.add(a)
             self.costs[a]=base*rate
@@ -117,36 +119,49 @@ def _overlap(a,b,c,d,limit=12.):
     return low,high
 
 
-def _cells(a,b,halo=0.,limit=4096):
-    """Conservative ~110 m angular grid for the local tangent matcher."""
-    d=degrees(halo/R)
-    lon_pad=d/max(.001,cos(radians(min(89.999,max(abs(a[0]),abs(b[0]))+d))))
-    lon=a[1]+(b[1]-a[1]+180)%360-180
-    x0,x1=floor((min(a[1],lon)-lon_pad)*1000),floor((max(a[1],lon)+lon_pad)*1000)
-    y0,y1=floor((min(a[0],b[0])-d)*1000),floor((max(a[0],b[0])+d)*1000)
-    if (x1-x0+1)*(y1-y0+1)>limit:return None
-    return ((x%360000,y) for x in range(x0,x1+1) for y in range(y0,y1+1))
+@lru_cache(maxsize=7)
+def _latitude_edges(zoom):
+    return tuple(-tile_bbox((y,0),zoom)[2] for y in range(1<<zoom))
 
 
 class _SegmentIndex:
-    def __init__(self,features):
-        self.rows=[];self.cells=defaultdict(list);self.large=[]
-        for f in features:
-            for p,q in zip(f.points,f.points[1:]):
-                i=len(self.rows);self.rows.append((f,p,q));keys=_cells(p,q,limit=256)
-                if keys is None:self.large.append(i)
-                else:
-                    for key in keys:self.cells[key].append(i)
-    def candidates(self,a,b):
-        keys=_cells(a,b,halo=13.)
-        if keys is None:return iter(self.rows)
-        ids=set(self.large)
-        for key in keys:ids.update(self.cells.get(key,()))
-        return (self.rows[i] for i in sorted(ids))
+    """Invert one vector payload against the current directed graph."""
+    def __init__(self,features,matcher,cancel=None):
+        n=matcher.network;c=n.car;self.rows=defaultdict(list)
+        for feature in features:
+            for p,q in zip(feature.points,feature.points[1:]):
+                if cancel:cancel()
+                length=distance(p,q)
+                # The spherical BVH contains complete edges, not just vertices.
+                # Subdivide long features to keep each candidate query local.
+                parts=max(1,ceil(length/250.));edges=set()
+                for i in range(parts):
+                    edges.update(n.car_index.candidates(interpolate(p,q,(i+.5)/parts),length/(2*parts)+30.,cancel))
+                hits=[]
+                for e in edges:
+                    for a in c.arcs(e):
+                        if not compatible(feature,ROADS[c.arc_road[a]]):continue
+                        u,v=c.point(c.arc_u[a]),c.point(c.arc_v[a]);overlap=_overlap(u,v,p,q)
+                        if overlap is not None:hits.append((a,u,v,*overlap))
+                for a,u,v,l,r in hits:
+                    middle=interpolate(u,v,(l+r)/2)
+                    spill=feature.closed and (l<=1e-8 or r>=1-1e-8) and (r-l)*c.arc_len[a]<3. and length>10.
+                    if spill and matcher._adjacent_closure(a,feature,l,r):continue
+                    ambiguous=spill or any(c.arc_edge[b]!=c.arc_edge[a] and not {c.arc_u[a],c.arc_v[a]}&{c.arc_u[b],c.arc_v[b]}
+                                           and project(middle,x,y,length=c.arc_len[b])[2]<=12. for b,x,y,_,_ in hits)
+                    base=c.arc_len[a]/c.arc_base_time[a]*3.6
+                    if feature.closed:rate=inf
+                    elif feature.absolute is not None and isfinite(feature.absolute) and feature.absolute>0:rate=max(.75 if c.arc_flags[a]&UNRESTRICTED else 1.,base/max(1.,feature.absolute))
+                    elif feature.relative is not None and isfinite(feature.relative) and feature.relative>0:rate=max(1.,1/max(.02,feature.relative))
+                    else:rate=None
+                    self.rows[a].append((l,r,rate,ambiguous,feature.closed))
+
+
+_FREE=Observation('unmonitored',1.,1.,1.)
 
 
 class Matcher:
-    """Match only arcs on a requested witness; reject parallel ambiguity."""
+    """Tile-local vector evidence; raster remains lazy on witnesses."""
     def __init__(self,network,zoom=13,strategy='vector',cache_mib=16):
         self.network=network;self.required=OrderedDict();self.zoom=zoom;self.indices=OrderedDict();self.strategy=strategy
         self.limit=max(0,int(cache_mib*1024*1024));self.size=0;self.observations=OrderedDict()
@@ -160,23 +175,24 @@ class Matcher:
     def for_append(self,network):
         """Only called by the conflict-checked append compiler; old arc IDs survive."""
         other=Matcher(network,self.zoom,self.strategy,self.limit/(1024*1024))
-        other.required=self.required.copy();other.indices=self.indices.copy();other.size=self.size
+        other.required=self.required.copy()
+        # A new parallel arc can change ambiguity even for existing IDs.
         return other
-    def _index(self,key,features,run):
+    def _index(self,key,features,run,cancel=None):
         # The pinned run owns temporary indices, even if the persistent
         # geometry cache is disabled or cannot fit this payload.
         local=getattr(run,'_meetup_indices',None)
         if local is None:local={};run._meetup_indices=local
-        cached=local.get(key)
+        local_key=(self,key)
+        cached=local.get(local_key)
         if cached is not None and cached[0] is features:return cached
         cached=self.indices.pop(key,None)
         if cached is not None:
-            if cached[0] is features:self.indices[key]=cached;local[key]=cached;return cached
+            if cached[0] is features:self.indices[key]=cached;local[local_key]=cached;return cached
             self.size-=cached[3]
-        index=_SegmentIndex(features)
-        # Conservative accounting for rows, coordinates and cell references.
-        size=1024+256*len(index.rows)+256*len(index.cells)+40*sum(map(len,index.cells.values()))
-        cached=(features,index,object(),size);local[key]=cached
+        index=_SegmentIndex(features,self,cancel)
+        size=1024+256*len(index.rows)+192*sum(map(len,index.rows.values()))
+        cached=(features,index,object(),size);local[local_key]=cached
         if size<=self.limit//2:
             self.indices[key]=cached;self.size+=size
             while self.size>self.limit//2:
@@ -207,9 +223,35 @@ class Matcher:
                         return True
         return False
 
+    def bulk(self,run,cancel=None):
+        """All vector features plus fully covered free-flow arcs before solving."""
+        loaded={k for kind,k in run.snapshot if kind=='vector'}
+        if not loaded:return {}
+        c=self.network.car;hits=set()
+        for k in sorted(loaded):hits.update(self._index(k,run.get('vector',k),run,cancel)[1].rows)
+        result={}
+        for a in hits:
+            if cancel:cancel()
+            result[a]=self.observe(a,run)
+        # Fast conservative interior test for short arcs. At seams use the
+        # exact same halo tile set as the feature matcher.
+        edges=_latitude_edges(self.zoom);N=1<<self.zoom;nodes=[]
+        for i,(lat,lon) in enumerate(zip(c.lat,c.lon)):
+            if cancel and i%4096==0:cancel()
+            y=max(0,min(N-1,bisect_right(edges,-lat)-1));xx=((lon+180)%360)/360*N;x=min(N-1,floor(xx))
+            k=(self.zoom,x,y)
+            if k not in loaded:nodes.append(None);continue
+            s,w,n,e=tile_bbox((y,x),self.zoom)
+            clearance=R*radians(min(n-lat,lat-s,(xx-x)*360/N*cos(radians(max(abs(s),abs(n)))),(1-xx+x)*360/N*cos(radians(max(abs(s),abs(n))))))
+            nodes.append(clearance)
+        for a,u in enumerate(c.arc_u):
+            if cancel and a%4096==0:cancel()
+            if a in result or nodes[u] is None:continue
+            if nodes[u]>2*(c.arc_len[a]+20.) or self.tiles(a)<=loaded:result[a]=_FREE
+        return result
+
     def observe(self,arc,run):
-        c=self.network.car;a,b=c.point(c.arc_u[arc]),c.point(c.arc_v[arc]);road=ROADS[c.arc_road[arc]]
-        required=sorted(self.tiles(arc));payload=[run.get('vector',k) for k in required];full=all(p is not None for p in payload)
+        c=self.network.car;required=sorted(self.tiles(arc));payload=[run.get('vector',k) for k in required];full=all(p is not None for p in payload)
         if not any(p is not None for p in payload):
             if self.strategy=='raster':return raster_estimate(self.network,arc,run,self.zoom)
             return green_observation(self.network,arc,run,self.zoom) or Observation('unknown')
@@ -217,42 +259,23 @@ class Matcher:
         signature=(arc,tuple(e[2] if e else 0 for e in entries))
         cached=self.observations.pop(signature,None)
         if cached is not None:self.observations[signature]=cached;return cached
-        hits=[];uncertain=False;ambiguous_closure=False;base=c.arc_len[arc]/c.arc_base_time[arc]*3.6
-        for entry in entries:
-            if entry is None:continue
-            for f,p,q in entry[1].candidates(a,b):
-                if not compatible(f,road):continue
-                overlap=_overlap(a,b,p,q)
-                if overlap is None:continue
-                l,r=overlap;middle=interpolate(a,b,(l+r)/2)
-                # A tiny endpoint overlap of a much longer closure may be
-                # junction spill. Do not invent a closure or certify it open.
-                if f.closed and (l<=1e-8 or r>=1-1e-8) and (r-l)*c.arc_len[arc]<3. and distance(p,q)>10.:
-                    if not self._adjacent_closure(arc,f,l,r):uncertain=True;ambiguous_closure=True
-                    continue
-                # Reject this feature's ambiguous assignment, not a
-                # different, independently matched closure on the arc.
-                conflict=False
-                for e,_,_,_ in self.network.car_index.radius(middle,12.):
-                    if e==c.arc_edge[arc]:continue
-                    if set(c.endpoints(e))&{c.arc_u[arc],c.arc_v[arc]}:continue
-                    for other in c.arcs(e):
-                        if compatible(f,ROADS[c.arc_road[other]]) and _overlap(c.point(c.arc_u[other]),c.point(c.arc_v[other]),p,q):conflict=True;break
-                    if conflict:break
-                if conflict:uncertain=True;ambiguous_closure|=f.closed;continue
-                if f.closed:rate=inf
-                elif f.absolute is not None:rate=max(.75 if c.arc_flags[arc]&UNRESTRICTED else 1.,base/max(1.,f.absolute))
-                elif f.relative is not None:rate=max(1.,1/max(.02,f.relative))
-                else:uncertain=True;continue
-                hits.append((l,r,rate))
-        if not hits:return self._remember(signature,Observation('ambiguous',ambiguous_closure=ambiguous_closure) if uncertain else Observation('unmonitored',1,1,1) if full else Observation('unknown'))
-        cuts=sorted({0.,1.}|{x for l,r,_ in hits for x in (l,r)});pieces=[];has_gap=False
+        hits={hit for e in entries if e for hit in e[1].rows.get(arc,())}
+        if not hits:return self._remember(signature,_FREE if full else Observation('unknown'))
+        cuts=sorted({0.,1.}|{x for l,r,*_ in hits for x in (l,r)});pieces=[];has_gap=False;uncertain=False;exact=False
+        ambiguous_closure=any(closed and amb for _,_,_,amb,closed in hits)
         for l,r in zip(cuts,cuts[1:]):
-            rates={v for a,b,v in hits if a<=l and b>=r}
-            if not rates:has_gap=True;continue
-            rate=max(rates);pieces.append((l,r,rate,rate,rate))
-        full=full and not uncertain
-        return self._remember(signature,Observation('vector_fallback' if full and has_gap else 'vector' if full else 'partial_vector',1,1,1 if full else inf,tuple(pieces),ambiguous_closure))
+            rows=[(rate,amb) for a,b,rate,amb,_ in hits if a<=l and b>=r]
+            definite=[rate for rate,amb in rows if not amb and rate is not None]
+            possible=[rate for rate,amb in rows if amb or rate is None]
+            exact|=bool(definite);uncertain|=bool(possible);has_gap|=not rows
+            nom=max(definite,default=1.)
+            lo=nom if definite else min([1.]+[rate for rate in possible if rate is not None])
+            if not definite and c.arc_flags[arc]&UNRESTRICTED and (possible or not full):lo=min(lo,.75)
+            hi=max([nom]+[inf if rate is None else rate for rate in possible]) if full else inf
+            if not full:lo=min(lo,.75 if c.arc_flags[arc]&UNRESTRICTED else 1.)
+            if (lo,nom,hi)!=(1.,1.,1. if full else inf):pieces.append((l,r,lo,nom,hi))
+        state='partial_vector' if not full or uncertain and exact else 'ambiguous' if uncertain else 'vector_fallback' if has_gap else 'vector'
+        return self._remember(signature,Observation(state,1.,1.,1. if full else inf,tuple(pieces),ambiguous_closure))
     def _remember(self,key,value):
         # Bounded by entry count and interval complexity; never reuse an
         # observation after any required payload generation changes.
