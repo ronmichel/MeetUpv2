@@ -215,7 +215,8 @@ class Matcher:
         cached=self.required.pop(arc,None)
         if cached is None:
             c=self.network.car;cached=segment_tiles(c.point(c.arc_u[arc]),c.point(c.arc_v[arc]),zoom=self.zoom)
-        if (capacity:=self.limit//8192) and len(cached)<=16:
+        capacity=self.limit//8192
+        if capacity and len(cached)<=16:
             self.required[arc]=cached
             while len(self.required)>capacity:self.required.popitem(last=False)
         return cached
@@ -270,15 +271,13 @@ class Matcher:
             return green_observation(self.network,arc,run,self.zoom) or Observation('unknown')
         hits={hit for k,f in zip(required,payload) if f is not None for hit in self._index(k,f,run)[1].rows.get(arc,())}
         if not hits:return _FREE if full else Observation('unknown')
-        cuts=sorted({0.,1.}|{x for l,r,*_ in hits for x in (l,r)});pieces=[];has_gap=False
-        exact=any(not amb and rate is not None for _,_,rate,amb,_ in hits)
-        uncertain=any(amb or rate is None for _,_,rate,amb,_ in hits)
+        cuts=sorted({0.,1.}|{x for l,r,*_ in hits for x in (l,r)});pieces=[];has_gap=False;uncertain=False;exact=False
         ambiguous_closure=any(closed and amb for _,_,_,amb,closed in hits)
         for l,r in zip(cuts,cuts[1:]):
             rows=[(rate,amb) for a,b,rate,amb,_ in hits if a<=l and b>=r]
             definite=[rate for rate,amb in rows if not amb and rate is not None]
             possible=[rate for rate,amb in rows if amb or rate is None]
-            has_gap|=not rows
+            exact|=bool(definite);uncertain|=bool(possible);has_gap|=not rows
             nom=max(definite,default=1.)
             lo=nom if definite else min([1.]+[rate for rate in possible if rate is not None])
             if not definite and c.arc_flags[arc]&UNRESTRICTED:lo=min(lo,.75)

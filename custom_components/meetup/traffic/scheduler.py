@@ -164,19 +164,18 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         role=next((v.kind for v in costs if v is not None),None)
         prior=witnesses.get(role)
         if prior and not kwargs.get('parking_reference'):
-            old,result,old_limit=prior
-            if role=='nominal' and result is not None and result.group_lower is None and result.seconds<=kwargs.get('max_seconds',inf)+1e-8 and same_costs(old,costs):return result
-        if prior and not strict_fixed and not kwargs.get('parking_reference') and all(a is None or a.covered==b.covered for a,b in zip(old,costs)):
-            if result is None and kwargs.get('max_seconds',inf)<=old_limit and same_costs(old,costs):return None
-            if result is not None and (result.group_lower is None or role=='nominal' and kwargs.get('group_tolerance',0.)>0. and result.seconds-result.group_lower<=kwargs['group_tolerance']+1e-8):
-                valid=True
-                for a,b,r in zip(old,costs,result.routes):
-                    if a is None:continue
-                    changed={k for k in a.states.keys()|b.states.keys()
-                             if a.costs[k]!=b.costs[k] or a.pieces.get(k)!=b.pieces.get(k)}
-                    if changed.intersection(r.arcs) or any(not isfinite(b.costs[k]) or b.costs[k]<a.costs[k] or a.pieces.get(k)!=b.pieces.get(k) for k in changed):
-                        valid=False;break
-                if valid and result.seconds<=kwargs.get('max_seconds',inf)+1e-8:return result
+            old,result,old_limit=prior;limit=kwargs.get('max_seconds',inf)
+            same=same_costs(old,costs)
+            if result is None and same and limit<=old_limit:return None
+            if result is not None and result.seconds<=limit+1e-8 and (result.group_lower is None or
+                    role=='nominal' and result.seconds-result.group_lower<=kwargs.get('group_tolerance',0.)+1e-8):
+                if same:return result
+                if not strict_fixed and all(a is None or a.covered==b.covered for a,b in zip(old,costs)):
+                    for a,b,r in zip(old,costs,result.routes):
+                        if a is None:continue
+                        changed={k for k in a.states.keys()|b.states.keys() if a.costs[k]!=b.costs[k] or a.pieces.get(k)!=b.pieces.get(k)}
+                        if changed.intersection(r.arcs) or any(not isfinite(b.costs[k]) or b.costs[k]<a.costs[k] or a.pieces.get(k)!=b.pieces.get(k) for k in changed):break
+                    else:return result
         # A legal nominal route is mandatory; only additional proof work
         # may be interrupted by the refresh budget.
         if role=='nominal' and active():record('nominal_resolve_reason',reason='cost_or_domain_changed' if prior else 'initial_nominal',strict_fixed=strict_fixed)
@@ -203,7 +202,6 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         pending_fetch={}
         if memo is not None and memo[0]==observations and (strategy=='vector' or all(observations.get(a) is not None for a in arcs_of(memo[1][1]))):
             record('traffic_solve_cache_hit');checkpoint(memo[1][1],memo[1][3]);return memo[1]
-        prior_nv=None;nom=None
         while True:
             lv,nv,uv=views('lower'),views('nominal'),views('upper')
             # When costs only increase, a static lower remains valid. Strict
@@ -213,14 +211,13 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
                 monotone=monotone and all(v is None or finite_domain(v) for v in nv)
             lo=static if static.group_lower is None and static_usable(lv) else None
             same=same_costs(lv,nv)
-            if prior_nv is None or not same_costs(prior_nv,nv) or nom is not None and nom.group_lower is not None and same and not monotone:
-                nom=lo if lo is not None and same else static if static_usable(nv) else route(nv,group_tolerance=0. if same and not monotone else tolerance)
+            nom=lo if lo is not None and same else static if static_usable(nv) else route(nv,group_tolerance=0. if same and not monotone else tolerance)
             if lo is None and nom is not None and nom.group_lower is None and same:lo=nom
             if strategy=='vector':break
             unseen={a for a in arcs_of(nom) if observations.get(a) is None}
             if not unseen:break
             # Raster still has to observe the used or required stop arcs.
-            prior_nv=nv;observe(unseen)
+            observe(unseen)
         checkpoint(nom,nv)
         if can_fetch():
             pending_fetch=needs(lo or static,nom)
