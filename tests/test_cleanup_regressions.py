@@ -294,7 +294,7 @@ def test_gps_relaxation_can_fix_existing_but_unreachable_snap(mode):
     g=ConnectorGuard(n);src=make_source(n,g,c,mode,1.4,100.,500.)
     target=prepare_target(n,g,b,1.)
     assert solve(n,(src,),target) is None
-    recovered=relax_source(n,g,src,100.,500.,25.,0)
+    recovered=relax_source(n,g,src,100.,500.,25.,'gps')
     assert recovered.position_assumption_uncertain and solve(n,(recovered,),target)
     assert all(a.seconds==pytest.approx(a.meters/1.4) for a in recovered.roots)
 
@@ -353,6 +353,7 @@ def test_optional_growth_cannot_discard_valid_current_route(tmp_path,monkeypatch
     out=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),(False,False),
                          radius=10.,cache_only=True,max_area=1500.,max_extensions=1)
     assert out['route_available'] and out['estimate'] and not out['within_tolerance']
+    assert not out['position_assumption_uncertain'] and out['uncertainty_status']=='map_incomplete'
     assert out['search_pending']==(not exhausted),out
     assert out['map_deferred']==exhausted,out
     assert out['map_reason']==('area_limit_or_no_frontier' if exhausted else 'map_step_limit'),out
@@ -530,7 +531,8 @@ def test_cancel_deadline_keeps_witness(tmp_path,monkeypatch):
     monkeypatch.setattr(search,'proof',proof)
     out=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),(False,False),radius=10.)
     assert out['route_available'] and out['estimate'] and out['map_reason']=='map_time_limit'
-    assert not out['within_tolerance']
+    assert not out['within_tolerance'] and not out['position_assumption_uncertain']
+    assert out['uncertainty_status']=='map_incomplete'
 
 
 def test_sealed_foot_component_can_offer_paid_alternative():

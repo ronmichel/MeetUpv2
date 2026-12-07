@@ -62,8 +62,12 @@ def _retry_car(network,src,radius,wide,seen,cancel,*,previous=None,last=False,co
     try:alt=strict_car(network,src.point,radius,wide,cancel=cancel,previous=previous,
                        excluded=seen,tried={a.edge for a in src.roots},last=last,components=components,batch=batch)
     except SnapError:return src
-    return replace(src,roots=src.roots+alt.roots,free_radius=max(src.free_radius,alt.free_radius),
-                   recovered=True,position_assumption_uncertain=True,group=None)
+    return replace(extend_roots(src,alt.roots),free_radius=max(src.free_radius,alt.free_radius))
+
+
+def _incomplete_proof(meta):
+    return dict(meta,within_tolerance=False,conditional_map_within_tolerance=False,global_certified=False,
+                conditional_gap_seconds=None,optimality_gap_seconds=None,proof_scope='physical_lower_only')
 
 
 class _SearchTimeout(Exception):
@@ -203,22 +207,22 @@ class SearchEngine:
                     target=replace(target,walk=target.walk+alternatives,recovered=True)
                     result=route()
         # GPS, nearest Car retry, remaining bounded entries, then paid access.
-        for stage in range(5):
+        for stage in ('gps','car_nearest','car_batch','guarded','unguarded'):
             if result is not None:break
             changed=list(sources)
             for i,src in enumerate(sources):
                 if target and failed and i not in failed:continue
                 p=positions[mobile[i]]
                 if src.mode!='car':
-                    if stage in (0,3) or stage==4 and coverage.clearance(src.point)>max(radius,recovery)+SAFETY:
-                        changed[i]=relax_source(self.network,self.guard,src,radius,recovery,p.accuracy,max(0,stage-2),cancel,
-                                                wide=coverage.clearance(src.point)-SAFETY if stage==3 else 0.)
-                elif stage<=2 and i in failed:
-                    changed[i]=_retry_car(self.network,src,radius,p.accuracy if stage==0 else max(radius+recovery,coverage.clearance(src.point)-SAFETY) if src.roots[0].meters>radius else radius+recovery,
-                                          failed[i],cancel,previous=previous[i] if previous else None,batch=stage==2)
+                    if stage in ('gps','guarded') or stage=='unguarded' and coverage.clearance(src.point)>max(radius,recovery)+SAFETY:
+                        changed[i]=relax_source(self.network,self.guard,src,radius,recovery,p.accuracy,stage,cancel,
+                                                wide=coverage.clearance(src.point)-SAFETY if stage=='guarded' else 0.)
+                elif stage in ('gps','car_nearest','car_batch') and i in failed:
+                    wide=p.accuracy if stage=='gps' else max(radius+recovery,coverage.clearance(src.point)-SAFETY) if src.roots[0].meters>radius else radius+recovery
+                    changed[i]=_retry_car(self.network,src,radius,wide,failed[i],cancel,previous=previous[i] if previous else None,batch=stage=='car_batch')
             new_target=target
-            if target and (stage==3 or stage==4 and coverage.clearance(target.point)>max(radius,target_recovery)+SAFETY):
-                extra=tuple(a for a in safe_walk(self.network,self.guard if stage==3 else None,target.point,max(radius,target_recovery),cancel) if a not in target.walk)
+            if target and (stage=='guarded' or stage=='unguarded' and coverage.clearance(target.point)>max(radius,target_recovery)+SAFETY):
+                extra=tuple(a for a in safe_walk(self.network,self.guard if stage=='guarded' else None,target.point,max(radius,target_recovery),cancel) if a not in target.walk)
                 if extra:new_target=replace(target,walk=target.walk+extra,recovered=True,air_fallback=True)
             if tuple(changed)!=sources or new_target!=target:
                 sources=tuple(changed);target=new_target;result=route()
@@ -357,6 +361,11 @@ class SearchEngine:
                     or best_route[9]!=snapshot):
                 best_route=(result,sources,target,dict(meta),traffic,views,recovered_traffic,self.network,
                             dict(self._compiled_records),snapshot)
+        def accept_fallback():
+            nonlocal retained,pending,optional_stop,reason,meta
+            if result is None:return False
+            retained=True;pending=False;optional_stop=True;reason='retained_route';meta=fallback_meta.copy()
+            return True
         cancel=timed_cancel
         while True:
             try:
@@ -395,9 +404,7 @@ class SearchEngine:
                 island=self._isolated_walk(sources,target,coverage,cancel,radius) if result is None and sources else None
                 if island is not None and island[2]:
                     sources,target,result=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline)
-                    if result is not None:
-                        retained=True;pending=False;optional_stop=True;reason='retained_route';meta=fallback_meta.copy()
-                        if session is None:break
+                    if accept_fallback() and session is None:break
                 if result is None and not snap_failed and warm and not blocked and budget and memory_ok and monotonic()<deadline:
                     warm=False;area=coverage.area;batch=[]
                     try:hint=corridor(tuple(p.point for p in positions))
@@ -427,8 +434,7 @@ class SearchEngine:
                     sources,target,result=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline)
                     if result is None:
                         pending=self.resort_memo is None;reason=('map_time_limit' if monotonic()>=connection_deadline else 'map_step_limit') if pending else 'sealed_unreachable_conditional';break
-                    connected=True;retained=True;pending=False;optional_stop=True;reason='retained_route'
-                    meta=fallback_meta.copy()
+                    connected=True;accept_fallback()
                     if session is None:break
                     connecting=False;area_limit=max_area;deadline=expansion_deadline;budget=remaining>0
                 # A sealed certificate already excludes mandatory snap/target repairs.
@@ -477,9 +483,7 @@ class SearchEngine:
                 if terminal and snap_failed and not connected:
                     try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel,previous,tolerance,last_loaded=True)
                     except SnapError:pass
-                    if result is not None:
-                        retained=True;pending=False;optional_stop=True;reason='retained_route'
-                        meta=fallback_meta.copy()
+                    if accept_fallback():
                         if session is None:break
                     elif sources and not fallback_snap and budget and memory_ok and not blocked and monotonic()<deadline:
                         # A distant loaded snap can require a corridor beyond the exhausted local snap frontier.
@@ -548,10 +552,7 @@ class SearchEngine:
                 if not candidates or not budget or blocked or not memory_ok or monotonic()>=deadline:
                     if result is None and sources and session is None and not connected:
                         sources,target,result=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline)
-                        if result is not None:
-                            retained=True;pending=False;optional_stop=True;reason='retained_route'
-                            meta=fallback_meta.copy()
-                            break
+                        if accept_fallback():break
                         if monotonic()>=connection_deadline:reason='map_time_limit';break
                     if not candidates:
                         pending=False;optional_stop=not bool(meta.get('conditional_map_within_tolerance'));reason=reason or 'area_limit_or_no_frontier'
@@ -609,8 +610,7 @@ class SearchEngine:
             old,old_sources,old_target,old_meta,old_traffic,old_views,old_recovered,old_network,old_records,snapshot=best_route
             if snapshot==(frozenset(session.run.snapshot) if session else None) and _witness_current(old_network,self.network,old,old_records,self._compiled_records):
                 result,sources,target,traffic,views,recovered_traffic=old,old_sources,old_target,old_traffic,old_views,old_recovered
-                meta=dict(old_meta,within_tolerance=False,conditional_map_within_tolerance=False,global_certified=False,
-                          conditional_gap_seconds=None,optimality_gap_seconds=None,proof_scope='physical_lower_only')
+                meta=_incomplete_proof(old_meta)
                 retained=True;pending=pending and not optional_stop;reason=reason or 'retained_route'
         if self._prepared_dirty:
             if cancel:cancel()
@@ -658,9 +658,8 @@ class SearchEngine:
         if session and not retained:
             matcher=Matcher.shared(self.network,self.client)
             self.witness_tiles={k for f,r in zip(enabled,result.routes) if f for a in r.arcs for k in matcher.tiles(a)}
-        uncertain=bool(recovered_traffic) or bool(target and target.air_fallback) or any(s.position_assumption_uncertain for s in sources) or retained
-        if uncertain:meta.update(within_tolerance=False,conditional_map_within_tolerance=False,global_certified=False,
-                                 conditional_gap_seconds=None,optimality_gap_seconds=None,proof_scope='physical_lower_only')
+        uncertain=bool(recovered_traffic) or bool(target and target.air_fallback) or any(s.position_assumption_uncertain for s in sources)
+        if uncertain or retained:meta=_incomplete_proof(meta)
         data=publish(result,positions,mobile,meta,traffic)
         data['near_groups']=list(self.near_groups)
         data['grouped_route_approximation']=result.group_lower is not None
@@ -674,13 +673,13 @@ class SearchEngine:
         for i,parking,route in zip(mobile,result.parkings,result.routes):
             if parking is not None:distances[i]=sum(step[3] for step in route.steps if step[0]=='walk')
         data['target_parking_walk_meters']=distances
-        if uncertain:
+        if uncertain or retained:
             data.update(estimate=True,within_tolerance=False,conditional_map_within_tolerance=False,traffic_model_within_tolerance=False)
             if data['status'] in ('optimal_model','within_tolerance'):data['status']='estimate'
         data['traffic_gps_recovery_sources']=list(recovered_traffic)
         data.update(common,snap_recovered=[i for i,s in zip(mobile,sources) if s.recovered],target_recovered=bool(target and target.recovered))
         mark('sensitivity')
         if uncertain:data.update(unavailable('position_assumption_uncertain'))
-        elif pending or not meta.get('snap_covered') or not self.network.clean:data.update(unavailable('map_incomplete'))
+        elif retained or pending or not meta.get('snap_covered') or not self.network.clean:data.update(unavailable('map_incomplete'))
         else:data.update(estimate(self.network,self.guard,coverage,sources,tuple(positions[i].accuracy for i in mobile),target,result,radius=radius,car_recovery=car_recovery,cost_views=views,cancel=cancel,target_accuracy=positions[anchor].accuracy if anchor is not None else 0.,center_slack=getattr(traffic,'alternative_gap',0.),optimum=optimum))
         return data
