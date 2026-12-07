@@ -649,7 +649,7 @@ def _simple_free_eligible(network,sources,views):
     return allowed and (len(modes)==1 or w.osm_id==c.osm_id and w.edge_u==c.edge_u and w.edge_v==c.edge_v)
 
 
-def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=True,geometric=True,use_potential=None,_prepared=None,coverage=None,parking_reference=None,_weights=None,group_tolerance=0.,_overlay=None,proof_index=None,_proof_boarding=False,max_seconds=inf,reuse=True):
+def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=True,geometric=True,use_potential=None,_prepared=None,coverage=None,parking_reference=None,_weights=None,group_tolerance=0.,_overlay=None,proof_index=None,_proof_boarding=False,max_seconds=inf,reuse=True,_failed_car=None):
     """Exact on the compiled finite transfer topology; no geographic claim."""
     if not sources:raise ValueError('no mobile sources')
     if max_seconds<0 or max_seconds!=max_seconds:raise ValueError('invalid route horizon')
@@ -699,21 +699,24 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                         return replace(r,routes=routes,parkings=tuple(parkings),parked_nodes=tuple(r.parked_nodes[j] for j in mapping),group_lower=None if exact else r.seconds)
             # Distinct components, blocked prefixes, excessive detours, or
             # no representative solution: use the original independent states.
-    if fixed and all(s.mode=='walking' for s in sources) and _prepared is None and _overlay is None:
+    if fixed and all(s.mode=='walking' for s in sources):
         field=walking_field(network,target,cancel);routes=[]
-        for src in sources:
+        for i,src in enumerate(sources):
             t,n,d,a=min(((*field.walk_attachment(a,src.walking_mps),a) for a in src.roots),key=lambda row:row[0])
-            if not isfinite(t) or t>max_seconds+EPS:return None
+            if not isfinite(t) or t>max_seconds+EPS:
+                if _failed_car is None:return None
+                _failed_car[i]=set();continue
             steps=[]
             if a.meters>0:steps.append(('walk',src.point,a.point,a.meters,None))
             if d>0:steps.append(('walk',a.point,field.overlay.point('walk',n),d,None))
             steps.extend(field.walk_path(n));routes.append(Route(t,tuple(steps)))
+        if len(routes)!=len(sources):return None
         empty=(None,)*len(sources)
         return Result(target.point,tuple(routes),0,0,None,empty,empty)
     if not fixed and not _proof_boarding and _weights is None and _overlay is None and geometric and use_grid and _simple_free_eligible(network,sources,views):
         upper=any(v is not None and v.enabled and v.kind=='upper' for v in views)
         result=_simple_free(network,sources,views,proof_index,cancel,reuse and not upper,upper=limit)
-        return result if result is not None and result.seconds<=limit+EPS else None
+        if result is not None or _failed_car is None:return result if result is not None and result.seconds<=limit+EPS else None
     weights=_weights or (1,)*len(sources)
     if _prepared is not None:
         if not fixed:raise ValueError('prepared approach requires fixed target')
@@ -726,6 +729,28 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             if cached is None or cached.target!=target:
                 cached=TargetSnap(overlay,target,cancel);overlay._target_snap=cached
             approach=cached;approach.cancel=cancel
+    if fixed and len(sources)>1:
+        # Fixed destinations are independent. Keep one overlay so parking
+        # references and traffic interval cuts retain their exact identities.
+        results=[]
+        for i,src in enumerate(sources):
+            failed={} if _failed_car is not None else None
+            result=solve(network,(src,),target,cost_views=(views[i],),cancel=cancel,
+                         geometric=geometric,use_grid=use_grid,use_potential=use_potential,
+                         _prepared=(overlay,approach),coverage=coverage,
+                         parking_reference=None if parking_reference is None else (parking_reference[i],),
+                         _weights=(1,),proof_index=proof_index,_proof_boarding=_proof_boarding,
+                         max_seconds=limit,reuse=reuse,_failed_car=failed)
+            if result is not None:results.append(result)
+            elif _failed_car is None:return None
+            else:_failed_car[i]=failed.get(0,set())
+        if len(results)!=len(sources):return None
+        forward=(weakref(network),sources,proof_index,target,max(r.seconds for r in results),
+                 tuple(r.forward[-2][0] if r.forward else (r.seconds,(),()) for r in results),
+                 tuple(r.forward[-1][0] if r.forward else None for r in results)) if any(r.forward for r in results) else ()
+        return Result(target.point,tuple(r.routes[0] for r in results),sum(r.settled_phase1 for r in results),
+                      sum(r.settled_phase2 for r in results),None,tuple(r.parkings[0] for r in results),
+                      tuple(r.parked_nodes[0] for r in results),forward=forward)
     parkings=[(parking_reference[i] if parking_reference is not None else approach.select(src,views[i],coverage)) if fixed and src.mode=='car' else None for i,src in enumerate(sources)]
     parked_nodes=[None]*len(sources)
     adapters=[CarTaxiAdapter(overlay,v) for v in views]
@@ -1039,6 +1064,11 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                 if t<lab.times[lab.state(ACCESS,n)]:offer(i,EGRESS,n,t,ref)
         search(1);continuous()
     if cancel:cancel()
+    def remember_failed(i,reached):
+        if _failed_car is not None:
+            # Exclude only wholly traversed base arcs, never a partial snap cut.
+            _failed_car[i]={a for a in {overlay.arc(x)[0] for x in reached}
+                            if all(x in reached for x in overlay.arc_pieces.get(a,(a,)))}
     if fixed:
         # An inconclusive bounded reverse probe may have selected an
         # unreachable pocket. The failed forward search already contains
@@ -1054,13 +1084,18 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                 for a in overlay.car_in(n):
                     if a in reachable and overlay.stop(a):
                         state=lab.state(RIDE,a);terminal(i,'car',n,lab.times[state],Ref(state))
+            if fixed_best[i] is None:remember_failed(i,reachable)
         if any(x is None for x in fixed_best):return None
         point=target.point;rows=tuple(fixed_best)
     else:
         if prior_result is not None and (best is None or abs(prior_result.seconds-U)<=EPS and (sum(prior_result.individual_seconds),prior_result.point)<best[0][1:]):
             point=prior_result.point;rows=None;U=prior_result.seconds
         elif best is not None:point=best[0][2];rows=best[1]
-        else:return None
+        else:
+            if _failed_car is not None:
+                for i,src in enumerate(sources):
+                    if src.mode=='car':remember_failed(i,{a for a,t in enumerate(ride_entry[i]) if isfinite(t)})
+            return None
     routes=prior_result.routes if rows is None else tuple(Route(t,lab.trace(ref)) for lab,(t,ref) in zip(labels,rows))
     forward=_forward_exits(network,overlay,labels,sources,views,proof_index,max(r.seconds for r in routes),cancel,target=target,routes=routes,potential=bool(potentials)) if proof_index is not None and (proof_index.walk or proof_index.car) else ()
     result=Result(point,routes,settled[0],settled[1],cells,tuple(parkings),tuple(parked_nodes),forward=forward)

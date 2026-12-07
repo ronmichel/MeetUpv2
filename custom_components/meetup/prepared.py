@@ -10,7 +10,7 @@ from .csr_graph import WalkCSR,CarCSR,CSRNetwork,SpatialIndex
 from .tiles import atomic_write,records_key
 
 MAGIC=b'MUPR\x06'
-FORMAT='csr-v8'
+FORMAT='csr-v9'
 MAX_BYTES=512*1024*1024
 
 

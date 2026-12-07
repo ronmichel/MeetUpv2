@@ -264,6 +264,45 @@ def legacy_worker(old,side,people,output,regional=False,spacing=140.,scenario=No
     output.write_text(json.dumps(dict(raw=raw if not regional else None,starts=starts,moved=moved,key=KEY,feature=feature,rows=rows,**{'region':meta})))
 
 
+def real_route_audit(result,positions,engine):
+    """Check current GPS, complete geometry and paid mobile roots, outside timing."""
+    from math import isfinite
+    from custom_components.meetup.tile_grid import distance
+    ok=bool(result.get('route_available'));errors=[]
+    if ok:
+        times=result.get('individual_seconds') or ()
+        paths=result.get('paths') or ()
+        point=(result.get('latitude'),result.get('longitude'))
+        if len(times)!=len(positions) or not all(isfinite(t) and t>=0 for t in times):
+            errors.append('invalid_times')
+        elif abs(max(times)-result['travel_seconds'])>1e-6:errors.append('invalid_minimax_eta')
+        if len(paths)!=len(positions):errors.append('missing_paths')
+        if result.get('source_points')!=[p.point for p in positions]:errors.append('stale_gps')
+        for i,(p,path) in enumerate(zip(positions,paths)):
+            if p.stationary:continue
+            features=path.get('features',()) if path else ()
+            if not features:
+                if i>=len(times) or times[i]>1e-6:errors.append(f'missing_geometry:{i}')
+                continue
+            start=tuple(reversed(features[0]['geometry']['coordinates'][0]))
+            end=tuple(reversed(features[-1]['geometry']['coordinates'][-1]))
+            if distance(start,p.point)>.1:errors.append(f'stale_start:{i}')
+            if distance(end,point)>.1:errors.append(f'wrong_destination:{i}')
+            if p.mode!='car' and any(f['properties']['mode']=='gps' for f in features):
+                errors.append(f'free_vehicle_snap:{i}')
+        for _,src in engine.source_memo.values():
+            if src.position_assumption_uncertain and not result.get('position_assumption_uncertain'):
+                errors.append('missing_uncertain_position_flag')
+            if src.mode!='car' and (src.free_radius or any(a.seconds+1e-7<a.meters/src.walking_mps for a in src.roots)):
+                errors.append('unpaid_connector')
+        if result.get('position_assumption_uncertain') and (not result.get('estimate') or
+                result.get('within_tolerance') or result.get('conditional_map_within_tolerance')):
+            errors.append('certified_uncertain_position')
+    return dict(route_available=ok,estimate=result.get('estimate'),map_reason=result.get('map_reason'),
+                position_assumption_uncertain=result.get('position_assumption_uncertain'),
+                snap_recovered=result.get('snap_recovered'),audit_errors=errors)
+
+
 def modern(data,people,scenario=None):
     sys.path[:0]=[str(ROOT),str(ROOT/'tests')]
     from custom_components.meetup.proximity import Position
@@ -283,7 +322,8 @@ def modern(data,people,scenario=None):
         with tempfile.TemporaryDirectory() as td:
             disk=TileDisk(td)
             tiles=region.get('tiles',[(key,data['raw']['elements'] if data['raw'] else ())])
-            for k,elements in tiles:disk.write(TileRecord(tuple(k),tuple(elements),time.time(),'benchmark'))
+            if not data.get('cold_pbf'):
+                for k,elements in tiles:disk.write(TileRecord(tuple(k),tuple(elements),time.time(),'benchmark'))
             feature=tuple(map(tuple,data['feature']))
             client=FakeClient((Feature(feature,'residential',.5,15.,False),)) if traffic else None
             if regional and traffic:
@@ -305,14 +345,19 @@ def modern(data,people,scenario=None):
                         run.requests+=1;run.snapshot[kind,k]=tuple(feature_tiles.get(k,()))
                     return run.snapshot[kind,k]
                 client.begin=begin;client.fetch=fetch
-            engine=SearchEngine(TileProvider(disk),PreparedDisk(td),client)
+            pbf=None
+            if data.get('cold_pbf'):
+                from custom_components.meetup.pbf import PBFIndex
+                pbf_path=Path(data['cold_pbf']);pbf=PBFIndex(pbf_path,pbf_path.with_suffix('.sqlite'))
+                assert pbf.ready(),'fixture PBF index not ready'
+            engine=SearchEngine(TileProvider(disk,pbf=pbf),PreparedDisk(td),client)
             with MonkeyPatch.context() as patch:
                 module=load_coordinator(patch);c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
                 c._engine=engine;c._engine_lock=RLock();c._closed=False;c._generation=0
                 if regional:
                     c._engine=None
                     def build():
-                        engine.records={tuple(k):disk.read(tuple(k)) for k,_ in tiles}
+                        if not data.get('cold_pbf'):engine.records={tuple(k):disk.read(tuple(k)) for k,_ in tiles}
                         return engine
                     c._build=build
                 c._last_input=None;c._last_calculated=monotonic();c.data={}
@@ -349,9 +394,12 @@ def modern(data,people,scenario=None):
                     if phase=='finished':timing.update({k:v['seconds'] for k,v in self.phases.items()})
                 patch.setattr(slowlog.Trace,'mark',traced)
                 flags=tuple(traffic and m in ('car','taxi') for m in modes)
-                for phase in PHASES:
-                    points=data['moved'] if phase=='moved' else data['starts']
-                    positions=tuple(Position(tuple(p),mode,5/3.6,a) for p,mode,a in zip(points,modes,region.get('accuracy',[5.]*people)))
+                for phase in data.get('position_phases',PHASES):
+                    points=data['position_phases'][phase] if 'position_phases' in data else data['moved'] if phase=='moved' else data['starts']
+                    accuracy=data.get('phase_accuracy',{}).get(phase,region.get('accuracy',[5.]*people))
+                    speeds=data.get('walking_speeds',[5.]*people);zones=data.get('zone_indices',())
+                    positions=tuple(Position(tuple(p),mode,speed/3.6,a,i in zones)
+                                    for i,(p,mode,a,speed) in enumerate(zip(points,modes,accuracy,speeds)))
                     c.snapshot=lambda:(positions,flags)
                     previous_run=client.run if client else None
                     previous_requests=previous_run.requests if previous_run else 0
@@ -365,9 +413,13 @@ def modern(data,people,scenario=None):
                                         routing_seconds=elapsed-timing.get('sensitivity',0.),sensitivity_seconds=timing.get('sensitivity',0.),proof_ready_seconds=timing.get('proof_ready_seconds',elapsed),phases={k:v for k,v in timing.items() if k!='proof_ready_seconds'},solver_work=dict(work)))
                     except Exception as exc:
                         rows.append(dict(modes=modes,traffic=traffic,phase=phase,error=repr(exc)))
-                    if regional and modes==('car','stationary') and not traffic and 'error' not in rows[-1]:
+                    if data.get('audit_routes') and 'error' not in rows[-1]:
+                        rows[-1].update(real_route_audit(result,positions,engine))
+                    if regional and not data.get('audit_routes') and modes==('car','stationary') and not traffic and 'error' not in rows[-1]:
                         elements={(e['type'],e['id']):e for _,part in tiles for e in part}
                         rows[-1]['car_audit']=car_audit(result,elements.values())
+                    if data.get('audit_routes') and 'error' not in rows[-1] and 'route_available' not in rows[-1]:
+                        raise AssertionError('missing real-route audit')
                     if regional:print('MODERN',json.dumps(rows[-1]),flush=True)
     return rows
 
