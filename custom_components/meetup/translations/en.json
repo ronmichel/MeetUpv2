@@ -31,8 +31,7 @@
           "traffic_ttl": "Traffic cache lifetime (s)",
           "traffic_refresh_stationary": "Refresh traffic while stationary",
           "traffic_geometry_cache_mib": "Traffic geometry cache (MiB)",
-          "max_gps_age_seconds": "Maximum GPS age (s, 0 = off)",
-          "slow_log_seconds": "Slow-log threshold (s, 0 = off)"
+          "max_gps_age_seconds": "Maximum GPS age (s, 0 = off)"
         }
       }
     },
@@ -73,8 +72,7 @@
           "traffic_ttl": "Traffic cache lifetime (s)",
           "traffic_refresh_stationary": "Refresh traffic while stationary",
           "traffic_geometry_cache_mib": "Traffic geometry cache (MiB)",
-          "max_gps_age_seconds": "Maximum GPS age (s, 0 = off)",
-          "slow_log_seconds": "Slow-log threshold (s, 0 = off)"
+          "max_gps_age_seconds": "Maximum GPS age (s, 0 = off)"
         }
       }
     },

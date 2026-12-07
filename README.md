@@ -65,10 +65,6 @@ Choose two to four active participants with `number.meetup_coordinate_source_cou
 
 Install via HACS as a custom repository (`https://github.com/ronmichel/MeetUpv2`, category Integration), or copy `custom_components/meetup` to your Home Assistant configuration directory and restart. Add MeetUp v2 under Devices & services. Do not install legacy MeetUp and v2 together: both use the same domain. Local branding is supplied for HA 2026.3 and newer; HACS frontend versions using the old brand CDN may still show a placeholder.
 
-### Slow logs (optional)
-
-`slow_log_seconds` defaults to 30; set it to `0` to disable. Each routing calculation keeps only aggregate phase durations and counts in memory. A calculation at or above the threshold writes one JSON report atomically to `/media/meetup/slow-logs/` (fallback `/config/meetup/slow-logs/`), retaining the newest 20 files per directory. Completed, cancelled and failed slow runs are distinguished. Fast runs do not write or rotate files. The file write is best effort and cannot change the routing result. This measures the executor calculation, not HA queue delay or a background PBF build. No continuous debug spam, source coordinates, entity IDs, raw exceptions, API keys, endpoints, or route geometry are included. Remove the `slowlog.py` wrapper and `mark(...)` calls to remove timing later; no routing state depends on them.
-
 Use the Home Assistant integration's Download diagnostics action for the separate, allowlisted snapshot of non-secret settings, status, bounds and performance counters. Review diagnostic data before sharing; aggregate travel times and map area are still personal usage information. No raw configuration or complete coordinator result is exported.
 
 Maintainers: configure GitHub repository topics (`home-assistant`, `hacs`, `custom-integration`) in the About settings. Full HACS validation runs on `main` before a new release. Branch CI checks the actual license file rather than the default-branch GitHub license metadata.

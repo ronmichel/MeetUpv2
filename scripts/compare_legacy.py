@@ -366,10 +366,9 @@ def modern(data,people,scenario=None):
                                 optimization_tolerance=TOLERANCE,traffic_refresh_stationary=False)
                 async def executor(fn,*args):return fn(*args)
                 c.hass=SimpleNamespace(async_add_executor_job=executor,config=SimpleNamespace(path=lambda p:str(Path(td)/p)))
-                from custom_components.meetup import slowlog
                 from custom_components.meetup import solver,search,uncertainty
                 from custom_components.meetup.traffic import scheduler
-                timing={};work={};mark=slowlog.Trace.mark;phase_name='setup';depth=0
+                timing={};work={};phase_name='setup';depth=0
                 def measured(fn):
                     def run(*args,**kwargs):
                         nonlocal depth
@@ -386,13 +385,20 @@ def modern(data,people,scenario=None):
                     fn=measured(getattr(solver,name))
                     for mod in (solver,search,uncertainty,scheduler):
                         if hasattr(mod,name):patch.setattr(mod,name,fn)
-                def traced(self,phase):
-                    nonlocal phase_name
-                    mark(self,phase);phase_name=phase
-                    if phase in ('prepared_save','finalize') and 'proof_ready_seconds' not in timing:
-                        timing['proof_ready_seconds']=time.perf_counter()-before
-                    if phase=='finished':timing.update({k:v['seconds'] for k,v in self.phases.items()})
-                patch.setattr(slowlog.Trace,'mark',traced)
+                # Test-only timings, independent of production logging.
+                def timed(fn,name):
+                    def run(*args,**kwargs):
+                        nonlocal phase_name
+                        old=phase_name;phase_name=name;start=time.perf_counter()
+                        try:return fn(*args,**kwargs)
+                        finally:
+                            timing[name]=timing.get(name,0.)+time.perf_counter()-start;phase_name=old
+                    return run
+                for owner,name,label in ((search.SearchEngine,'activate','graph_activation'),
+                    (search.SearchEngine,'_acquire','map_acquisition'),(search.SearchEngine,'_static','static_routing'),
+                    (search.SearchEngine,'_last_resort','map_recovery'),(search,'proof','map_proof'),
+                    (search,'evaluate','traffic_routing'),(search,'estimate','sensitivity')):
+                    patch.setattr(owner,name,timed(getattr(owner,name),label))
                 flags=tuple(traffic and m in ('car','taxi') for m in modes)
                 for phase in data.get('position_phases',PHASES):
                     points=data['position_phases'][phase] if 'position_phases' in data else data['moved'] if phase=='moved' else data['starts']

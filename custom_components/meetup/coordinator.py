@@ -18,8 +18,6 @@ from .pbf import PBFIndex
 from .overpass import Budget,OverpassPool,overpass_endpoints
 from .traffic.client import TrafficClient
 from .search import SearchEngine
-from .slowlog import run_logged
-from .diagnostics import pbf_status,safe_result,acquisition_details
 
 _LOGGER=logging.getLogger(__name__)
 
@@ -157,8 +155,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         engine=self._engine
         def calculate(snapshot,cache_only,traffic_cache_only=False):
             with self._engine_lock:
-                threshold=float(self.settings.get('slow_log_seconds',30))
-                return run_logged(lambda:Path(self.hass.config.path('meetup/slow-logs')),engine.calculate,*snapshot,threshold=threshold,details=lambda:acquisition_details(engine),pbf_state=lambda:pbf_status(engine,bool(self.settings.get('pbf_path'))),radius=float(self.settings.get('max_snap',100)),car_recovery=float(self.settings.get('car_gps_recovery_m',500)),target_recovery=float(self.settings.get('target_recovery_m',500)),max_area=float(self.settings.get('max_area',600)),tolerance=float(self.settings.get('optimization_tolerance',10)),cache_only=cache_only,cancel=check,source_ids=source_ids,traffic_cache_only=traffic_cache_only)
+                return engine.calculate(*snapshot,radius=float(self.settings.get('max_snap',100)),car_recovery=float(self.settings.get('car_gps_recovery_m',500)),target_recovery=float(self.settings.get('target_recovery_m',500)),max_area=float(self.settings.get('max_area',600)),tolerance=float(self.settings.get('optimization_tolerance',10)),cache_only=cache_only,cancel=check,source_ids=source_ids,traffic_cache_only=traffic_cache_only)
         try:
             stationary=self._last_input is not None and not self.changed(self._last_input,snap)
             pause=not self.settings.get('traffic_refresh_stationary',False)
@@ -202,10 +199,6 @@ class MeetingCoordinator(DataUpdateCoordinator):
             result['source_points']=[p.point for p in snap[0]];result['travel_modes']=[p.mode for p in snap[0]]
             result['traffic_enabled']=list(snap[1]);result['gps_accuracy_m']=[p.accuracy for p in snap[0]]
             result['position_quality']=['unknown' if p.accuracy is None else 'good' if p.accurate else 'low' for p in snap[0]]
-            safe,prior=safe_result(result),safe_result(self.data)
-            fields=('route_available','status','map_reason','traffic_reason')
-            if not safe.get('route_available') and any(safe.get(k)!=prior.get(k) for k in fields):
-                _LOGGER.warning('MeetUp result: route_available=False, status=%s, map_reason=%s, traffic_reason=%s',safe.get('status'),safe.get('map_reason'),safe.get('traffic_reason'))
             return schedule(result,[p.stationary for p in snap[0]],self.data)
         except SearchSuperseded:return self.data if generation!=self._generation and self.data else pending_data()
         except (OSError,ValueError) as exc:raise UpdateFailed(type(exc).__name__) from None
