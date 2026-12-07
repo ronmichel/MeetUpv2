@@ -181,14 +181,16 @@ class SearchEngine:
             if tuple(changed)!=sources or new_target!=target:
                 sources=tuple(changed);target=new_target;result=route()
         row=(sources,target,result);self.static_memo=(key,row);return row
-    def _last_resort(self,sources,target,coverage,cancel,radius):
+    def _last_resort(self,sources,target,coverage,cancel,radius,*,deadline=inf):
         """Exhaust alternate directed entries on the loaded physical graph."""
         key=(sources,target,coverage.keys,radius)
         if self.resort_memo and self.resort_memo[0]==key:return self.resort_memo[1]
         failed={}
         while True:
+            if monotonic()>=deadline:return sources,target,None
             result=solve(self.network,sources,target,cancel=cancel,coverage=coverage,_failed_car=failed)
             if result is not None:break
+            if monotonic()>=deadline:return sources,target,None
             changed=list(sources)
             for i,src in enumerate(sources):
                 if target and failed and i not in failed:continue
@@ -234,10 +236,12 @@ class SearchEngine:
             return dict(status=state,route_available=True,estimate=False,travel_seconds=0.,individual_seconds=[0.]*len(positions),latitude=p[0],longitude=p[1],path_km=[0.]*len(positions),paths=[None]*len(positions),within_tolerance=True)
         if any(abs(p.point[0])>85.05112878 for p in positions):return dict(status='unsupported_geography',route_available=False)
         mark('map_acquisition')
-        expansion_deadline=inf if cache_only else monotonic()+45
+        started=monotonic()
+        expansion_deadline=inf if cache_only else started+45
+        connection_deadline=started+180
         seeds={point_tile(p.point) for p in positions};max_area=max(max_area,sum(map(tile_area,seeds)))
         # The configured area and 45 s deadline bound optimization, not
-        # connectivity. Keep a separate finite memory guard for connection.
+        # connectivity. Bound connection acquisition separately by time and memory.
         connection_area=max(4096.,max_area);connection_tiles=128;connection_elements=1_500_000
         span=max(distance(a.point,b.point) for a in positions for b in positions)
         if self.map_span and span<self.map_span/3 and len(self.records)>8:
@@ -260,7 +264,7 @@ class SearchEngine:
             refresh.append(k)
             if old and (old.source=='pbf' or self.provider.pbf_serves(k)):self.records.pop(k,None)
         refresh.sort(key=lambda k:(k not in seeds,k))
-        _,reason=self._acquire(refresh,cache_only=cache_only,cancel=cancel,deadline=inf)
+        _,reason=self._acquire(refresh,cache_only=cache_only,cancel=cancel,deadline=connection_deadline)
         if set(self.records)-initial_keys:self.map_span=max(self.map_span,span)
         missing=seeds-self.records.keys()
         if missing:return dict(status='waiting_for_osm_budget' if reason in ('request_budget','download_budget') else 'waiting_for_osm_tiles',route_available=False,search_pending=True,missing_tiles=len(missing),loaded_tiles=len(self.records),map_reason=reason)
@@ -320,7 +324,7 @@ class SearchEngine:
                 pending=False;break
             connecting=not connected and (result is None or traffic_missing) and max_extensions>0
             area_limit=connection_area if connecting else max_area
-            deadline=inf if connecting else expansion_deadline
+            deadline=connection_deadline if connecting else expansion_deadline
             budget=connecting or remaining>0
             memory_ok=len(self.records)<connection_tiles and sum(len(r.elements) for r in self.records.values())<connection_elements
             if result is None and not snap_failed and warm and not blocked and budget and memory_ok and monotonic()<deadline:
@@ -348,8 +352,9 @@ class SearchEngine:
                 meta=dict(self.proof_memo[1])
                 if session is None:remember()
             elif sources and sealed_unreachable(self.network,self.open_index,sources,target,coverage,tuple(domains[i] for i in mobile),cancel):
-                sources,target,result=self._last_resort(sources,target,coverage,cancel,radius)
-                if result is None:pending=False;reason='sealed_unreachable_conditional';break
+                sources,target,result=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline)
+                if result is None:
+                    pending=monotonic()>=connection_deadline;reason='map_time_limit' if pending else 'sealed_unreachable_conditional';break
                 connected=True;retained=True;pending=False;optional_stop=True;reason='retained_route'
                 meta=fallback_meta.copy()
                 if session is None:break
@@ -467,11 +472,12 @@ class SearchEngine:
                     pending=False;optional_stop=True;reason='traffic_map_deferred';break
             if not candidates or not budget or blocked or not memory_ok or monotonic()>=deadline:
                 if result is None and sources and session is None and not connected:
-                    sources,target,result=self._last_resort(sources,target,coverage,cancel,radius)
+                    sources,target,result=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline)
                     if result is not None:
                         retained=True;pending=False;optional_stop=True;reason='retained_route'
                         meta=fallback_meta.copy()
                         break
+                    if monotonic()>=connection_deadline:reason='map_time_limit';break
                 if not candidates:
                     pending=False;optional_stop=not bool(meta.get('conditional_map_within_tolerance'));reason=reason or 'area_limit_or_no_frontier'
                 else:reason=reason or ('osm_unavailable' if blocked else 'connection_memory_limit' if not memory_ok else 'map_time_limit' if monotonic()>=deadline else 'map_step_limit')
@@ -525,7 +531,7 @@ class SearchEngine:
                 result,sources,target,traffic,views,recovered_traffic=old,old_sources,old_target,old_traffic,old_views,old_recovered
                 meta=dict(old_meta,within_tolerance=False,conditional_map_within_tolerance=False,global_certified=False,
                           conditional_gap_seconds=None,optimality_gap_seconds=None,proof_scope='physical_lower_only')
-                retained=True;pending=True;reason=reason or 'retained_route'
+                retained=True;pending=pending and not optional_stop;reason=reason or 'retained_route'
         if self._prepared_dirty:
             if cancel:cancel()
             mark('prepared_save');self.prepared.save(self.records,self.network);self._prepared_dirty=False

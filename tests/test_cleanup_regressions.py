@@ -323,7 +323,8 @@ def test_connection_search_can_exceed_optimization_area(tmp_path,monkeypatch):
     assert out['search_area_km2']>tile_area(key)
 
 
-def test_optional_growth_cannot_discard_valid_current_route(tmp_path,monkeypatch):
+@pytest.mark.parametrize('exhausted',[False,True])
+def test_optional_growth_cannot_discard_valid_current_route(tmp_path,monkeypatch,exhausted):
     key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
     a=destination(center,270.,100.);b=destination(center,90.,100.)
     engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
@@ -343,9 +344,13 @@ def test_optional_growth_cannot_discard_valid_current_route(tmp_path,monkeypatch
         for k in keys:engine.records[k]=TileRecord(k,(),time.time(),'test')
         return len(keys),None
     monkeypatch.setattr(engine,'_acquire',acquire)
+    from custom_components.meetup.tile_grid import tile_area,Coverage
+    area=tile_area(key)+min(map(tile_area,Coverage(frozenset((key,))).frontier()))+1e-8 if exhausted else 1500.
     out=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),(False,False),
-                         radius=10.,cache_only=True,max_area=1500.,max_extensions=1)
+                         radius=10.,cache_only=True,max_area=area,max_extensions=1)
     assert out['route_available'] and out['estimate'] and not out['within_tolerance']
+    assert out['search_pending']==(not exhausted),out
+    assert out['map_deferred']==exhausted,out
     assert out['travel_seconds']==pytest.approx(100/1.4,abs=.01)
 
 
@@ -462,3 +467,46 @@ def test_recovery_roots_are_unique_and_preserve_paid_costs():
     assert result.roots==(a,replace(b,seconds=15.))
     assert result.group==1 and result.recovered and not result.position_assumption_uncertain
     assert extend_roots(result,(a,b)) is result
+
+
+@pytest.mark.parametrize('meters',[100.,200.,599.,601.])
+def test_car_gps_recovery_only_uncertain_beyond_normal_domain(meters):
+    a,b=xy(0),xy(200)
+    net=compile_network(osm([a,b],[((1,2),{})]));guard=ConnectorGuard(net)
+    src=make_source(net,guard,destination(a,0.,meters),'car',1.4,100.,500.,last_resort=True)
+    assert src.position_assumption_uncertain==(meters>600.)
+    assert all(r.seconds==0. for r in src.roots)
+    if 100.<meters<600.:
+        assert src.recovered and src.free_radius==600.
+
+
+def test_connection_and_refresh_share_finite_deadline(tmp_path,monkeypatch):
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a=destination(center,270.,100.);b=destination(center,90.,100.)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.records[key]=TileRecord(key,(),time.time(),'test')
+    clock=[10.];calls=[]
+    monkeypatch.setattr(search,'monotonic',lambda:clock[0])
+    monkeypatch.setattr(engine,'_static',lambda *args,**kw:((),None,None))
+    def acquire(keys,**kwargs):
+        calls.append(kwargs['deadline'])
+        if len(calls)==1:return 0,None
+        k=next(iter(keys))
+        engine.records[k]=TileRecord(k,(),time.time(),'test')
+        clock[0]=191.
+        return 1,None
+    monkeypatch.setattr(engine,'_acquire',acquire)
+    out=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'stationary',1.4,0.)),
+                         (False,False),radius=10.,cache_only=True,max_area=1500.)
+    assert calls==[190.,190.]
+    assert not out['route_available'] and out['search_pending'] and out['map_reason']=='map_time_limit',out
+
+
+def test_last_resort_deadline_does_not_cache_incomplete_search(tmp_path,monkeypatch):
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    coverage=search.Coverage(frozenset())
+    monkeypatch.setattr(search,'monotonic',lambda:181.)
+    def unexpected(*args,**kw):pytest.fail('expired recovery must not start another solve')
+    monkeypatch.setattr(search,'solve',unexpected)
+    assert engine._last_resort((),None,coverage,None,100.,deadline=180.)==((),None,None)
+    assert engine.resort_memo is None

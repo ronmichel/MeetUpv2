@@ -89,7 +89,7 @@ def strict_car(network,p,radius,wide,*,cancel=None,previous=None,excluded=(),tri
     if not hits:raise SnapError('no_public_vehicle_snap')
     d=max(h[3] for h in hits)
     return Source(p,'car',0.,tuple(Attachment('car',*h,0.) for h in hits),max(radius,d) if last else wide if d>radius else radius,
-                  competitors,d>radius,position_assumption_uncertain=last or d>radius)
+                  competitors,d>radius,position_assumption_uncertain=last or bool(excluded) or bool(tried))
 
 
 def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,cancel=None,previous=None,accuracy=None,walk_recovery=0.,last_resort=False):
