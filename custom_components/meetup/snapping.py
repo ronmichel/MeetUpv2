@@ -79,7 +79,11 @@ def strict_car(network,p,radius,wide,*,cancel=None,previous=None,excluded=(),tri
             a in excluded and car.arc_flags[a]&STOP for a in row(car.node_in_offsets,car.node_in_arcs,n))
     competitors=()
     if last or len(car.component_lengths)==1 and not tried and not batch:
-        hit=index.nearest(p,wide,available,cancel,rank=rank,tie=.011 if previous is not None else 0.)
+        hit=None
+        if last and components is None and len(car.component_lengths)>1:
+            main=car.main_component_id
+            if main>=0 and car.component_lengths[main]>=5000.:hit=index.nearest(p,wide,lambda e,q:component(e)==main and available(e,q),cancel,rank=rank,tie=.011 if previous is not None else 0.)
+        if hit is None:hit=index.nearest(p,wide,available,cancel,rank=rank,tie=.011 if previous is not None else 0.)
         hits=[hit] if hit else []
     else:
         hits=[h for h in index.radius(p,wide,cancel) if available(h[0],h[2])]
@@ -127,6 +131,7 @@ def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,canc
                   recovered=uncertain,position_assumption_uncertain=uncertain)
 
 
+@traced('relax_source')
 def relax_source(network,guard,src,radius,recovery,accuracy,stage,cancel=None,*,wide=0.):
     """Reuse paid attachment search after an unsuccessful normal solve."""
     if src.mode=='car':return src
@@ -136,7 +141,8 @@ def relax_source(network,guard,src,radius,recovery,accuracy,stage,cancel=None,*,
     else:g,r=(guard if stage=='guarded' else None),max(radius,recovery)
     roots=paid_roots(network,g,src.point,src.mode,r,cancel,broad=True)
     if src.mode=='taxi' and stage=='guarded' and wide>r and not any(a.graph=='car' for a in (*roots,*src.roots)):
-        roots+=safe_stops(network,guard,src.point,wide,cancel,nearest_only=True)
+        # Bounded guarded search already ran; a distant paid hypothesis is uncertain.
+        roots+=safe_stops(network,None,src.point,wide,cancel,nearest_only=True)
     return extend_roots(src,roots)
 
 
@@ -164,7 +170,7 @@ def walking_component(network,attachment,coverage,*,limit=None,cancel=None,direc
     return True,seen
 
 
-def recovery_walk_roots(network,guard,attachment,p,radius,coverage,cancel=None,*,reverse=False):
+def recovery_walk_roots(network,guard,attachment,p,radius,coverage,cancel=None,*,reverse=False,max_roots=None):
     """One nearest candidate per sealed component; stop at an open one.
 
     A normal open component needs map repair, not another speculative snap.
@@ -178,11 +184,12 @@ def recovery_walk_roots(network,guard,attachment,p,radius,coverage,cancel=None,*
         closed,nodes=walking_component(network,a,coverage,cancel=cancel,directed=True,reverse=reverse)
         if closed and nodes<=seen:continue
         seen.update(nodes);out.append(a)
-        if not closed:break
+        if not closed or max_roots is not None and len(out)>=max_roots:break
     return tuple(out)
 
 
 
+@traced('last_walk')
 def last_walk(network,p,roots,cancel=None,*,reverse=False,guard=None,coverage=None):
     """Nearest new directed entry on an already connected physical network.
 

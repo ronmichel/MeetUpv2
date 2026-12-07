@@ -40,8 +40,10 @@ def prepare_target(network,guard,p,radius,*,zone=False,recovery=500.,cancel=None
         foot=safe_walk(network,None,p,pi*R,cancel,nearest_only=True)
         fallback=bool(foot)
     direct_radius=max(min(radius,25.),foot[0].meters) if foot else radius
-    direct=tuple(a for a in safe_stops(network,None if fallback else guard,p,direct_radius,cancel)
+    direct=tuple(a for a in safe_stops(network,None if fallback else guard,p,min(direct_radius,max(radius,recovery)) if fallback else direct_radius,cancel)
                  if a.meters<=1e-6 or network.car_to_walk_edge[a.edge]<0)
+    if fallback and not direct and direct_radius>max(radius,recovery):
+        direct=tuple(safe_stops(network,None,p,direct_radius,cancel,nearest_only=True,allowed=lambda e:network.car_to_walk_edge[e]<0))
     if not foot and not direct:
         direct=tuple(safe_stops(network,None,p,pi*R,cancel,nearest_only=True))
     if not foot and not direct:raise SnapError('no_target_snap')

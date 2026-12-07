@@ -18,7 +18,7 @@ from .csr_graph import FWD,BWD,STOP,UNRESTRICTED,row
 from .traffic.matching import interval_cost
 from .zone_approach import TargetSnap,walking_field
 from .bounds import speed_caps,attachment_pair_lower,domain_distance
-from .flightlog import traced,route_summary
+from .flightlog import traced,route_summary,active,record
 
 EPS=1e-8
 ACCESS,RIDE,EGRESS=0,1,2
@@ -744,7 +744,9 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                          _weights=(1,),proof_index=proof_index,_proof_boarding=_proof_boarding,
                          max_seconds=limit,reuse=reuse,_failed_car=failed)
             if result is not None:results.append(result)
-            elif _failed_car is None:return None
+            elif _failed_car is None:
+                if active():record('solver_no_route',reason='fixed_participant_unreachable',slot=i,mode=src.mode)
+                return None
             else:_failed_car[i]=failed.get(0,set())
         if len(results)!=len(sources):return None
         forward=(weakref(network),sources,proof_index,target,max(r.seconds for r in results),
@@ -754,6 +756,9 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                       sum(r.settled_phase2 for r in results),None,tuple(r.parkings[0] for r in results),
                       tuple(r.parked_nodes[0] for r in results),forward=forward)
     parkings=[(parking_reference[i] if parking_reference is not None else approach.select(src,views[i],coverage)) if fixed and src.mode=='car' else None for i,src in enumerate(sources)]
+    if active():
+        for i,p in enumerate(parkings):
+            if p is not None:record('parking_selection',slot=i,mode=sources[i].mode,stops=len(p.nodes),walk_meters=p.walk_meters,frontier=len(p.frontier),sealed=approach.sealed(target,p,coverage) if coverage is not None else None)
     parked_nodes=[None]*len(sources)
     extra_board=_boarding_exceptions(network) if _proof_boarding else {}
     def depart(i,n,strict=False):
@@ -1086,8 +1091,11 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                 for a in overlay.car_in(n):
                     if a in reachable and overlay.stop(a):
                         state=lab.state(RIDE,a);terminal(i,'car',n,lab.times[state],Ref(state))
+            if active():record('parking_selection',slot=i,mode=src.mode,stops=len(parkings[i].nodes),walk_meters=parkings[i].walk_meters,frontier=len(parkings[i].frontier),sealed=approach.sealed(target,parkings[i],coverage) if coverage is not None else None,reachable_arcs=len(reachable))
             if fixed_best[i] is None:remember_failed(i,reachable)
-        if any(x is None for x in fixed_best):return None
+        if any(x is None for x in fixed_best):
+            if active():record('solver_no_route',reason='fixed_target_unreachable',slots=[dict(slot=i,mode=sources[i].mode) for i,x in enumerate(fixed_best) if x is None])
+            return None
         point=target.point;rows=tuple(fixed_best)
     else:
         if prior_result is not None and (best is None or abs(prior_result.seconds-U)<=EPS and (sum(prior_result.individual_seconds),prior_result.point)<best[0][1:]):
@@ -1097,6 +1105,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             if _failed_car is not None:
                 for i,src in enumerate(sources):
                     if src.mode=='car':remember_failed(i,{a for a,t in enumerate(ride_entry[i]) if isfinite(t)})
+            if active():record('solver_no_route',reason='no_common_meeting_point',modes=[s.mode for s in sources],settled=settled)
             return None
     routes=prior_result.routes if rows is None else tuple(Route(t,lab.trace(ref)) for lab,(t,ref) in zip(labels,rows))
     forward=_forward_exits(network,overlay,labels,sources,views,proof_index,max(r.seconds for r in routes),cancel,target=target,routes=routes,potential=bool(potentials)) if proof_index is not None and (proof_index.walk or proof_index.car) else ()

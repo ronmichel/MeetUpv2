@@ -638,3 +638,11 @@ def test_traffic_witness_survives_timeout_before_map_proof(tmp_path,monkeypatch)
     out=engine.calculate((Position(a,'car',1.4,0.),Position(b,'stationary',1.4,0.)),(True,False),radius=10.,max_extensions=0)
     assert out['route_available'] and out['estimate'] and not out['within_tolerance'],out
     assert out['map_reason']=='map_time_limit'
+
+
+def test_remote_car_last_resort_prefers_substantial_main_network():
+    p=xy(0);a=xy(-750);b=xy(-790);c=xy(950);d=xy(6500)
+    net=compile_network(osm([a,b,c,d],[((1,2),{}),((3,4),{})]))
+    src=make_source(net,ConnectorGuard(net),p,'car',1.4,100.,500.,last_resort=True)
+    assert src.position_assumption_uncertain and src.roots[0].meters==pytest.approx(950.,abs=.05)
+    assert net.car.gps_components[net.car.edge_u[src.roots[0].edge]]==net.car.main_component_id

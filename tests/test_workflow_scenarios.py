@@ -63,3 +63,14 @@ def test_replay_certification_deadline(monkeypatch):
     result,attempts,timeout=replay_until_certified(coordinator,600,lambda *_:None)
     assert result is None and attempts==1 and timeout
     assert signal.getitimer(signal.ITIMER_REAL)==(0.,0.)
+
+
+def test_replay_accepts_only_explicit_uncertain_estimate(monkeypatch):
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from compare_legacy import replay_accepted
+    base=dict(route_available=True,within_tolerance=False,estimate=True)
+    assert not replay_accepted(base)
+    assert not replay_accepted(dict(base,position_assumption_uncertain=True))
+    assert replay_accepted(dict(base,position_assumption_uncertain=True,uncertainty_status='position_assumption_uncertain'))
+    assert replay_accepted(dict(base,within_tolerance=True))
+    assert not replay_accepted(dict(base,route_available=False,position_assumption_uncertain=True,uncertainty_status='position_assumption_uncertain'))

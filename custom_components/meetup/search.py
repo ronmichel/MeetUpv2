@@ -13,7 +13,7 @@ from .snapping import make_source,strict_car,relax_source,last_walk,safe_walk,sa
 from .zone_approach import prepare_target
 from .solver import solve
 from .bounds import OpenIndex,proof,outside_for_result,sealed_unreachable
-from .traffic.scheduler import evaluate,TrafficSession,TrafficTimeLimit,recover_blocked,verified_route
+from .traffic.scheduler import evaluate,TrafficSession,TrafficTimeLimit,recover_blocked,verified_route,revalidate_witness
 from .uncertainty import estimate,unavailable,exact_target
 from .traffic.matching import TrafficCostView,Matcher
 from .proximity import classify,nearby_groups
@@ -209,7 +209,7 @@ class SearchEngine:
                 sources=tuple(changed)
                 result=route()
             if result is None and target and target.walk and any(s.mode!='taxi' for s in sources) and coverage.clearance(target.point)>target.radius+SAFETY:
-                alternatives=recovery_walk_roots(self.network,self.guard,target.walk[0],target.point,target.radius,coverage,cancel,reverse=True)
+                alternatives=recovery_walk_roots(self.network,self.guard,target.walk[0],target.point,min(target.radius,max(radius,target_recovery)),coverage,cancel,reverse=True,max_roots=8 if target.air_fallback else None)
                 if alternatives:
                     target=replace(target,walk=target.walk+alternatives,recovered=True)
                     result=route()
@@ -443,7 +443,7 @@ class SearchEngine:
                     mark_route(result,static=True,tiles=len(self.records))
                     if session is None:
                         connected=True;meta=fallback_meta.copy();remember();hard_deadline=expansion_deadline if not cache_only else connection_deadline
-                    if session is not None and best_route is None:meta=fallback_meta.copy()
+                    if session is not None:meta=fallback_meta.copy()
                     else:
                         proof_key=(self.static_memo[0],tuple(domains[i] for i in mobile),sources,target)
                         if self.proof_memo is None or self.proof_memo[0]!=proof_key:
@@ -632,7 +632,13 @@ class SearchEngine:
         # route from a previous GPS snapshot or invalidated traffic evidence.
         if best_route is not None and (result is None or result.seconds>best_route[0].seconds+1e-8):
             old,old_sources,old_target,old_meta,old_traffic,old_views,old_recovered,old_network,old_records,snapshot=best_route
-            if snapshot==(frozenset(session.run.snapshot) if session else None) and _witness_current(old_network,self.network,old,old_records,self._compiled_records):
+            current=_witness_current(old_network,self.network,old,old_records,self._compiled_records)
+            if session and snapshot!=frozenset(session.run.snapshot):
+                checked=revalidate_witness(self.network,old_sources,old_target,enabled,old_traffic,session,self.client,snapshot,cancel) if current and old_network is self.network else None
+                if checked is None:current=False;event('witness_invalidated',reason='traffic_evidence_changed')
+                else:old_traffic=checked;old_views=checked.nominal_views
+            elif not current:event('witness_invalidated',reason='osm_expansion')
+            if current:
                 result,sources,target,traffic,views,recovered_traffic=old,old_sources,old_target,old_traffic,old_views,old_recovered
                 meta=_incomplete_proof(old_meta)
                 event('best_route_retained',seconds=result.seconds,reason=error_code(reason) if reason else None);retained=True;pending=pending and not optional_stop;reason=reason or 'retained_route'

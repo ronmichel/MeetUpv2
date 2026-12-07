@@ -35,7 +35,7 @@ def replay(pbf,fixture,output,seed):
             rows=bench.modern(data,c['people'])
         for row in rows:row.update(traffic_seed=traffic_seed,traffic_flags=flags)
         all_rows.extend(rows)
-        if any(row.get('certification_timeout') or row.get('error') or not row.get('certified') for row in rows):break
+        if any(row.get('certification_timeout') or row.get('error') or not row.get('replay_accepted') for row in rows):break
     out=dict(case=c,rows=all_rows)
     print('REPLAY_RESULT',json.dumps(out),flush=True)
     return out
@@ -59,10 +59,12 @@ def main():
             stats['audit_errors']+=bool(r.get('audit_errors') or r.get('error'))
             stats['certified']+=bool(r.get('route_available') and r.get('certified') and not r.get('certification_timeout'))
             stats['timeouts']+=bool(r.get('certification_timeout'))
+            stats['accepted']+=bool(r.get('replay_accepted'))
+            stats['uncertain_estimates']+=bool(r.get('replay_accepted') and not r.get('certified'))
         a.output.write_text(json.dumps(dict(results=out,stats=stats)))
-        if stats['audit_errors'] or stats['certified']!=stats['calculations']:break
+        if stats['audit_errors'] or stats['accepted']!=stats['calculations']:break
     print('REPLAY_SUMMARY',json.dumps(stats),flush=True)
-    if stats['audit_errors'] or stats['certified']!=stats['calculations']:raise SystemExit('Replay failed: no certified route within 600 seconds or invalid route')
+    if stats['audit_errors'] or stats['accepted']!=stats['calculations']:raise SystemExit('Replay failed: no certified route or valid uncertain-position estimate within 600 seconds, or invalid route')
 
 
 if __name__=='__main__':main()

@@ -307,6 +307,11 @@ class ReplayDeadline(BaseException):
     """Test-only deadline, not swallowed by routing or the coordinator."""
 
 
+def replay_accepted(result):
+    return bool(result.get('route_available') and (result.get('within_tolerance') is True or
+                result.get('position_assumption_uncertain') is True and result.get('estimate') is True and result.get('uncertainty_status')=='position_assumption_uncertain'))
+
+
 def replay_until_certified(coordinator,seconds,progress):
     import signal
     from time import monotonic,sleep
@@ -319,7 +324,7 @@ def replay_until_certified(coordinator,seconds,progress):
             attempts+=1
             last=asyncio.run(coordinator._async_update_data());coordinator.data=last
             progress(attempts,last)
-            if last.get('route_available') and last.get('within_tolerance') is True:return last,attempts,False
+            if replay_accepted(last):return last,attempts,False
             # Explicitly retry the exact input even if normal stillstand/proof-stall
             # heuristics would reuse an uncertified route. Keep graph and traffic caches.
             coordinator._last_input=None
@@ -473,7 +478,7 @@ def modern(data,people,scenario=None):
                     if data.get('audit_routes') and 'error' not in rows[-1]:
                         rows[-1].update(real_route_audit(result,positions,engine))
                     if data.get('replay_deadline') and 'error' not in rows[-1]:
-                        rows[-1].update(refresh_attempts=attempts,certification_timeout=timed_out)
+                        rows[-1].update(refresh_attempts=attempts,certification_timeout=timed_out,replay_accepted=replay_accepted(result) and not timed_out)
                         if timed_out:
                             print('MODERN',json.dumps(rows[-1]),flush=True)
                             return rows

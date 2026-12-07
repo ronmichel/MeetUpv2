@@ -752,3 +752,19 @@ def test_partial_closure_after_snap_blocks_departure(monkeypatch):
     assert _start_evidence(n,root,Matcher(n),FakeRun())=='blocked'
     root=Attachment('car',0,.8,xy(80),0.,0.)
     assert _start_evidence(n,root,Matcher(n),FakeRun())=='open'
+
+
+def test_revalidate_witness_rejects_new_closure_but_accepts_unchanged_cost(monkeypatch):
+    from custom_components.meetup.traffic.scheduler import TrafficSession,revalidate_witness
+    a,b=xy(0),xy(100)
+    n=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
+    starts=(src(n,a,'car'),);goal=prepare_target(n,ConnectorGuard(n),b,1.)
+    client=FakeClient();session=TrafficSession(client.begin())
+    static=solve(n,starts,goal);traffic=evaluate(n,starts,goal,[True],client,static=static,session=session)
+    assert traffic.nominal
+    old=frozenset(session.run.snapshot)
+    # Force rematching the same actual route, using an additional raster tile.
+    session.run.snapshot['raster',(13,0,0)]=()
+    assert revalidate_witness(n,starts,goal,[True],traffic,session,client,old)
+    monkeypatch.setattr(Matcher,'observe',lambda *args:Observation('closed'))
+    assert revalidate_witness(n,starts,goal,[True],traffic,session,client,old) is None
