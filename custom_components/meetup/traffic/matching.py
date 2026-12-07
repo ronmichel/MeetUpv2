@@ -50,8 +50,11 @@ class TrafficCostView:
         if kind not in ('lower','nominal','upper'):raise ValueError('invalid traffic view')
         self.kind=kind;self.enabled=enabled;self.pieces={};self.states={};self.known=set()
         self.costs=array('d',[inf])*len(car.arc_base_time) if enabled and kind=='upper' else array('d',car.arc_base_time)
-        self.faster=False
+        self.covered=getattr(observations,'covered',b'');self.faster=False
         if not enabled:return
+        if kind=='upper':
+            for a,covered in enumerate(self.covered):
+                if covered:self.costs[a]=car.arc_base_time[a]
         faster=set()
         if kind=='lower':
             for a in getattr(car,'unrestricted',()):self.costs[a]=car.arc_base_time[a]*.75;faster.add(a)
@@ -73,7 +76,7 @@ class TrafficCostView:
         pieces=self.pieces.get(a)
         return interval_cost(self.costs[a],pieces,l,r) if pieces else (r-l)*self.costs[a]
     def complete(self,arcs):
-        return all(a in self.known for a in arcs) if self.enabled else True
+        return all(a in self.known or a<len(self.covered) and self.covered[a] and a not in self.states for a in arcs) if self.enabled else True
 
 
 def segment_tiles(a,b,halo=20.,zoom=13):
@@ -160,6 +163,16 @@ class _SegmentIndex:
 _FREE=Observation('unmonitored',1.,1.,1.)
 
 
+class Evidence(dict):
+    """Sparse feature intervals and a compact immutable free-flow coverage mask."""
+    def __init__(self,rows=(),covered=b''):
+        super().__init__(rows);self.covered=covered
+    def get(self,a,default=None):
+        return super().get(a,_FREE if a<len(self.covered) and self.covered[a] else default)
+    def copy(self):return Evidence(self,self.covered)
+    def __eq__(self,other):return self.covered==getattr(other,'covered',b'') and super().__eq__(other)
+
+
 class Matcher:
     """Tile-local vector evidence; raster remains lazy on witnesses."""
     def __init__(self,network,zoom=13,strategy='vector',cache_mib=16):
@@ -227,7 +240,7 @@ class Matcher:
     def bulk(self,run,cancel=None):
         """All vector features plus fully covered free-flow arcs before solving."""
         loaded={k for kind,k in run.snapshot if kind=='vector'}
-        if not loaded:return {}
+        if not loaded:return Evidence()
         c=self.network.car;hits=set()
         for k in sorted(loaded):hits.update(self._index(k,run.get('vector',k),run,cancel)[1].rows)
         result={}
@@ -236,20 +249,21 @@ class Matcher:
             result[a]=self.observe(a,run)
         # Fast conservative interior test for short arcs. At seams use the
         # exact same halo tile set as the feature matcher.
-        edges=_latitude_edges(self.zoom);N=1<<self.zoom;nodes=[]
+        edges=_latitude_edges(self.zoom);N=1<<self.zoom;nodes=[];boxes={};covered=bytearray(len(c.arc_u))
         for i,(lat,lon) in enumerate(zip(c.lat,c.lon)):
             if cancel and i%4096==0:cancel()
             y=max(0,min(N-1,bisect_right(edges,-lat)-1));xx=((lon+180)%360)/360*N;x=min(N-1,floor(xx))
             k=(self.zoom,x,y)
             if k not in loaded:nodes.append(None);continue
-            s,w,n,e=tile_bbox((y,x),self.zoom)
+            if k not in boxes:boxes[k]=tile_bbox((y,x),self.zoom)
+            s,w,n,e=boxes[k]
             clearance=R*radians(min(n-lat,lat-s,(xx-x)*360/N*cos(radians(max(abs(s),abs(n)))),(1-xx+x)*360/N*cos(radians(max(abs(s),abs(n))))))
             nodes.append(clearance)
         for a,u in enumerate(c.arc_u):
             if cancel and a%4096==0:cancel()
             if a in result or nodes[u] is None:continue
-            if nodes[u]>2*(c.arc_len[a]+20.) or self.tiles(a)<=loaded:result[a]=_FREE
-        return result
+            if nodes[u]>2*(c.arc_len[a]+20.) or self.tiles(a)<=loaded:covered[a]=1
+        return Evidence(result,bytes(covered))
 
     def observe(self,arc,run):
         c=self.network.car;required=sorted(self.tiles(arc));payload=[run.get('vector',k) for k in required];full=all(p is not None for p in payload)
