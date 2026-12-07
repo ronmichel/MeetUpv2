@@ -1,0 +1,41 @@
+name: Synthetic routing
+on:
+  push:
+    branches: [main, 'test/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  random:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [11, 41, 81, 241]
+        people: [2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pytest aiohttp
+      - name: Random synthetic GPS and traffic
+        env:
+          SIDE: ${{ matrix.side }}
+          PEOPLE: ${{ matrix.people }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/results"
+          seed=$((GITHUB_RUN_ID*100000 + GITHUB_RUN_ATTEMPT*10000 + SIDE*10 + PEOPLE))
+          python -u scripts/random_synthetic.py --side "$SIDE" --people "$PEOPLE" --seed "$seed" --output "$RUNNER_TEMP/results/random.json" | tee "$RUNNER_TEMP/results/random.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: synthetic-${{ matrix.side }}-${{ matrix.people }}
+          path: ${{ runner.temp }}/results/
+          retention-days: 30

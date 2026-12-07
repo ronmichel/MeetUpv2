@@ -1,0 +1,41 @@
+name: Live Overpass routing (up to 5 km)
+on:
+  workflow_dispatch:
+    inputs:
+      people:
+        description: Participants (2, 3 or 4)
+        required: true
+        default: '2'
+        type: choice
+        options: ['2', '3', '4']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  random:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pytest aiohttp
+      - name: Random coordinates, live OSM and simulated traffic
+        env:
+          PEOPLE: ${{ inputs.people }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/results"
+          curl -fLSs --retry 2 https://download.geofabrik.de/europe/germany/bayern/oberbayern/oberbayern.poly -o "$RUNNER_TEMP/oberbayern.poly"
+          seed=$((GITHUB_RUN_ID*100000 + GITHUB_RUN_ATTEMPT*10000 + PEOPLE))
+          python -u scripts/random_oberbayern.py --overpass-poly "$RUNNER_TEMP/oberbayern.poly" --people "$PEOPLE" --min-km 1 --max-km 5 --cases 3 --seed "$seed" --output "$RUNNER_TEMP/results/random.json" | tee "$RUNNER_TEMP/results/random.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: overpass-${{ inputs.people }}
+          path: ${{ runner.temp }}/results/
+          retention-days: 30

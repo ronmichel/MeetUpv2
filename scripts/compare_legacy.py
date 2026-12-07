@@ -326,7 +326,7 @@ def modern(data,people,scenario=None):
                 for k,elements in tiles:disk.write(TileRecord(tuple(k),tuple(elements),time.time(),'benchmark'))
             feature=tuple(map(tuple,data['feature']))
             client=FakeClient((Feature(feature,'residential',.5,15.,False),)) if traffic else None
-            if regional and traffic:
+            if regional and traffic and 'traffic_seed' not in data:
                 from custom_components.meetup.tile_grid import point_tile
                 feature_tiles={}
                 for a,b,road,speed in region['features']:
@@ -350,20 +350,31 @@ def modern(data,people,scenario=None):
                 from custom_components.meetup.pbf import PBFIndex
                 pbf_path=Path(data['cold_pbf']);pbf=PBFIndex(pbf_path,pbf_path.with_suffix('.sqlite'))
                 assert pbf.ready(),'fixture PBF index not ready'
-            engine=SearchEngine(TileProvider(disk,pbf=pbf),PreparedDisk(td),client)
+            overpass=None
+            if data.get('live_overpass'):
+                from custom_components.meetup.overpass import Budget,OverpassPool,overpass_endpoints
+                overpass=OverpassPool(overpass_endpoints(),Budget(Path(data['overpass_budget']),12,24*1024*1024))
+            engine=SearchEngine(TileProvider(disk,overpass=overpass,pbf=pbf),PreparedDisk(td),client)
+            if traffic and 'traffic_seed' in data:
+                from simulated_traffic import SimulatedTraffic
+                client=engine.client=SimulatedTraffic(engine,data['traffic_seed'])
             with MonkeyPatch.context() as patch:
                 module=load_coordinator(patch);c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
                 c._engine=engine;c._engine_lock=RLock();c._closed=False;c._generation=0
                 if regional:
                     c._engine=None
                     def build():
-                        if not data.get('cold_pbf'):engine.records={tuple(k):disk.read(tuple(k)) for k,_ in tiles}
+                        if not data.get('cold_pbf') and not data.get('live_overpass'):engine.records={tuple(k):disk.read(tuple(k)) for k,_ in tiles}
                         return engine
                     c._build=build
                 c._last_input=None;c._last_calculated=monotonic();c.data={}
                 c.count=people;c.slots=tuple(f'benchmark_{i+1}' for i in range(people))
                 c.settings=dict(movement_m=5.,max_snap=100. if regional else 20.,car_gps_recovery_m=500.,max_area=region.get('area',tile_area(key))+1e-6,
                                 optimization_tolerance=TOLERANCE,traffic_refresh_stationary=False)
+                if data.get('flight_directory'):
+                    from custom_components.meetup import flightlog
+                    directory=Path(data['flight_directory']);directory.mkdir(parents=True,exist_ok=True)
+                    patch.setattr(flightlog,'_MEDIA',directory)
                 if 'flight_limits' in data:c.settings.update(zip(('log_first_route_seconds','log_optimal_route_seconds'),data['flight_limits']))
                 async def executor(fn,*args):return fn(*args)
                 c.hass=SimpleNamespace(async_add_executor_job=executor,config=SimpleNamespace(path=lambda p:str(Path(td)/p)))
@@ -401,7 +412,7 @@ def modern(data,people,scenario=None):
                     (search.SearchEngine,'_last_resort','map_recovery'),(search,'proof','map_proof'),
                     (search,'evaluate','traffic_routing'),(search,'estimate','sensitivity')):
                     patch.setattr(owner,name,timed(getattr(owner,name),label))
-                flags=tuple(traffic and m in ('car','taxi') for m in modes)
+                flags=tuple(data.get('traffic_flags',tuple(traffic and m in ('car','taxi') for m in modes)))
                 for phase in data.get('position_phases',PHASES):
                     points=data['position_phases'][phase] if 'position_phases' in data else data['moved'] if phase=='moved' else data['starts']
                     accuracy=data.get('phase_accuracy',{}).get(phase,region.get('accuracy',[5.]*people))
@@ -421,6 +432,7 @@ def modern(data,people,scenario=None):
                                         routing_seconds=elapsed-timing.get('sensitivity',0.),sensitivity_seconds=timing.get('sensitivity',0.),proof_ready_seconds=timing.get('proof_ready_seconds',elapsed),phases={k:v for k,v in timing.items() if k!='proof_ready_seconds'},solver_work=dict(work)))
                     except Exception as exc:
                         rows.append(dict(modes=modes,traffic=traffic,phase=phase,error=repr(exc)))
+                    if data.get('flight_directory') and directory.is_dir():rows[-1]['flight_logs']=[p.name for p in sorted(directory.glob('meetup-*.json'))]
                     if data.get('audit_routes') and 'error' not in rows[-1]:
                         rows[-1].update(real_route_audit(result,positions,engine))
                     if regional and not data.get('audit_routes') and modes==('car','stationary') and not traffic and 'error' not in rows[-1]:
