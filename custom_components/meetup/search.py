@@ -570,7 +570,7 @@ class SearchEngine:
                     if recovered_traffic:meta['proof_scope']='traffic_gps_recovery_assumed'
                     if result:
                         if certified and traffic.reason not in TRAFFIC_ERRORS and traffic.reason!='time_limit' and not retained and not any(x.position_assumption_uncertain for x in sources) and not (target and target.air_fallback):mark_route(result,optimal=True,tiles=len(self.records))
-                        connected=True;traffic_missing=False;remember();hard_deadline=expansion_deadline if not cache_only else connection_deadline
+                        connected=True;traffic_missing=False;remember()
                     elif not traffic_missing and (best_route is None or best_route[9]!=frozenset(session.run.snapshot)):
                         # A confirmed traffic blockage is a new connectivity
                         # problem, not an optional optimization failure.
