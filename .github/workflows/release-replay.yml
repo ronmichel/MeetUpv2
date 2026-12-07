@@ -1,7 +1,7 @@
 name: Release failure diagnosis and replay
 on:
   push:
-    branches: [fix/recovery-status-and-deadline]
+    branches: [fix/recovery-status-and-deadline, fix/release-0.8.3]
     paths: ['scripts/oberbayern_release_failures.json', 'scripts/replay_oberbayern.py', 'custom_components/meetup/search.py', 'custom_components/meetup/snapping.py']
   workflow_dispatch:
 permissions:

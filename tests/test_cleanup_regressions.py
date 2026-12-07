@@ -353,6 +353,7 @@ def test_optional_growth_cannot_discard_valid_current_route(tmp_path,monkeypatch
     out=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),(False,False),
                          radius=10.,cache_only=True,max_area=1500.,max_extensions=1)
     assert out['route_available'] and out['estimate'] and not out['within_tolerance']
+    assert not out['position_assumption_uncertain'] and out['uncertainty_status']=='map_incomplete'
     assert out['search_pending']==(not exhausted),out
     assert out['map_deferred']==exhausted,out
     assert out['map_reason']==('area_limit_or_no_frontier' if exhausted else 'map_step_limit'),out
@@ -530,7 +531,8 @@ def test_cancel_deadline_keeps_witness(tmp_path,monkeypatch):
     monkeypatch.setattr(search,'proof',proof)
     out=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),(False,False),radius=10.)
     assert out['route_available'] and out['estimate'] and out['map_reason']=='map_time_limit'
-    assert not out['within_tolerance']
+    assert not out['within_tolerance'] and not out['position_assumption_uncertain']
+    assert out['uncertainty_status']=='map_incomplete'
 
 
 def test_sealed_foot_component_can_offer_paid_alternative():
@@ -543,3 +545,59 @@ def test_sealed_foot_component_can_offer_paid_alternative():
     assert root is not None and n.walk.edge_way[root.edge]==101
     recovered=extend_roots(src,(root,))
     assert recovered.position_assumption_uncertain and recovered.roots[-1].seconds==pytest.approx(root.meters/1.4)
+
+
+@pytest.mark.parametrize('pbf',[False,True])
+def test_connection_corridor_uses_local_pbf_budget(tmp_path,monkeypatch,pbf):
+    a=xy(0);b=destination(a,90.,32000.);c=destination(a,0.,30000.)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    for p in (a,b,c):
+        k=point_tile(p);engine.records[k]=TileRecord(k,(),time.time(),'test')
+    monkeypatch.setattr(engine.provider,'pbf_ready',lambda:pbf)
+    monkeypatch.setattr(engine,'_static',lambda *args,**kw:((),None,None))
+    calls=[];original=search.corridor
+    def corridor(points,limit=24):
+        calls.append(limit);return original(points,limit=limit)
+    monkeypatch.setattr(search,'corridor',corridor)
+    def acquire(keys,**kwargs):
+        if keys:raise search._SearchTimeout()
+        return 0,None
+    monkeypatch.setattr(engine,'_acquire',acquire)
+    out=engine.calculate(tuple(Position(p,'car',1.4,0.) for p in (a,b,c)),(False,False,False))
+    assert calls==[64 if pbf else 24]
+    assert out['map_reason']=='map_time_limit'
+
+
+def test_traffic_recovery_proof_uses_recovered_source_domain(tmp_path,monkeypatch):
+    from dataclasses import replace
+    from test_traffic import FakeClient
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a=destination(center,270.,100.);b=destination(center,90.,100.)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path),FakeClient())
+    engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{'maxspeed':'36'})])),time.time(),'test')
+    actual=engine._static
+    recovered=[]
+    def static(*args,**kw):
+        src,target,r=actual(*args,**kw)
+        assert r is not None
+        recovered[:]=[(tuple(replace(x,free_radius=900.,position_assumption_uncertain=True) for x in src),target,r)]
+        return src,target,None
+    monkeypatch.setattr(engine,'_static',static)
+    monkeypatch.setattr(engine,'_isolated_walk',lambda *args,**kw:None)
+    # Force the early island recovery only in calculate, not inside _static.
+    original=engine._static
+    def isolated_static(*args,**kw):
+        row=original(*args,**kw)
+        monkeypatch.setattr(engine,'_isolated_walk',lambda *args,**kw:(0,set(),True))
+        return row
+    monkeypatch.setattr(engine,'_static',isolated_static)
+    monkeypatch.setattr(engine,'_last_resort',lambda *args,**kw:recovered[0])
+    calls=[];actual_proof=search.proof
+    def proof(net,index,sources,target,result,coverage,domains,*args,**kw):
+        calls.append((sources,domains))
+        return actual_proof(net,index,sources,target,result,coverage,domains,*args,**kw)
+    monkeypatch.setattr(search,'proof',proof)
+    out=engine.calculate((Position(a,'car',1.4,0.),Position(b,'stationary',1.4,0.)),(True,False),
+                         radius=10.,car_recovery=0.,max_extensions=0)
+    assert out['route_available'] and out['position_assumption_uncertain'] and not out['within_tolerance'],out
+    assert len(calls)>=1 and all(src==recovered[0][0] and domains==(900.,) for src,domains in calls)
