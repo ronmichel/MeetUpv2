@@ -142,8 +142,8 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
     def checkpoint(nom,nv):
         nonlocal saved
         if nom is None:return
-        if saved is not None and saved[0] is nom and saved[1]==run.requests:return
-        saved=(nom,run.requests)
+        if saved is not None and saved[0] is nom and saved[1]==len(run.snapshot):return
+        saved=(nom,len(run.snapshot))
         incomplete=any(f and not v.complete(evidence(src,r)) for f,src,v,r in zip(flags,sources,nv,nom.routes))
         if on_validated:on_validated(TrafficResult(nom,None,None,dict(observations),nv,incomplete,'time_limit',run.requests))
         if active():record('validated_traffic_route',seconds=nom.seconds,requests=run.requests,incomplete=incomplete)
@@ -151,8 +151,9 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         nonlocal memo,timed_out
         if memo is not None and memo[0]==observations and not (arcs_of(memo[1][1])-observations.keys()):
             record('traffic_solve_cache_hit');checkpoint(memo[1][1],memo[1][3]);return memo[1]
-        lv,nv,uv=views('lower'),views('nominal'),views('upper')
+        prior_nv=None;nom=None
         while True:
+            lv,nv,uv=views('lower'),views('nominal'),views('upper')
             # When costs only increase, a static lower remains valid. Strict
             # Car parking selection additionally requires an unchanged domain.
             monotone=static.group_lower is None and all(v is None or not v.faster for v in lv)
@@ -160,19 +161,13 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
                 monotone=monotone and all(v is None or finite_domain(v) for v in nv)
             lo=static if static.group_lower is None and static_usable(lv) else None
             same=same_costs(lv,nv)
-            nom=lo if lo is not None and same else static if static_usable(nv) else route(nv,group_tolerance=0. if same and not monotone else tolerance)
+            if prior_nv is None or not same_costs(prior_nv,nv) or nom is not None and nom.group_lower is not None and same and not monotone:
+                nom=lo if lo is not None and same else static if static_usable(nv) else route(nv,group_tolerance=0. if same and not monotone else tolerance)
             if lo is None and nom is not None and nom.group_lower is None and same:lo=nom
             unseen=arcs_of(nom)-observations.keys()
             if not unseen:break
             # Match every used or required stop arc before accepting a witness.
-            observe(unseen)
-            lv,new_nv,uv=views('lower'),views('nominal'),views('upper')
-            if same_costs(nv,new_nv):
-                nv=new_nv
-                # The optimistic model may still have changed.
-                lo=None;monotone=False
-                break
-            nv=new_nv
+            prior_nv=nv;observe(unseen)
         checkpoint(nom,nv)
         up=None
         try:

@@ -221,7 +221,7 @@ def test_car_recovers_existing_snap_after_directed_pocket_failure(tmp_path,fixed
     assert features[1]['properties']['mode']=='car'
 
 
-def test_car_recovery_does_not_create_route_across_isolated_networks(tmp_path):
+def test_car_recovery_across_sealed_islands_is_explicit_uncertain_assumption(tmp_path):
     from custom_components.meetup.tile_grid import tile_area
     key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
     a=destination(center,270.,700.);b=destination(a,0.,40.)
@@ -231,7 +231,10 @@ def test_car_recovery_does_not_create_route_across_isolated_networks(tmp_path):
     engine.records[key]=TileRecord(key,tuple(raw),time.time(),'test')
     out=engine.calculate((Position(a,'car',1.4,12.),Position(c,'stationary',1.4,0.)),(False,False),
                          radius=100.,max_area=tile_area(key),cache_only=True)
-    assert not out['route_available'] and not out.get('within_tolerance')
+    assert out['route_available'] and out['position_assumption_uncertain'] and out['estimate'],out
+    assert not out.get('within_tolerance') and out['snap_recovered']==[0]
+    assert out['paths'][0]['features'][0]['properties']['mode']=='gps'
+    assert not any(f['properties']['mode']=='car' for f in out['paths'][0]['features'])
 
 
 def test_failed_snap_only_checks_its_own_coverage(tmp_path,monkeypatch):
