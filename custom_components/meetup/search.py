@@ -108,16 +108,21 @@ class SearchEngine:
         mark('graph_activation')
         guard=ConnectorGuard(network,self.guard if previous is not None else None)
         self._invalidate_graph_memos();self.key=key;self.network=network;self.guard=guard;self.open_index=OpenIndex.build(network,Coverage(frozenset(self.records)),previous);self._prepared_dirty=dirty;self._compiled_records={k:r.fingerprint for k,r in self.records.items()}
-    def _isolated_walk(self,sources,target,coverage,cancel):
+    def _isolated_walk(self,sources,target,coverage,cancel,radius):
         # A bounded, undirected walk/car superset. Only a fully explored,
         # sealed component disjoint from another root group can skip solve().
-        n=self.network;graphs={'walk':n.walk,'car':n.car}
+        n=self.network
+        if not n.clean:return None
+        graphs={'walk':n.walk,'car':n.car}
         groups=[s.roots for s in sources]+([target.attachments] if target else [])
         entries=[{(a.graph,v) for a in roots for v in graphs[a.graph].endpoints(a.edge)} for roots in groups]
         if len(entries)<2 or not all(entries):return None
         opened={'walk':set(self.open_index.walk),'car':set(self.open_index.car)}
         mixed=any(s.mode!='walking' for s in sources)
         for i,roots in enumerate(entries):
+            src=sources[i] if i<len(sources) else target
+            domain=max(radius,max(a.meters for a in groups[i]),src.free_radius if i<len(sources) else target.radius)
+            if coverage.clearance(src.point)<=domain+SAFETY:continue
             stack=list(roots);seen=set()
             while stack and len(seen)<=2048:
                 if cancel:cancel()
@@ -175,7 +180,7 @@ class SearchEngine:
         failed={}
         def route():
             failed.clear()
-            isolated=self._isolated_walk(sources,target,coverage,cancel)
+            isolated=self._isolated_walk(sources,target,coverage,cancel,radius)
             if isolated is not None:
                 if target and isolated[0]<len(sources):failed[isolated[0]]=set()
                 return None
@@ -226,7 +231,7 @@ class SearchEngine:
         mark('map_recovery')
         for _ in range(8):
             if monotonic()>=deadline:return sources,target,None
-            island=self._isolated_walk(sources,target,coverage,cancel)
+            island=self._isolated_walk(sources,target,coverage,cancel,radius)
             isolated=island[0] if island is not None else None
             result=None if island is not None else solve(self.network,sources,target,cancel=cancel,coverage=coverage,_failed_car=failed)
             if result is not None:break
@@ -387,7 +392,7 @@ class SearchEngine:
                 deadline=connection_deadline if connecting else expansion_deadline
                 budget=connecting or remaining>0
                 memory_ok=len(self.records)<connection_tiles and sum(len(r.elements) for r in self.records.values())<connection_elements
-                if result is None and sources and self._isolated_walk(sources,target,coverage,cancel) is not None:
+                if result is None and sources and self._isolated_walk(sources,target,coverage,cancel,radius) is not None:
                     sources,target,result=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline)
                     if result is not None:
                         retained=True;pending=False;optional_stop=True;reason='retained_route';meta=fallback_meta.copy()
