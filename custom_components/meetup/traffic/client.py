@@ -12,6 +12,7 @@ from datetime import datetime,timezone,date,timedelta
 import re,json
 from . import mvt,png
 from ..overpass import FetchDeferred,retry_after
+from ..flightlog import record,traced,error_code
 from ..tiles import atomic_write,canonical
 
 ATTRIBUTES='tags(road_category,road_subcategory,relative_speed,absolute_speed,road_closure)'
@@ -94,9 +95,12 @@ class TrafficClient:
         return tile.expires>now and tile.created+self.ttl>now and (self.strategy not in ('vector','raster') or key[0]==self.strategy)
     def begin(self):
         with self.lock:return Run(self)
+    @traced('traffic_fetch')
     def fetch(self,run,kind,tile,*,timeout=8.,cache_only=False):
+        record('traffic_fetch_start',kind_name=kind,tile=tile,cache_only=cache_only)
         if self._closed:raise FetchDeferred('client_closed')
-        if (kind,tile) in run.snapshot:return run.get(kind,tile)
+        if (kind,tile) in run.snapshot:
+            record('traffic_cache_hit',kind_name=kind,tile=tile,cache='snapshot');return run.get(kind,tile)
         if self.strategy in ('vector','raster') and kind!=self.strategy:raise FetchDeferred('traffic_strategy')
         start=monotonic()
         if cache_only:raise FetchDeferred('cache_only')
@@ -112,12 +116,12 @@ class TrafficClient:
             if self._closed:raise FetchDeferred('client_closed')
             entry=self.cache.get((kind,tile))
             if entry is not None and entry.created>=run.started and self.valid((kind,tile),entry,monotonic()):
-                run.snapshot[kind,tile]=entry;return entry.payload
+                record('traffic_cache_hit',kind_name=kind,tile=tile,cache='shared');run.snapshot[kind,tile]=entry;return entry.payload
             if not self.key:raise FetchDeferred('no_api_key')
             if account.disabled:raise FetchDeferred('auth_disabled')
             if monotonic()<account.backoff:raise FetchDeferred('backoff')
             account.reserve(kind);run.requests+=1
-        limit=8*1024*1024
+        limit=8*1024*1024;started=monotonic();raw=None;ttl=None;status=None;outcome='cancelled'
         try:
             z,x,y=tile;params={'apiVersion':'2'}
             if kind=='vector':params['attributes']=ATTRIBUTES
@@ -126,7 +130,7 @@ class TrafficClient:
             url=f'https://api.tomtom.com/maps/orbis/traffic/flow/{kind}/tile/{z}/{x}/{y}?'+urlencode(params)
             req=Request(url,headers={'TomTom-Api-Key':self.key,'User-Agent':'MeetUpv2/0.1'})
             with account.opener.open(req,timeout=timeout) as response:
-                raw=response.read(limit+1);control=response.headers.get('Cache-Control','').lower();age=response.headers.get('Age','0')
+                status=getattr(response,'status',200);raw=response.read(limit+1);control=response.headers.get('Cache-Control','').lower();age=response.headers.get('Age','0')
             if len(raw)>limit:raise FetchDeferred('download_budget')
             if 'no-store' in control or 'no-cache' in control:raise FetchDeferred('cache_not_permitted')
             match=re.search(r'(?:^|[, ])max-age=(\d+)',control);ttl=min(300,int(match[1])) if match else 300
@@ -137,12 +141,14 @@ class TrafficClient:
             with self.lock:
                 run.snapshot[kind,tile]=entry;self.cache[kind,tile]=entry
                 while len(self.cache)>self.cache_limit:self.cache.pop(min(self.cache,key=lambda k:self.cache[k].expires))
-            return payload
+            outcome='ok';return payload
         except HTTPError as exc:
+            status=exc.code;outcome='http_'+str(exc.code)
             with self.lock:
                 if exc.code in (401,403):account.disabled=True
                 account.backoff=monotonic()+retry_after((exc.headers or {}).get('Retry-After'),300 if exc.code==429 else 60)
             exc.close();raise FetchDeferred('http_'+str(exc.code)) from None
-        except FetchDeferred:raise
-        except (ValueError,TypeError,IndexError):raise FetchDeferred('invalid_traffic_payload') from None
-        except OSError:raise FetchDeferred('fetch_error') from None
+        except FetchDeferred as exc:outcome=error_code(exc);raise
+        except (ValueError,TypeError,IndexError):outcome='invalid_traffic_payload';raise FetchDeferred('invalid_traffic_payload') from None
+        except OSError:outcome='fetch_error';raise FetchDeferred('fetch_error') from None
+        finally:record('traffic_request',kind_name=kind,tile=tile,status=status,bytes=len(raw) if raw is not None else 0,ttl=ttl,outcome=outcome,duration_seconds=monotonic()-started)

@@ -7,12 +7,12 @@ from custom_components.meetup.diagnostics import safe_result,async_get_config_en
 def test_diagnostics_allowlist_never_exports_sensitive_fields():
     secret='https://private.example/?key=secret-test-token'
     raw=dict(status='estimate',traffic_reason=secret,map_reason='overpass_unavailable',travel_seconds=12.3,latitude=48.,longitude=11.,individual_seconds=[4.,12.3],paths=[secret],source_points=[(48.,11.)],source_entity_id='person.private',gps_stale_sources=['person.private'],map_issues=[secret],lower_bound_seconds=float('inf'),estimate=True,conditional_gap_seconds=2.,unexpected=secret)
-    settings=dict(source_count=2,traffic_strategy='vector',tomtom_key=secret,pbf_path='/private/test.pbf',overpass_url=secret,sources=['person.private'],pbf_index_dir='/private')
+    settings=dict(source_count=2,log_first_route_seconds=15,log_optimal_route_seconds=45,traffic_strategy='vector',tomtom_key=secret,pbf_path='/private/test.pbf',overpass_url=secret,sources=['person.private'],pbf_index_dir='/private')
     entry=SimpleNamespace(runtime_data=SimpleNamespace(settings=settings,data=raw))
     report=asyncio.run(async_get_config_entry_diagnostics(None,entry))
     assert report['pbf_status']=='pending'
     assert report['result']==dict(status='estimate',map_reason='overpass_unavailable',travel_seconds=12.3,individual_seconds=[4.,12.3],estimate=True,conditional_gap_seconds=2.)
-    assert report['configuration']==dict(source_count=2,traffic_strategy='vector',local_pbf_configured=True,traffic_key_configured=True)
+    assert report['configuration']==dict(source_count=2,log_first_route_seconds=15,log_optimal_route_seconds=45,traffic_strategy='vector',local_pbf_configured=True,traffic_key_configured=True)
     text=json.dumps(report,allow_nan=False)
     for value in (secret,'person.private','/private','latitude','longitude','source_points'):assert value not in text
     assert safe_result({'status':secret,'travel_seconds':secret,'individual_seconds':[secret],'route_available':'yes'})=={}

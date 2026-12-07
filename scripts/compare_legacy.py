@@ -364,6 +364,7 @@ def modern(data,people,scenario=None):
                 c.count=people;c.slots=tuple(f'benchmark_{i+1}' for i in range(people))
                 c.settings=dict(movement_m=5.,max_snap=100. if regional else 20.,car_gps_recovery_m=500.,max_area=region.get('area',tile_area(key))+1e-6,
                                 optimization_tolerance=TOLERANCE,traffic_refresh_stationary=False)
+                if 'flight_limits' in data:c.settings.update(zip(('log_first_route_seconds','log_optimal_route_seconds'),data['flight_limits']))
                 async def executor(fn,*args):return fn(*args)
                 c.hass=SimpleNamespace(async_add_executor_job=executor,config=SimpleNamespace(path=lambda p:str(Path(td)/p)))
                 from custom_components.meetup import solver,search,uncertainty
@@ -390,6 +391,7 @@ def modern(data,people,scenario=None):
                     def run(*args,**kwargs):
                         nonlocal phase_name
                         old=phase_name;phase_name=name;start=time.perf_counter()
+                        if name=='sensitivity':timing.setdefault('proof_ready_seconds',start-before)
                         try:return fn(*args,**kwargs)
                         finally:
                             timing[name]=timing.get(name,0.)+time.perf_counter()-start;phase_name=old

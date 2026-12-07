@@ -8,6 +8,7 @@ from ..solver import solve,continuous_relaxation
 from ..csr_graph import FWD,GPS,ROADS,STOP
 from ..snapping import Attachment,snap_rank
 from ..tile_grid import distance
+from ..flightlog import active,record,traced
 
 
 class TrafficTimeLimit(RuntimeError):pass
@@ -54,6 +55,7 @@ def verified_route(network,result,nominal,pessimistic):
         for v,u,r in zip(nominal,pessimistic,result.routes))
 
 
+@traced('traffic_eval',lambda r:dict(lower=r.lower.seconds if r.lower else None,nominal=r.nominal.seconds if r.nominal else None,upper=r.upper.seconds if r.upper else None,observed_arcs=len(r.observations),reason=r.reason,incomplete=r.incomplete,requests=r.requests))
 def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_only=False,cancel=None,max_requests=20,time_budget=15.,session=None,coverage=None):
     if len(flags)!=len(sources):raise ValueError('traffic/source dimension')
     session=session or TrafficSession(client.begin())
@@ -138,7 +140,8 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         return result
     def solve_views():
         nonlocal memo,timed_out
-        if memo is not None and memo[0]==observations:return memo[1]
+        if memo is not None and memo[0]==observations:
+            record('traffic_solve_cache_hit');return memo[1]
         lv,nv,uv=views('lower'),views('nominal'),views('upper')
         # When costs only increase, a static lower remains valid. Strict
         # Car parking selection additionally requires an unchanged domain.
@@ -238,6 +241,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         if lower is not None and session.remaining(time_budget)<=0:reason='time_limit';break
         observe(arcs_of(lower or static)-observations.keys())
         lower,nominal,upper,nominal_views=solve_views()
+        if active():record('traffic_iteration',observed_arcs=len(observations),lower=lower.seconds if lower else None,nominal=nominal.seconds if nominal else None,upper=upper.seconds if upper else None,requests=run.requests)
         if timed_out:break
         if lower is None:reason='traffic_no_route';break
         new_arcs=arcs_of(lower,nominal)-observations.keys()

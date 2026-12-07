@@ -28,6 +28,7 @@ def schema(defaults=None,*,setup=True):
         opt('max_area',600):box(1,4096,'any'),
         opt('refresh_seconds',15):box(5,3600),
         opt('max_gps_age_seconds',0):box(0,86400),
+        opt('log_first_route_seconds',15):box(0,3600),opt('log_optimal_route_seconds',45):box(0,3600),
         opt('movement_m',5):box(0,100,'any'),
         opt('pbf_path',''):str,opt('pbf_index_dir',''):str,
         opt('cache_days',7):box(1,90),

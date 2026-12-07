@@ -1,4 +1,5 @@
 """Home Assistant lifecycle; a frozen input snapshot crosses the executor boundary."""
+from asyncio import CancelledError
 from datetime import timedelta,datetime,timezone
 from pathlib import Path
 from threading import Event,RLock
@@ -18,6 +19,8 @@ from .pbf import PBFIndex
 from .overpass import Budget,OverpassPool,overpass_endpoints
 from .traffic.client import TrafficClient
 from .search import SearchEngine
+from .flightlog import run_recorded,capture_inputs
+from .diagnostics import pbf_status,_SETTINGS
 
 _LOGGER=logging.getLogger(__name__)
 
@@ -66,7 +69,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if int(suffix)>self.count and hidden is None:registry.async_update_entity(entry.entity_id,hidden_by=er.RegistryEntryHider.INTEGRATION)
             elif int(suffix)<=self.count and hidden==er.RegistryEntryHider.INTEGRATION:registry.async_update_entity(entry.entity_id,hidden_by=None)
     async def recalculate(self,clear=False):
-        self.cancel();self._last_input=None
+        self.cancel();self._last_input=None;self._manual_generation=self._generation
         if clear:
             def purge():
                 with self._engine_lock:
@@ -153,9 +156,18 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 return pending_data()
             self._engine=engine
         engine=self._engine
+        manual=getattr(self,'_manual_generation',None)==generation
+        self._manual_generation=None
         def calculate(snapshot,cache_only,traffic_cache_only=False):
             with self._engine_lock:
-                return engine.calculate(*snapshot,radius=float(self.settings.get('max_snap',100)),car_recovery=float(self.settings.get('car_gps_recovery_m',500)),target_recovery=float(self.settings.get('target_recovery_m',500)),max_area=float(self.settings.get('max_area',600)),tolerance=float(self.settings.get('optimization_tolerance',10)),cache_only=cache_only,cancel=check,source_ids=source_ids,traffic_cache_only=traffic_cache_only)
+                limits=(float(self.settings.get('log_first_route_seconds',15)),float(self.settings.get('log_optimal_route_seconds',45)))
+                if not hasattr(self,'_flight_state'):self._flight_state={}
+                def inputs():return capture_inputs(engine,self.settings,source_ids,snapshot,cache_only,traffic_cache_only)
+                identity=(snapshot,source_ids,cache_only,traffic_cache_only,tuple((k,v) for k,v in sorted(self.settings.items()) if k in _SETTINGS or k=='traffic_strategy'))
+                return run_recorded(lambda:Path(self.hass.config.path('meetup/logs')),engine.calculate,*snapshot,limits=limits,inputs=inputs,
+                    secret=self.settings.get('tomtom_key',''),state=self._flight_state,identity=identity,manual=manual,
+                    same_inputs=lambda a,b:a[1:]==b[1:] and not self.changed(a[0],b[0]),
+                    details=lambda:dict(pbf_status=pbf_status(engine,bool(self.settings.get('pbf_path'))),cached_tiles_at_end=sum(1 for _ in engine.provider.disk.root.glob('*.json.gz'))),radius=float(self.settings.get('max_snap',100)),car_recovery=float(self.settings.get('car_gps_recovery_m',500)),target_recovery=float(self.settings.get('target_recovery_m',500)),max_area=float(self.settings.get('max_area',600)),tolerance=float(self.settings.get('optimization_tolerance',10)),cache_only=cache_only,cancel=check,source_ids=source_ids,traffic_cache_only=traffic_cache_only)
         try:
             stationary=self._last_input is not None and not self.changed(self._last_input,snap)
             pause=not self.settings.get('traffic_refresh_stationary',False)
@@ -200,6 +212,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             result['traffic_enabled']=list(snap[1]);result['gps_accuracy_m']=[p.accuracy for p in snap[0]]
             result['position_quality']=['unknown' if p.accuracy is None else 'good' if p.accurate else 'low' for p in snap[0]]
             return schedule(result,[p.stationary for p in snap[0]],self.data)
+        except CancelledError:event.set();raise
         except SearchSuperseded:return self.data if generation!=self._generation and self.data else pending_data()
         except (OSError,ValueError) as exc:raise UpdateFailed(type(exc).__name__) from None
     async def update_slot(self,key,i,value):

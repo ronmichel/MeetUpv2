@@ -7,6 +7,7 @@ from .tile_grid import destination,distance,SAFETY
 from .snapping import make_source,SnapError,safe_walk,safe_stops
 from .zone_approach import Target,prepare_target,walking_field,EXACT_METERS
 from .solver import solve,fixed_car_batch,fixed_taxi_batch,_simple_free,_simple_free_eligible
+from .flightlog import traced
 
 
 class SensitivityBudgetExceeded(RuntimeError):pass
@@ -33,6 +34,7 @@ def exact_target(network,guard,p,cancel=None):
     return Target(p,0.,walk,car,meeting_only=True)
 
 
+@traced('sensitivity',lambda data:dict(data))
 def estimate(network,guard,coverage,sources,accuracy,target,result,*,radius,car_recovery,cost_views=None,cancel=None,time_budget=.5,clock=monotonic,target_accuracy=0.,center_slack=0.,optimum=None):
     if len(accuracy)!=len(sources) or any(a is None or not isfinite(a) or a<0 for a in tuple(accuracy)+((target_accuracy,) if target is not None else ())):return unavailable('accuracy_unknown')
     deadline=clock()+time_budget;calls=0;fixed_estimate=None

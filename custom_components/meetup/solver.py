@@ -18,6 +18,7 @@ from .csr_graph import FWD,BWD,STOP,UNRESTRICTED,row
 from .traffic.matching import interval_cost
 from .zone_approach import TargetSnap,walking_field
 from .bounds import speed_caps,attachment_pair_lower,domain_distance
+from .flightlog import traced,route_summary
 
 EPS=1e-8
 ACCESS,RIDE,EGRESS=0,1,2
@@ -432,6 +433,7 @@ def _boarding_exceptions(network):
 
 
 
+@traced('simple_free',route_summary)
 def _simple_free(network,sources,views,proof_index,cancel,reuse,*,field_cache=None,values_only=False,upper=inf):
     """Exact independent node fields on unrestricted, stoppable road graphs.
 
@@ -648,6 +650,7 @@ def _simple_free_eligible(network,sources,views):
     return allowed and (len(modes)==1 or w.osm_id==c.osm_id and w.edge_u==c.edge_u and w.edge_v==c.edge_v)
 
 
+@traced('solve',route_summary)
 def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=True,geometric=True,use_potential=None,_prepared=None,coverage=None,parking_reference=None,_weights=None,group_tolerance=0.,_overlay=None,proof_index=None,_proof_boarding=False,max_seconds=inf,reuse=True,_failed_car=None):
     """Exact on the compiled finite transfer topology; no geographic claim."""
     if not sources:raise ValueError('no mobile sources')
@@ -1184,6 +1187,7 @@ class _CarReverse:
                           for root,direct,choices in group),default=inf) for group in roots)
 
 
+@traced('fixed_car_batch',route_summary)
 def fixed_car_batch(network,sources,target,view=None,cancel=None):
     """Reuse exact target-only Car suffixes when the selected stops agree."""
     if not sources:return ()
@@ -1226,6 +1230,7 @@ def fixed_car_batch(network,sources,target,view=None,cancel=None):
     return tuple(out)
 
 
+@traced('fixed_taxi_batch',route_summary)
 def fixed_taxi_batch(network,sources,target,view=None,cancel=None):
     """One exact reverse traversal of ACCESS/RIDE/EGRESS for all GPS roots.
 

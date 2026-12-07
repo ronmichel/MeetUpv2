@@ -65,6 +65,10 @@ Choose two to four active participants with `number.meetup_coordinate_source_cou
 
 Install via HACS as a custom repository (`https://github.com/ronmichel/MeetUpv2`, category Integration), or copy `custom_components/meetup` to your Home Assistant configuration directory and restart. Add MeetUp v2 under Devices & services. Do not install legacy MeetUp and v2 together: both use the same domain. Local branding is supplied for HA 2026.3 and newer; HACS frontend versions using the old brand CDN may still show a placeholder.
 
+### Local flight recorder
+
+The optional local recorder keeps up to 2,000 events in RAM per calculation. Set first-route and certified-route log thresholds (default 15/45 seconds, 0 disables each trigger). Slow or missing routes and uncertified results write a single report to `/media/meetup/logs/` (fallback `/config/meetup/logs/`), retaining 25 files. Similar automatic failures are throttled for 300 seconds; manual recalculate bypasses throttling, not disabled triggers. Logs contain private coordinates and entity IDs; review before sharing. Raw HTTP headers, URLs, credentials and arbitrary exception messages are excluded. Both thresholds at zero disable collection. Phase timings include nested calls and therefore are not additive. The initial loaded-tile fingerprints and subsequent acquisition events identify the map snapshot; the disk-cache count is collected only when a report is written. Snap candidate lists are bounded and include their total counts. Old local slow-log files may be deleted manually.
+
 Use the Home Assistant integration's Download diagnostics action for the separate, allowlisted snapshot of non-secret settings, status, bounds and performance counters. Review diagnostic data before sharing; aggregate travel times and map area are still personal usage information. No raw configuration or complete coordinator result is exported.
 
 Maintainers: configure GitHub repository topics (`home-assistant`, `hacs`, `custom-integration`) in the About settings. Full HACS validation runs on `main` before a new release. Branch CI checks the actual license file rather than the default-branch GitHub license metadata.
