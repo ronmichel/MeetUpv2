@@ -154,3 +154,26 @@ def test_unknown_provider_error_text_redacted():
     assert f.error_code('permission denied: private-password')=='[redacted]'
     assert f.error_code('incomplete_extract')=='incomplete_extract'
     assert f.error_code('http_503')=='http_503'
+
+
+def test_map_proof_trace_contains_actual_bounds(tmp_path,clock):
+    from test_core import xy,osm,src
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.bounds import OpenIndex,proof,snap_metadata
+    from custom_components.meetup.tile_grid import Coverage,point_tile
+    from custom_components.meetup.solver import solve
+    a,b=xy(0),xy(100)
+    n=compile_network(osm([a,b],[((1,2),{})]))
+    sources=(src(n,a,'walking'),src(n,b,'walking'))
+    result=solve(n,sources)
+    coverage=Coverage(frozenset((point_tile(a),point_tile(b))))
+    index=OpenIndex.build(n,coverage)
+    def calculate():
+        snap_metadata(n,index,sources,None,result,coverage,(10.,10.))
+        proof(n,index,sources,None,result,coverage,(10.,10.),1.)
+        return dict(route_available=True,within_tolerance=False)
+    run(tmp_path,calculate)
+    report=reports(tmp_path)[0]
+    events=[e for e in report['timeline'] if e['kind']=='map_proof']
+    assert len(events)==1
+    assert 'conditional_lower_seconds' in events[0] and 'conditional_gap_seconds' in events[0] and 'outside_lower_seconds' in events[0]

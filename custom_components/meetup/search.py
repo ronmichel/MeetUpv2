@@ -531,7 +531,9 @@ class SearchEngine:
                         trials=(changed,) if changed and traffic.nominal is None else tuple((i,) for i in changed)
                         for trial in trials:
                             candidate=tuple(recovered[i] if i in trial else src for i,src in enumerate(sources))
-                            try:alternative=solve(self.network,candidate,target,cancel=cancel if traffic.nominal is None else lambda:session.check(cancel),coverage=coverage)
+                            try:
+                                with session.evaluation():
+                                    alternative=solve(self.network,candidate,target,cancel=cancel if traffic.nominal is None else lambda:session.check(cancel),coverage=coverage)
                             except TrafficTimeLimit:
                                 if traffic.reason!='local_within_tolerance':traffic=replace(traffic,reason='time_limit')
                                 break

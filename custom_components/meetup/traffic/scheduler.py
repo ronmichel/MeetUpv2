@@ -1,4 +1,5 @@
 """Shared lazy lower/nominal/upper witness scheduler for Car and Taxi."""
+from contextlib import contextmanager
 from dataclasses import dataclass,field,replace
 from math import inf,isfinite
 from time import monotonic
@@ -35,9 +36,11 @@ class TrafficSession:
     exhausted:set=field(default_factory=set)
     preferred:set=field(default_factory=set)
     prefetched:bool=False
-    started:float|None=None
     failure:str|None=None
     fetch_seconds:float=0.
+    eval_seconds:float=0.
+    _eval_started:float|None=None
+    _eval_fetch_start:float=0.
 
     def fetch_remaining(self,time_budget=15.):return time_budget-self.fetch_seconds
 
@@ -48,8 +51,18 @@ class TrafficSession:
         try:return client.fetch(self.run,kind,key,timeout=min(8.,remaining),cache_only=cache_only)
         finally:self.fetch_seconds+=max(0.,monotonic()-start)
 
-    def remaining(self,time_budget=15.):
-        return time_budget if self.started is None else time_budget-(monotonic()-self.started-self.fetch_seconds)
+    def elapsed(self):
+        current=0. if self._eval_started is None else max(0.,monotonic()-self._eval_started-(self.fetch_seconds-self._eval_fetch_start))
+        return self.eval_seconds+current
+
+    @contextmanager
+    def evaluation(self):
+        self._eval_started=monotonic();self._eval_fetch_start=self.fetch_seconds
+        try:yield
+        finally:
+            self.eval_seconds=self.elapsed();self._eval_started=None
+
+    def remaining(self,time_budget=15.):return time_budget-self.elapsed()
 
     def check(self,cancel=None,time_budget=15.):
         if cancel:cancel()
@@ -100,10 +113,14 @@ def revalidate_witness(network,sources,target,flags,traffic,session,client,snaps
 
 @traced('traffic_eval',lambda r:dict(lower=r.lower.seconds if r.lower else None,nominal=r.nominal.seconds if r.nominal else None,upper=r.upper.seconds if r.upper else None,observed_arcs=len(r.observations),reason=r.reason,incomplete=r.incomplete,requests=r.requests))
 def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_only=False,cancel=None,max_requests=20,time_budget=15.,session=None,coverage=None,on_validated=None):
-    if len(flags)!=len(sources):raise ValueError('traffic/source dimension')
     session=session or TrafficSession(client.begin())
+    with session.evaluation():
+        return _evaluate(network,sources,target,flags,client,static,tolerance,cache_only,cancel,max_requests,time_budget,session,coverage,on_validated)
+
+
+def _evaluate(network,sources,target,flags,client,static,tolerance,cache_only,cancel,max_requests,time_budget,session,coverage,on_validated):
+    if len(flags)!=len(sources):raise ValueError('traffic/source dimension')
     run=session.run
-    if session.started is None:session.started=monotonic()
     timed_out=False
     def check():session.check(cancel,time_budget)
     # Arc IDs are generation-local. Rematch the pinned tile payloads after
@@ -373,7 +390,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         required={k for a in used for k in matcher.tiles(a)}
         missing=sum(run.get('vector',k) is None and run.get('raster',k) is None for k in required)
         now=monotonic();expired=sum(getattr(t,'expires',inf)<=now for t in run.snapshot.values())
-        record('traffic_cache_end',pinned=len(run.snapshot),expired_but_pinned=expired,required=len(required),missing=missing,fetch_seconds=session.fetch_seconds,requests=run.requests)
+        record('traffic_cache_end',pinned=len(run.snapshot),expired_but_pinned=expired,required=len(required),missing=missing,fetch_seconds=session.fetch_seconds,eval_seconds=session.elapsed(),requests=run.requests)
     return TrafficResult(nominal,lower,upper,observations,nominal_views,incomplete,reason,run.requests,alternative_gap)
 
 

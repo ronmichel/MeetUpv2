@@ -236,7 +236,6 @@ def outside_for_result(meta,result):
     return inf if meta.get('outside_infinite') else meta.get('outside_lower_seconds') or 0.
 
 
-@traced('map_proof',lambda data:{k:v for k,v in data.items() if k not in ('frontier_scores','frontier_hints','target_frontier','target_frontier_tiles')})
 def snap_metadata(network,index,sources,target,result,coverage,radii):
     fixed=target is not None;sealed=snap_covered(network,index,sources,target,coverage,radii)
     target_frontier=();target_tiles=()
@@ -253,6 +252,7 @@ def snap_metadata(network,index,sources,target,result,coverage,radii):
     return dict(snap_covered=sealed,target_snap_sealed=target_sealed,target_frontier=target_frontier,target_frontier_tiles=target_tiles)
 
 
+@traced('map_proof',lambda data:{k:v for k,v in data.items() if k not in ('frontier_scores','frontier_hints','target_frontier','target_frontier_tiles')})
 def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=None,*,continuous=None):
     fixed=target is not None;static_proof=continuous is None
     free=tuple(r if s.mode=='car' else 0. for s,r in zip(sources,radii))

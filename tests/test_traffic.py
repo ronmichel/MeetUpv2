@@ -777,19 +777,23 @@ def test_fetch_budget_independent_of_solver_and_pinned_snapshot(monkeypatch):
     from custom_components.meetup.traffic import scheduler
     clock=[100.]
     monkeypatch.setattr(scheduler,'monotonic',lambda:clock[0])
-    client=FakeClient();session=scheduler.TrafficSession(client.begin(),started=100.)
+    client=FakeClient();session=scheduler.TrafficSession(client.begin())
     original=client.fetch
     def fetch(*args,**kwargs):
         clock[0]+=2.
         return original(*args,**kwargs)
     client.fetch=fetch
-    clock[0]+=25.
-    assert session.remaining()<=0 and session.fetch_remaining()==15.
-    session.fetch(client,'vector',(13,1,1))
-    assert session.fetch_remaining()==13. and session.remaining()==-10.
+    with session.evaluation():
+        clock[0]+=25.
+        assert session.remaining()<=0 and session.fetch_remaining()==15.
+        session.fetch(client,'vector',(13,1,1))
+        assert session.fetch_remaining()==13. and session.remaining()==-10.
     clock[0]+=61.
     assert session.run.get('vector',(13,1,1))==()
-    assert session.fetch_remaining()==13.
+    assert session.fetch_remaining()==13. and session.remaining()==-10.
+    with session.evaluation():
+        clock[0]+=2.
+    assert session.remaining()==-12.
 
 
 def test_ambiguous_closure_diagnostics_distinguish_speed_features():
@@ -820,3 +824,44 @@ def test_witness_batch_fetches_all_needed_tiles_before_proof(monkeypatch):
     out=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01)
     assert out.requests==11 and not out.incomplete
     assert out.nominal.seconds==pytest.approx(20.) and out.reason=='local_within_tolerance'
+
+
+def test_traffic_proof_budget_excludes_time_between_graph_generations(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    clock=[100.]
+    monkeypatch.setattr(scheduler,'monotonic',lambda:clock[0])
+    client=FakeClient();session=scheduler.TrafficSession(client.begin())
+    original=scheduler.solve;roles=[]
+    def measured(*args,**kwargs):
+        role=kwargs['cost_views'][0].kind;roles.append(role)
+        kwargs['cancel']()
+        clock[0]+=1.
+        return original(*args,**kwargs)
+    monkeypatch.setattr(scheduler,'solve',measured)
+    monkeypatch.setattr(Matcher,'observe',lambda *args:Observation('unknown',1.,2.,inf))
+    for i in range(2):
+        a,b=xy(0),xy(100+i*10)
+        n=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
+        starts=(src(n,a,'car'),);goal=prepare_target(n,ConnectorGuard(n),b,1.)
+        static=solve(n,starts,goal);prior=session.eval_seconds
+        roles.clear()
+        out=evaluate(n,starts,goal,[True],client,static=static,session=session,tolerance=.01)
+        assert out.nominal and 'upper' in roles and out.reason!='time_limit'
+        assert session.eval_seconds>prior and session._eval_started is None
+        remaining=session.remaining()
+        clock[0]+=60.  # OSM acquisition / compilation between evaluations
+        assert session.remaining()==remaining
+    assert session.run is client.run and session.run.requests>0
+
+
+def test_evaluation_clock_closes_on_exception(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    clock=[0.]
+    monkeypatch.setattr(scheduler,'monotonic',lambda:clock[0])
+    session=scheduler.TrafficSession(FakeRun())
+    with pytest.raises(InterruptedError):
+        with session.evaluation():
+            clock[0]+=3.
+            raise InterruptedError
+    clock[0]+=100.
+    assert session.eval_seconds==3. and session.remaining()==12.
