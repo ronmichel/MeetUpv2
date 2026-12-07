@@ -1,175 +1,61 @@
-"""Replay the exact GPS inputs of failed Oberbayern scenarios on the same PBF."""
-import argparse
+"""Replay historical GPS failures and saved random-run cases with reproducible traffic."""
+import argparse,json,random
 from collections import Counter
-import json
 from pathlib import Path
-from time import monotonic
 from unittest.mock import patch
-from cleanup_ablation import bench,compile_network
-from custom_components.meetup import search
+from cleanup_ablation import bench
 from custom_components.meetup.pbf import PBFIndex
-from custom_components.meetup.csr_graph import GPS,BARRIERS
-from custom_components.meetup.connector import ConnectorGuard
-from custom_components.meetup.snapping import safe_walk,safe_stops
-from custom_components.meetup.tile_grid import Coverage,point_tile,tile_bbox
+from custom_components.meetup.tile_grid import point_tile
 
 
-def local_snap_evidence(index,p,mode):
-    keys=frozenset((point_tile(p),));keys|=Coverage(keys).frontier()
-    raw={};missing=[]
-    for k in sorted(keys):
-        box=tile_bbox(k)
-        if not index.covers(box):
-            missing.append((k,'polygon'));continue
-        try:part=index.tile(box,build=False)
-        except (OSError,ValueError) as e:
-            missing.append((k,str(e)));continue
-        raw.update(((e['type'],e['id']),e) for e in part)
-    n=compile_network(raw.values());g=ConnectorGuard(n);c=n.car
-    def describe(h,graph):
-        if h is None:return None
-        row=dict(meters=h[3],way=graph.edge_way[h[0]],point=h[2],fraction=h[1])
-        if graph is c:
-            comp=c.gps_components[c.edge_u[h[0]]]
-            row.update(component=comp,component_length=c.component_lengths[comp] if comp>=0 else None)
-        else:
-            from custom_components.meetup.snapping import Attachment,walking_component
-            a=Attachment('walk',*h,0.)
-            closed,nodes=walking_component(n,a,Coverage(keys-{tuple(k) for k,_ in missing}))
-            row.update(component_sealed=closed,component_nodes=len(nodes))
-        return row
-    h=n.car_index.nearest(p,3000.,lambda e,q:any(c.arc_flags[x]&GPS for x in c.arcs(e)))
-    w=n.walk_index.nearest(p,3000.,lambda e,q:True)
-    clearance=Coverage(keys-{tuple(k) for k,_ in missing}).clearance(p)
-    conditional=sum(any(k.endswith(':conditional') for k in e.get('tags',{})) for e in raw.values())
-    return dict(mode=mode,point=p,clearance=clearance,missing=missing,nearest_public_car=describe(h,c),
-                nearest_walk=describe(w,n.walk),safe_walk_100=len(safe_walk(n,g,p,100.)),
-                safe_walk_500=len(safe_walk(n,g,p,500.)),safe_stops_100=len(safe_stops(n,g,p,100.)),
-                car_radius_600_sealed=clearance>602 and (h is None or h[3]>600),
-                conditional_elements=conditional,map_issues=n.issues)
+def load_fixtures(path):
+    data=json.loads(path.read_text())
+    if isinstance(data,list):return data
+    cases=data.get('cases',data.get('results',[]))
+    failed={r['case'] for r in data.get('failures',[]) if isinstance(r.get('case'),int)}
+    return [r for r in cases if not failed or r['case']['case'] in failed]
 
 
-def replay(index,fixture,area):
-    c=fixture['case'];points=c['points'];moved=c['moved'];modes=tuple(c['modes']);zone=c['zone_index']
-    evidence=[local_snap_evidence(index,tuple(p),m) for p,m in zip(points,modes)]
-    moved_evidence=local_snap_evidence(index,tuple(moved[c['move_index']]),modes[c['move_index']])
-    print('REPLAY_INPUT',json.dumps(dict(case=c,baseline=fixture['baseline'],snap=evidence,moved_snap=moved_evidence)),flush=True)
-    data=dict(raw=None,key=point_tile(points[0]),feature=points[:2],starts=points,
-              cold_pbf=str(index.pbf),audit_routes=True,walking_speeds=c['walking_kmh'],
-              zone_indices=() if zone is None else (zone,),
-              position_phases=dict(cold=points,unchanged=points,moved=moved,restored=points),
-              region=dict(tiles=[],area=area,goal='fixed' if 'stationary' in modes else 'free',accuracy=c['accuracy_m']))
-    from custom_components.meetup import solver as solver_module
-    acq=search.SearchEngine._acquire;static=search.SearchEngine._static;solver=solver_module.solve
-    attempts=[];batches=[]
-    def traced_acquire(self,keys,**kw):
-        keys=tuple(keys);loaded,reason=acq(self,keys,**kw)
-        missing=[dict(key=k,pbf_covered=self.provider.pbf_covers(k)) for k in keys if k not in self.records]
-        if keys:
-            row=dict(keys=keys,loaded=loaded,reason=reason,missing=missing,tiles=len(self.records))
-            batches.append(row);print('REPLAY_BATCH',json.dumps(row),flush=True)
-        return loaded,reason
-    def traced_static(self,*args,**kw):
-        try:src,target,result=static(self,*args,**kw)
-        except search.SnapError as e:
-            row=dict(error=str(e),slot=getattr(e,'slot',None),tiles=len(self.records))
-            attempts.append(row);print('REPLAY_SNAP_ERROR',json.dumps(row),flush=True);raise
-        row=dict(tiles=len(self.records),eta=result.seconds if result else None,
-                 sources=[dict(mode=s.mode,point=s.point,roots=[dict(graph=a.graph,
-                   way=self.network.car.edge_way[a.edge] if a.graph=='car' else self.network.walk.edge_way[a.edge],
-                   point=a.point,meters=a.meters,fraction=a.fraction) for a in s.roots],
-                   recovered=s.recovered,uncertain=s.position_assumption_uncertain) for s in src],
-                 target=target.point if target else None,issues=self.network.issues)
-        attempts.append(row);print('REPLAY_STATIC',json.dumps(row),flush=True)
-        return src,target,result
-    def traced_solve(network,sources,target=None,**kw):
-        start=monotonic()
-        traced=kw.get('_failed_car') is not None or not target or len(sources)==1
-        if traced:print('REPLAY_SOLVE_START',json.dumps(dict(modes=[s.mode for s in sources],roots=[len(s.roots) for s in sources],fixed=target is not None)),flush=True)
-        result=solver(network,sources,target,**kw)
-        failed=kw.get('_failed_car') or {}
-        if traced:
-            print('REPLAY_SOLVE',json.dumps(dict(seconds=monotonic()-start,eta=result.seconds if result else None,
-                  roots=[dict(mode=s.mode,count=len(s.roots),roots=[dict(graph=a.graph,point=a.point,meters=a.meters) for a in s.roots[:12]]) for s in sources],
-                  failed_car={i:len(v) for i,v in failed.items()})),flush=True)
-        return result
-    with patch.object(search.SearchEngine,'_acquire',traced_acquire),patch.object(search.SearchEngine,'_static',traced_static),patch.object(search,'solve',traced_solve),patch.object(solver_module,'solve',traced_solve),patch.object(bench,'cases',lambda *args,**kw:iter(((modes,False),))):
-        rows=bench.modern(data,c['people'])
-    out=dict(case=c,baseline=fixture['baseline'],snap=evidence,moved_snap=moved_evidence,rows=rows,batches=batches,static=attempts)
-    print('REPLAY_RESULT',json.dumps(dict(case=c,baseline=fixture['baseline'],rows=rows)),flush=True)
+def replay(pbf,fixture,output,seed):
+    c=fixture['case'];points=c['points'];moved=c['moved'];modes=tuple(c['modes']);zone=c.get('zone_index')
+    traffic_seed=c.get('traffic_seed',seed)
+    variants=[c.get('traffic_flags',[False]*len(modes))]
+    if 'traffic_flags' not in c and any(m in ('car','taxi') for m in modes):
+        variants.append([m in ('car','taxi') for m in modes])
+    all_rows=[]
+    for flags in variants:
+        data=dict(raw=None,key=point_tile(points[0]),feature=points[:2],starts=points,
+                  cold_pbf=str(pbf),audit_routes=True,walking_speeds=c['walking_kmh'],
+                  traffic_seed=traffic_seed,traffic_flags=flags,
+                  flight_directory=str(output/'flight'/f"{c['seed']}-{c['case']}-{int(any(flags))}"),
+                  zone_indices=() if zone is None else (zone,),
+                  position_phases=dict(cold=points,unchanged=points,moved=moved,restored=points),
+                  region=dict(tiles=[],area=600.,goal='fixed' if 'stationary' in modes else 'free',accuracy=c['accuracy_m']))
+        with patch.object(bench,'cases',lambda *args,**kw:iter(((modes,any(flags)),))):
+            rows=bench.modern(data,c['people'])
+        for row in rows:row.update(traffic_seed=traffic_seed,traffic_flags=flags)
+        all_rows.extend(rows)
+    out=dict(case=c,rows=all_rows)
+    print('REPLAY_RESULT',json.dumps(out),flush=True)
     return out
-
-
-def diagnose(index,cases):
-    from custom_components.meetup.connector import intersects
-    from custom_components.meetup.snapping import make_source
-    from custom_components.meetup.zone_approach import prepare_target
-    from custom_components.meetup.solver import solve
-    from custom_components.meetup.tile_grid import corridor
-    for fixture in cases:
-        c=fixture['case']
-        if (c['seed'],c['case']) not in ((2023,3),(1014,6)):continue
-        points=tuple(map(tuple,c['moved'] if c['seed']==2023 else c['points']))
-        modes=c['modes'];keys=frozenset(corridor(points,limit=40));keys|=Coverage(keys).frontier()
-        raw={}
-        for k in sorted(keys):
-            if index.covers(tile_bbox(k)):
-                raw.update(((e['type'],e['id']),e) for e in index.tile(tile_bbox(k),build=False))
-        n=compile_network(raw.values());g=ConnectorGuard(n)
-        if c['seed']==2023:
-            p=points[c['move_index']];a=safe_walk(n,None,p,50.,nearest_only=True)[0]
-            obstacles=[]
-            for e in raw.values():
-                t=e.get('tags',{})
-                if e['type']=='node':
-                    from custom_components.meetup.csr_graph import blocked_node
-                    q=(e['lat'],e['lon'])
-                    if blocked_node(t,'walk') and intersects(p,a.point,q,q):obstacles.append(e)
-                elif e['type']=='way' and (t.get('barrier') in BARRIERS or t.get('highway') in ('motorway','motorway_link') or t.get('motorroad')=='yes'):
-                    for u,v in zip(e['nodes'],e['nodes'][1:]):
-                        x,y=raw.get(('node',u)),raw.get(('node',v))
-                        if x and y and intersects(p,a.point,(x['lat'],x['lon']),(y['lat'],y['lon'])):obstacles.append(dict(id=e['id'],tags=t,nodes=[u,v]))
-            print('CONNECTOR_BLOCKER',json.dumps(dict(point=p,snap=a.point,meters=a.meters,permitted=g.permits(p,a.point),obstacles=obstacles)),flush=True)
-        else:
-            anchor=modes.index('stationary');coverage=Coverage(keys)
-            def trial(raw):
-                n=compile_network(raw);g=ConnectorGuard(n);target=prepare_target(n,g,points[anchor],100.,taxi=True)
-                rows=[]
-                for i,m in enumerate(modes):
-                    if m=='stationary':continue
-                    src=make_source(n,g,points[i],m,c['walking_kmh'][i]/3.6,100.,500.,accuracy=c['accuracy_m'][i],walk_recovery=500.)
-                    r=solve(n,(src,),target,coverage=coverage)
-                    rows.append(dict(mode=m,eta=r.seconds if r else None,roots=[dict(graph=a.graph,way=(n.car if a.graph=='car' else n.walk).edge_way[a.edge],meters=a.meters) for a in src.roots]))
-                return rows
-            normal=trial(raw.values())
-            # Test only: remove the track exclusion while retaining explicit access prohibitions.
-            track=[e for e in raw.values() if e['type']=='way' and e.get('tags',{}).get('highway')=='track']
-            changed=[{**e,'tags':{**e['tags'],'highway':'service'}} if e['type']=='way' and e.get('tags',{}).get('highway')=='track' else e for e in raw.values()]
-            print('SHORT_GRAPH',json.dumps(dict(case=c,normal=normal,track_counterfactual=trial(changed),tracks=len(track))),flush=True)
 
 
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--pbf',type=Path,required=True);p.add_argument('--output',type=Path,required=True)
-    p.add_argument('--shard',type=int,required=True);p.add_argument('--shards',type=int,default=5)
-    p.add_argument('--area',type=float,default=600.)
-    p.add_argument('--diagnose-only',action='store_true')
-    p.add_argument('--recent',action='store_true');p.add_argument('--snap-only',action='store_true')
+    p.add_argument('--fixtures',type=Path,nargs='+');p.add_argument('--shard',type=int,default=0);p.add_argument('--shards',type=int,default=1)
+    p.add_argument('--seed',type=int,default=0)
     a=p.parse_args()
     index=PBFIndex(a.pbf,a.pbf.with_suffix('.sqlite'));index.build()
-    cases=json.loads(Path(__file__).with_name('oberbayern_release_failures.json' if a.recent else 'oberbayern_failures.json').read_text())
-    if a.snap_only:
-        for fixture in cases[a.shard::a.shards]:
-            c=fixture['case'];print('REPLAY_INPUT',json.dumps(dict(case=c,snap=[local_snap_evidence(index,tuple(p),m) for p,m in zip(c['points'],c['modes'])])),flush=True)
-        a.output.write_text('{}');return
-    if a.diagnose_only:
-        diagnose(index,cases);a.output.write_text('{}');return
-    out=[];stats=Counter()
-    for fixture in cases[a.shard::a.shards]:
-        row=replay(index,fixture,a.area);out.append(row)
+    paths=a.fixtures or [Path(__file__).with_name(name) for name in ('oberbayern_failures.json','oberbayern_release_failures.json')]
+    cases=[row for path in paths for row in load_fixtures(path)]
+    out=[];stats=Counter();rng=random.Random(a.seed)
+    seeds=[rng.getrandbits(63) for _ in cases]
+    for i in range(a.shard,len(cases),a.shards):
+        row=replay(a.pbf,cases[i],a.output.parent,seeds[i]);out.append(row)
         for r in row['rows']:
             stats['calculations']+=1;stats['available']+=bool(r.get('route_available'))
-            stats['audit_errors']+=bool(r.get('audit_errors'))
+            stats['audit_errors']+=bool(r.get('audit_errors') or r.get('error'))
         a.output.write_text(json.dumps(dict(results=out,stats=stats)))
     print('REPLAY_SUMMARY',json.dumps(stats),flush=True)
     if stats['audit_errors'] or stats['available']!=stats['calculations']:raise SystemExit('Replay has unresolved routes')

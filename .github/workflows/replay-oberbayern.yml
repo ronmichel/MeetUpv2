@@ -1,17 +1,54 @@
-name: Oberbayern exact failure replay
+name: Exact routing replay
 on:
   push:
-    branches: [cleanup/solver-ablation]
-    paths: ['scripts/replay_oberbayern.py', 'scripts/oberbayern_failures.json', '.github/workflows/replay-oberbayern.yml', 'custom_components/meetup/search.py', 'custom_components/meetup/snapping.py', 'custom_components/meetup/solver.py']
+    branches: ['test/**']
   workflow_dispatch:
+    inputs:
+      source_run:
+        description: Previous PBF run ID (empty = latest map, historical fixtures)
+        required: false
+        type: string
+      case_artifact:
+        description: Previous PBF case artifact name, e.g. pbf-3-15-0
+        required: false
+        type: string
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: replay-oberbayern-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  osm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Check replay input
+        env:
+          SOURCE_RUN: ${{ inputs.source_run }}
+          CASE_ARTIFACT: ${{ inputs.case_artifact }}
+        run: |
+          if [[ -n "$SOURCE_RUN" && ! "$SOURCE_RUN" =~ ^[0-9]+$ ]]; then exit 1; fi
+          if [[ -z "$SOURCE_RUN" && -n "$CASE_ARTIFACT" ]]; then exit 1; fi
+      - if: inputs.source_run == '' || inputs.source_run == null
+        run: bash scripts/fetch_oberbayern.sh "$RUNNER_TEMP/osm"
+      - if: inputs.source_run != '' && inputs.source_run != null
+        uses: actions/download-artifact@v4
+        with:
+          name: oberbayern-pbf
+          run-id: ${{ inputs.source_run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/osm
+      - run: (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oberbayern-pbf
+          path: ${{ runner.temp }}/osm/
+          compression-level: 0
+          retention-days: 30
   replay:
+    needs: osm
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
@@ -27,22 +64,30 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: oberbayern-pbf
-          run-id: 47646664203
-          github-token: ${{ github.token }}
           path: ${{ runner.temp }}/osm
-      - name: Replay original coordinates and log snap/graph evidence
+      - run: (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
+      - if: inputs.case_artifact != '' && inputs.case_artifact != null
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.case_artifact }}
+          run-id: ${{ inputs.source_run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/fixture
+      - name: Replay saved GPS and traffic
         env:
           SHARD: ${{ matrix.shard }}
         run: |
           set -euo pipefail
-          (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
-          extra=(); if [[ "$SHARD" == 5 ]]; then extra+=(--diagnose-only); fi
-          python -u scripts/replay_oberbayern.py --pbf "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" --shard "$SHARD" --output "$RUNNER_TEMP/replay.json" "${extra[@]}" | tee "$RUNNER_TEMP/replay.log"
+          mkdir -p "$RUNNER_TEMP/results"
+          args=()
+          if [[ -f "$RUNNER_TEMP/fixture/random.json" ]]; then
+            cmp "$RUNNER_TEMP/fixture/PBF_SHA256SUMS" "$RUNNER_TEMP/osm/SHA256SUMS"
+            args+=(--fixtures "$RUNNER_TEMP/fixture/random.json")
+          fi
+          python -u scripts/replay_oberbayern.py --pbf "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" --shard "$SHARD" --shards 6 --seed "$GITHUB_RUN_ID" --output "$RUNNER_TEMP/results/replay.json" "${args[@]}" | tee "$RUNNER_TEMP/results/replay.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: replay-${{ matrix.shard }}
-          path: |
-            ${{ runner.temp }}/replay.json
-            ${{ runner.temp }}/replay.log
-          retention-days: 14
+          path: ${{ runner.temp }}/results/
+          retention-days: 30

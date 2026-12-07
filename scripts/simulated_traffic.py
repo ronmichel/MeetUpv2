@@ -1,0 +1,47 @@
+"""Seeded offline vector traffic on actual OSM way segments. No HTTP client."""
+from hashlib import blake2b
+from time import monotonic
+from custom_components.meetup.traffic.mvt import Feature
+from custom_components.meetup.csr_graph import ROADS
+from custom_components.meetup.tile_grid import tile_bbox,segment_hits_tile
+from custom_components.meetup.flightlog import record
+from test_traffic import FakeRun
+
+
+def random_features(elements,tile,seed):
+    nodes={e['id']:(e['lat'],e['lon']) for e in elements if e['type']=='node'}
+    box=tile_bbox(tile);features=[]
+    for way in sorted((e for e in elements if e['type']=='way'),key=lambda e:e['id']):
+        road=way.get('tags',{}).get('highway')
+        if road not in ROADS:continue
+        for a,b in zip(way['nodes'],way['nodes'][1:]):
+            if a not in nodes or b not in nodes or a==b:continue
+            p,q=nodes[a],nodes[b]
+            if not segment_hits_tile(p[::-1],q[::-1],box):continue
+            for u,v,x,y in ((a,b,p,q),(b,a,q,p)):
+                value=int.from_bytes(blake2b(f'{seed}:{way["id"]}:{u}:{v}'.encode(),digest_size=8).digest(),'big')
+                choice=(value>>32)/2**32
+                if choice<.008:features.append(Feature((x,y),road,None,None,True))
+                elif choice<.12:features.append(Feature((x,y),road,.25+.60*(value&0xffffffff)/2**32,None,False))
+    return tuple(features)
+
+
+class SimulatedTraffic:
+    strategy='vector';zoom=13
+    def __init__(self,engine,seed):
+        self.engine=engine;self.seed=seed;self.run=FakeRun()
+    def begin(self):
+        previous=self.run;self.run=FakeRun();self.run.snapshot.update(previous.snapshot);return self.run
+    def fetch(self,run,kind,key,**kwargs):
+        if (kind,key) in run.snapshot:return run.get(kind,key)
+        from custom_components.meetup.overpass import FetchDeferred
+        if kwargs.get('cache_only'):raise FetchDeferred('cache_only')
+        z,x,y=key
+        if kind!='vector' or z!=13:raise FetchDeferred('traffic_strategy')
+        row=self.engine.records.get((y,x))
+        # Missing OSM tile means no simulated evidence yet, not a made-up closure.
+        if row is None:raise FetchDeferred('no_tile_progress')
+        start=monotonic();payload=random_features(row.elements,(y,x),self.seed)
+        run.requests+=1;run.snapshot[kind,key]=payload
+        record('simulated_traffic_request',tile=key,seed=self.seed,features=len(payload),duration_seconds=monotonic()-start)
+        return payload
