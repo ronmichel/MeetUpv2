@@ -195,6 +195,8 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         if on_validated:on_validated(TrafficResult(nom,None,None,dict(observations),nv,incomplete,'time_limit',run.requests))
         if active():record('validated_traffic_route',seconds=nom.seconds,requests=run.requests,incomplete=incomplete)
     pending_fetch={}
+    def can_fetch():
+        return not cache_only and (not session.failure or session.failure=='request_budget' and strategy in ('hybrid','raster_first')) and run.requests<max_requests and session.fetch_remaining(time_budget)>0
     def solve_views(*,allow_fetch=True):
         nonlocal memo,timed_out,pending_fetch
         pending_fetch={}
@@ -218,13 +220,16 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
             # Match every used or required stop arc before accepting a witness.
             prior_nv=nv;observe(unseen)
         checkpoint(nom,nv)
-        if allow_fetch and not cache_only and (not session.failure or session.failure=='request_budget' and strategy in ('hybrid','raster_first')) and run.requests<max_requests and session.fetch_remaining(time_budget)>0:
+        if allow_fetch and can_fetch():
             pending_fetch=needs(lo or static)
             for k,value in needs(nom).items():pending_fetch[k]=max(pending_fetch.get(k,0.),value)
             if pending_fetch:return lo,nom,None,nv
         up=None
         try:
             if lo is None and not monotone:lo=route(lv)
+            if allow_fetch and can_fetch() and lo is not None:
+                pending_fetch=needs(lo)
+                if pending_fetch:return lo,nom,None,nv
             if strict_fixed:
                 # Never move a strict-car park point merely because traffic is
                 # unknown in the pessimistic view. Verify that same destination.
@@ -367,7 +372,8 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         record('traffic_route_matching',states=dict(states),unresolved=len(unresolved),arcs=[dict(arc=a,way=network.car.edge_way[network.car.arc_edge[a]],state=observations[a].state if a in observations else 'unknown',ambiguous_closure=observations[a].ambiguous_closure if a in observations else False) for a in unresolved[:64]])
         required={k for a in used for k in matcher.tiles(a)}
         missing=sum(run.get('vector',k) is None and run.get('raster',k) is None for k in required)
-        record('traffic_cache_end',pinned=len(run.snapshot),required=len(required),missing=missing,fetch_seconds=session.fetch_seconds,requests=run.requests)
+        now=monotonic();expired=sum(getattr(t,'expires',inf)<=now for t in run.snapshot.values())
+        record('traffic_cache_end',pinned=len(run.snapshot),expired_but_pinned=expired,required=len(required),missing=missing,fetch_seconds=session.fetch_seconds,requests=run.requests)
     return TrafficResult(nominal,lower,upper,observations,nominal_views,incomplete,reason,run.requests,alternative_gap)
 
 
