@@ -8,6 +8,14 @@ from custom_components.meetup.flightlog import record
 from test_traffic import FakeRun
 
 
+def random_flags(modes,rng,case,seed):
+    eligible=[i for i,m in enumerate(modes) if m in ('car','taxi')]
+    profile=(case+seed)%3
+    selected=eligible if profile==1 else [i for i in eligible if rng.random()<.5] if profile==2 else []
+    if profile==2 and eligible and not selected:selected=[rng.choice(eligible)]
+    return [i in selected for i in range(len(modes))]
+
+
 def random_features(elements,tile,seed):
     nodes={e['id']:(e['lat'],e['lon']) for e in elements if e['type']=='node'}
     box=tile_bbox(tile);features=[]

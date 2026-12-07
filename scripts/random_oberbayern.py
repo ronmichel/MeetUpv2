@@ -9,6 +9,7 @@ from unittest.mock import patch
 from itertools import combinations
 from math import sqrt
 from cleanup_ablation import bench,compile_network
+from simulated_traffic import random_flags
 from custom_components.meetup.csr_graph import GPS
 from custom_components.meetup.pbf import PBFIndex,polygons,covered
 from types import SimpleNamespace
@@ -98,11 +99,8 @@ def main():
         accuracy=[0. if m=='stationary' else rng.choice([None,5.,12.,25.,50.]) for m in modes]
         speeds=[round(rng.uniform(3.,6.),1) for _ in modes]
         traffic_seed=rng.getrandbits(63)
-        traffic_flags=[m in ('car','taxi') and (i%2==0 or rng.random()<.5) for m in modes]
-        if i%3==1:traffic_flags=[False]*len(modes)
-        elif i%3==2 and not any(traffic_flags):
-            eligible=[j for j,m in enumerate(modes) if m in ('car','taxi')]
-            if eligible:traffic_flags[rng.choice(eligible)]=True
+        traffic_flags=random_flags(modes,rng,i,a.seed)
+        if a.overpass_poly:traffic_flags=[i==2 and m in ('car','taxi') for m in modes]
         case=dict(seed=a.seed,case=i,people=a.people,modes=modes,zone_index=zone,points=points,traffic_seed=traffic_seed,traffic_flags=traffic_flags,
                   moved=moved,move_index=j,shift_m=shift,accuracy_m=accuracy,walking_kmh=speeds,
                   minimum_km=minimum,span_km=span,sampling='road_near' if near else 'geographic',attempts=attempts)

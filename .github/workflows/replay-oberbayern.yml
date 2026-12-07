@@ -76,11 +76,13 @@ jobs:
       - name: Replay saved GPS and traffic
         env:
           SHARD: ${{ matrix.shard }}
+          CASE_ARTIFACT: ${{ inputs.case_artifact }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/results"
           args=()
-          if [[ -f "$RUNNER_TEMP/fixture/random.json" ]]; then
+          if [[ -n "$CASE_ARTIFACT" ]]; then
+            test -s "$RUNNER_TEMP/fixture/random.json"
             cmp "$RUNNER_TEMP/fixture/PBF_SHA256SUMS" "$RUNNER_TEMP/osm/SHA256SUMS"
             args+=(--fixtures "$RUNNER_TEMP/fixture/random.json")
           fi

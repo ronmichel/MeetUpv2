@@ -30,3 +30,14 @@ def test_replay_preserves_failed_case_inputs(tmp_path,monkeypatch):
           'failures':[{'case':0,'phase':'cold'}]}
     p=tmp_path/'random.json';p.write_text(json.dumps(data))
     assert load_fixtures(p)==[data['cases'][0]]
+
+
+def test_all_vehicle_modes_rotate_traffic_profiles(monkeypatch):
+    from random import Random
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from simulated_traffic import random_flags
+    for mode in ('car','taxi'):
+        modes=(mode,mode,'stationary')
+        flags=[random_flags(modes,Random(seed),1,seed) for seed in range(3)]
+        assert [False,False,False] in flags and [True,True,False] in flags
+        assert all(not f[-1] for f in flags)

@@ -5,6 +5,7 @@ from unittest.mock import patch
 from cleanup_ablation import bench
 from ablation import fixture
 from random_oberbayern import mode_cases
+from simulated_traffic import random_flags
 from custom_components.meetup.tile_grid import destination,point_tile
 
 
@@ -23,11 +24,7 @@ def main():
         moved[slot]=destination(points[slot],rng.uniform(0,360),rng.uniform(8,30))
         accuracy=[0. if m=='stationary' else rng.choice([None,5.,12.,25.]) for m in modes]
         speeds=[round(rng.uniform(3.,6.),1) for _ in modes]
-        flags=[m in ('car','taxi') and (i%2==0 or rng.random()<.5) for m in modes]
-        if i%3==1:flags=[False]*len(modes)
-        elif i%3==2 and not any(flags):
-            eligible=[j for j,m in enumerate(modes) if m in ('car','taxi')]
-            if eligible:flags[rng.choice(eligible)]=True
+        flags=random_flags(modes,rng,i,a.seed)
         seed=rng.getrandbits(63)
         case=dict(seed=a.seed,case=i,people=a.people,modes=modes,points=points,moved=moved,move_index=slot,
                   zone_index=zone,accuracy_m=accuracy,walking_kmh=speeds,traffic_seed=seed,traffic_flags=flags)
