@@ -16,6 +16,7 @@ class Observation:
     hi:float=inf
     # Fractions along the directed arc; each piece has dimensionless rates.
     pieces:tuple=()
+    ambiguous_closure:bool=False
 
     def __post_init__(self):
         if self.state not in KNOWN|{'unknown','partial_vector','raster_unknown','raster_estimate','ambiguous','closed'}:raise ValueError('unknown observation state')
@@ -216,7 +217,7 @@ class Matcher:
         signature=(arc,tuple(e[2] if e else 0 for e in entries))
         cached=self.observations.pop(signature,None)
         if cached is not None:self.observations[signature]=cached;return cached
-        hits=[];uncertain=False;base=c.arc_len[arc]/c.arc_base_time[arc]*3.6
+        hits=[];uncertain=False;ambiguous_closure=False;base=c.arc_len[arc]/c.arc_base_time[arc]*3.6
         for entry in entries:
             if entry is None:continue
             for f,p,q in entry[1].candidates(a,b):
@@ -227,7 +228,7 @@ class Matcher:
                 # A tiny endpoint overlap of a much longer closure may be
                 # junction spill. Do not invent a closure or certify it open.
                 if f.closed and (l<=1e-8 or r>=1-1e-8) and (r-l)*c.arc_len[arc]<3. and distance(p,q)>10.:
-                    if not self._adjacent_closure(arc,f,l,r):uncertain=True
+                    if not self._adjacent_closure(arc,f,l,r):uncertain=True;ambiguous_closure=True
                     continue
                 # Reject this feature's ambiguous assignment, not a
                 # different, independently matched closure on the arc.
@@ -238,20 +239,20 @@ class Matcher:
                     for other in c.arcs(e):
                         if compatible(f,ROADS[c.arc_road[other]]) and _overlap(c.point(c.arc_u[other]),c.point(c.arc_v[other]),p,q):conflict=True;break
                     if conflict:break
-                if conflict:uncertain=True;continue
+                if conflict:uncertain=True;ambiguous_closure|=f.closed;continue
                 if f.closed:rate=inf
                 elif f.absolute is not None:rate=max(.75 if c.arc_flags[arc]&UNRESTRICTED else 1.,base/max(1.,f.absolute))
                 elif f.relative is not None:rate=max(1.,1/max(.02,f.relative))
                 else:uncertain=True;continue
                 hits.append((l,r,rate))
-        if not hits:return self._remember(signature,Observation('ambiguous') if uncertain else Observation('unmonitored',1,1,1) if full else Observation('unknown'))
+        if not hits:return self._remember(signature,Observation('ambiguous',ambiguous_closure=ambiguous_closure) if uncertain else Observation('unmonitored',1,1,1) if full else Observation('unknown'))
         cuts=sorted({0.,1.}|{x for l,r,_ in hits for x in (l,r)});pieces=[];has_gap=False
         for l,r in zip(cuts,cuts[1:]):
             rates={v for a,b,v in hits if a<=l and b>=r}
             if not rates:has_gap=True;continue
             rate=max(rates);pieces.append((l,r,rate,rate,rate))
         full=full and not uncertain
-        return self._remember(signature,Observation('vector_fallback' if full and has_gap else 'vector' if full else 'partial_vector',1,1,1 if full else inf,tuple(pieces)))
+        return self._remember(signature,Observation('vector_fallback' if full and has_gap else 'vector' if full else 'partial_vector',1,1,1 if full else inf,tuple(pieces),ambiguous_closure))
     def _remember(self,key,value):
         # Bounded by entry count and interval complexity; never reuse an
         # observation after any required payload generation changes.

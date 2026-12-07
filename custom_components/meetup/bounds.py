@@ -237,14 +237,8 @@ def outside_for_result(meta,result):
 
 
 @traced('map_proof',lambda data:{k:v for k,v in data.items() if k not in ('frontier_scores','frontier_hints','target_frontier','target_frontier_tiles')})
-def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=None,*,continuous=None):
-    fixed=target is not None;static_proof=continuous is None
-    free=tuple(r if s.mode=='car' else 0. for s,r in zip(sources,radii))
-    air=physical_lower(sources,target,free);sealed=snap_covered(network,index,sources,target,coverage,radii)
-    zero=(0.,)*len(sources) if fixed else 0.
-    U=result.seconds
-    # The finite route is an upper witness. Arbitrary continuous transfer
-    # positions need their own loaded-model lower, including junction limits.
+def snap_metadata(network,index,sources,target,result,coverage,radii):
+    fixed=target is not None;sealed=snap_covered(network,index,sources,target,coverage,radii)
     target_frontier=();target_tiles=()
     target_sealed=True
     if fixed:
@@ -256,6 +250,19 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
         target_tiles=tuple(sorted({point_tile((p[0]+a,p[1]+b)) for p in target_frontier for a in (-2e-6,2e-6) for b in (-2e-6,2e-6)}&coverage.frontier()))
         target_sealed=target_sealed and not target_frontier
         sealed=sealed and target_sealed
+    return dict(snap_covered=sealed,target_snap_sealed=target_sealed,target_frontier=target_frontier,target_frontier_tiles=target_tiles)
+
+
+def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=None,*,continuous=None):
+    fixed=target is not None;static_proof=continuous is None
+    free=tuple(r if s.mode=='car' else 0. for s,r in zip(sources,radii))
+    air=physical_lower(sources,target,free)
+    zero=(0.,)*len(sources) if fixed else 0.
+    U=result.seconds
+    # The finite route is an upper witness. Arbitrary continuous transfer
+    # positions need their own loaded-model lower, including junction limits.
+    snap=snap_metadata(network,index,sources,target,result,coverage,radii)
+    sealed=snap['snap_covered']
     physical_ready=sealed and static_proof and air>=U-tolerance-1e-8 and air<=U+1e-7
     # For a fixed goal, any excursion must cross the covered boundary
     # twice. The sum of conservative clearances is a cheap lower bound.
@@ -309,6 +316,6 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
                 graph_outside_lower_seconds=graph_value if isfinite(graph_value) else None,graph_outside_complete=sealed,
                 outside_lower_seconds=outside if isfinite(outside) else None,outside_infinite=not isfinite(outside),
                 outside_source_lower_seconds=tuple(v if isfinite(v) else None for v in outside_by_source) if fixed else None,
-                snap_covered=sealed,target_snap_sealed=target_sealed,target_frontier=target_frontier,target_frontier_tiles=target_tiles,conditional_map_within_tolerance=certified,
+                **snap,conditional_map_within_tolerance=certified,
                 within_tolerance=certified,global_certified=False,
                 proof_scope=('conditional_stable_snap_restriction_model' if network.issues else 'conditional_stable_snap_full_way') if certified else 'physical_lower_only',frontier_scores=scores,frontier_hints=hints)

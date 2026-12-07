@@ -12,7 +12,7 @@ from .connector import ConnectorGuard
 from .snapping import make_source,strict_car,relax_source,last_walk,safe_walk,safe_stops,walking_component,recovery_walk_roots,extend_roots,SnapError
 from .zone_approach import prepare_target
 from .solver import solve
-from .bounds import OpenIndex,proof,outside_for_result,sealed_unreachable
+from .bounds import OpenIndex,proof,outside_for_result,sealed_unreachable,snap_metadata
 from .traffic.scheduler import evaluate,TrafficSession,TrafficTimeLimit,recover_blocked,verified_route,revalidate_witness
 from .uncertainty import estimate,unavailable,exact_target
 from .traffic.matching import TrafficCostView,Matcher
@@ -343,7 +343,20 @@ class SearchEngine:
             refresh.append(k)
             if old and (old.source=='pbf' or self.provider.pbf_serves(k)):self.records.pop(k,None)
         refresh.sort(key=lambda k:(k not in seeds,k))
-        try:_,reason=self._acquire(refresh,cache_only=cache_only,cancel=timed_cancel,deadline=connection_deadline)
+        try:
+            _,reason=self._acquire(refresh,cache_only=cache_only,cancel=timed_cancel,deadline=connection_deadline)
+            if warm and max_extensions>0 and seeds<=self.records.keys() and len(seeds)>1 and len(self.records)<connection_tiles and self.provider.pbf_ready() and all(self.provider.pbf_serves(k) for k in seeds):
+                # Only a genuinely disconnected loaded tile domain needs an early corridor.
+                reached={next(iter(seeds))};todo=list(reached)
+                for y,x in todo:
+                    for k in ((y-1,x),(y+1,x),(y,x-1),(y,x+1)):
+                        if k in self.records and k not in reached:reached.add(k);todo.append(k)
+                if not seeds<=reached:
+                    try:hint=corridor(tuple(p.point for p in positions),limit=64)
+                    except ValueError:hint=()
+                    batch=[k for k in hint if k not in self.records and self.provider.pbf_serves(k)][:connection_tiles-len(self.records)]
+                    if batch and sum(map(tile_area,self.records))+sum(map(tile_area,batch))<=connection_area:
+                        warm=False;_,error=self._acquire(batch,cache_only=False,cancel=timed_cancel,deadline=connection_deadline);reason=_prefer(reason,error)
         except _SearchTimeout:reason='map_time_limit'
         if set(self.records)-initial_keys:self.map_span=max(self.map_span,span)
         missing=seeds-self.records.keys()
@@ -355,12 +368,7 @@ class SearchEngine:
         previous=tuple(self.previous_snaps.get((source_ids[i],positions[i].mode)) for i in mobile) if len(source_ids)==len(positions) else ()
         enabled=tuple(flags[i] and positions[i].mode in ('car','taxi') for i in mobile)
         session=TrafficSession(self.client.begin()) if any(enabled) and self.client is not None else None
-        if session and self.previous_point is not None:
-            # Prioritize only previous witness tiles still relevant to the
-            # current witnesses; no speculative quota consumption.
-            for k in self.witness_tiles:
-                z,x,y=k;s,w,n,e=tile_bbox((y,x),zoom=z)
-                if min(distance(p.point,((s+n)/2,(w+e)/2)) for p in positions)<=3000.:session.preferred.add(k)
+        if session:session.preferred.update(self.witness_tiles)
         modes={positions[i].mode for i in mobile}
         profile='walk' if modes=={'walking'} else 'car' if anchor is None and modes=={'car'} else 'both'
         optional_stop=False;pending=True;result=None;meta={};sources=();target=None;traffic=None;views=None;blocked=False;recovered_traffic=()
@@ -443,7 +451,7 @@ class SearchEngine:
                     mark_route(result,static=True,tiles=len(self.records))
                     if session is None:
                         connected=True;meta=fallback_meta.copy();remember();hard_deadline=expansion_deadline if not cache_only else connection_deadline
-                    if session is not None:meta=fallback_meta.copy()
+                    if session is not None:meta=dict(fallback_meta,**snap_metadata(self.network,self.open_index,sources,target,result,coverage,tuple(domains[i] for i in mobile)))
                     else:
                         proof_key=(self.static_memo[0],tuple(domains[i] for i in mobile),sources,target)
                         if self.proof_memo is None or self.proof_memo[0]!=proof_key:
@@ -573,6 +581,8 @@ class SearchEngine:
                         pending=False;reason='traffic_map_bound';break
                     if static_ready and result and meta.get('target_snap_sealed',True) and not traffic.incomplete and traffic.reason=='unobserved_or_ambiguous_path':
                         pending=False;optional_stop=True;reason='traffic_map_deferred';break
+                elif active() and session is not None:
+                    event('traffic_evaluate_skipped',reason='mandatory_map_repair' if result else 'no_static_route',snap_covered=meta.get('snap_covered'),tiles=len(self.records))
                 if not candidates or not budget or blocked or not memory_ok or monotonic()>=deadline:
                     if result is None and sources and session is None and not connected:
                         sources,target,result=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline)
