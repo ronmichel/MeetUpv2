@@ -1,6 +1,8 @@
 """Clean-slate raw tile store and one provider-independent tile interface."""
 from dataclasses import dataclass,field
 from contextlib import closing
+from contextvars import copy_context
+from .flightlog import active,record as event,traced,error_code
 from pathlib import Path
 from threading import RLock
 from weakref import WeakKeyDictionary
@@ -116,17 +118,22 @@ class TileProvider:
     def _pbf_tiles(self,keys,*,cancel=None,deadline=None):
         if not keys:return
         boxes={tile_bbox(k):k for k in keys};written=None
+        started=time.monotonic() if active() else None;requested=tuple(keys) if started is not None else ();hits=0;failure=None
         try:
             eligible=takewhile(lambda _:deadline is None or time.monotonic()<deadline,boxes)
             with closing(self.pbf.tile_many(eligible,cancel=cancel)) as batch:
                 for box,row,version in batch:
-                    if row is None or isinstance(row,ValueError):_LOGGER.warning('Local PBF tile unavailable (%s)',str(row) if str(row) in ('incomplete_extract','incomplete_restriction_members') else 'outside_or_invalid');continue
+                    if row is None or isinstance(row,ValueError):
+                        event('pbf_tile_error',key=boxes[box],reason=error_code(row) if row is not None else 'outside_or_invalid')
+                        _LOGGER.warning('Local PBF tile unavailable (%s)',str(row) if str(row) in ('incomplete_extract','incomplete_restriction_members') else 'outside_or_invalid');continue
                     record=TileRecord(boxes[box],row,time.time(),'pbf',version)
-                    self.disk.write(record,prune=False);written=record.key;yield record
+                    self.disk.write(record,prune=False);written=record.key;hits+=1;yield record
         except (OSError,ValueError) as exc:
+            failure=error_code(exc)
             _LOGGER.warning('Local PBF batch unavailable (%s); using Overpass fallback',str(exc) if str(exc) in ('incomplete_extract','PBF index pending','PBF changed during tile read','PBF index unavailable') else type(exc).__name__)
 
         finally:
+            if started is not None:event('pbf_batch',keys=requested,hits=hits,error=failure,duration_seconds=time.monotonic()-started)
             if written is not None:self.disk.prune((written,))
 
     def _remote(self,keys,*,cancel=None,deadline=None,version=''):
@@ -148,6 +155,7 @@ class TileProvider:
                 if written is not None:self.disk.prune((written,))
         return records
 
+    @traced('tile_provider',lambda rows:dict(tiles=[dict(key=k,source=r.source if r else None,fingerprint=r.fingerprint.hex() if r else None,source_version=r.source_version if r else None,error=error_code(e) if e else None) for k,r,e in rows]))
     def get_many(self,keys,*,cache_only=False,cancel=None,deadline=None):
         from concurrent.futures import ThreadPoolExecutor
         keys=tuple(dict.fromkeys(keys));rows={};missing={};local={}
@@ -163,6 +171,7 @@ class TileProvider:
                 if ready:local[key]=old;continue
                 start=not cache_only
             missing[key]=old
+        if active():event('tile_partition',cached_pbf=tuple(rows),pbf_requested=tuple(local),remote_candidates=tuple(missing))
         if start:
             try:self.pbf.start()
             except (OSError,ValueError):pass
@@ -174,6 +183,7 @@ class TileProvider:
         for key,old in tuple(missing.items()):
             if old and time.time()-old.fetched<=self.ttl or cache_only or not self.overpass:
                 rows[key]=(key,old,None);missing.pop(key)
+        if active():event('tile_remote_batch',keys=tuple(missing))
         if not missing:return tuple(rows[k] for k in keys)
         groups=list(tile_clusters(missing))
         workers=min(len(groups),self.overpass.parallelism)
@@ -189,7 +199,8 @@ class TileProvider:
                 return [(k,missing[k],None if missing[k] is not None else reason) for k in group]
         if workers>1:
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                rows.update((row[0],row) for batch in pool.map(load,groups) for row in batch)
+                batches=pool.map(lambda item:item[0].run(load,item[1]),((copy_context(),group) for group in groups)) if active() else pool.map(load,groups)
+                rows.update((row[0],row) for batch in batches for row in batch)
         else:
             rows.update((row[0],row) for group in groups for row in load(group))
         for group in groups:

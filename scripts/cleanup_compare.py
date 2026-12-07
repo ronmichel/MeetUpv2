@@ -28,6 +28,7 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument('--baseline',type=Path,required=True);p.add_argument('--scale',required=True)
     p.add_argument('--pbf',type=Path);p.add_argument('--repeat',type=int,default=3)
+    p.add_argument('--flight',choices=('default','enabled','disabled'),default='default')
     p.add_argument('--output',type=Path,required=True);a=p.parse_args()
     cases=(('free',('car','car','car'),True),('free',('walking','taxi','taxi'),True),
            ('fixed',('taxi','taxi','stationary'),True),('free',('walking','walking','walking'),False))
@@ -35,6 +36,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         for goal,modes,traffic in cases:
             data=real_fixture(a.pbf,a.scale,goal,3) if a.pbf else synthetic_fixture(a.scale,goal,3)
+            if a.flight!='default':data['flight_limits']=(15.,45.) if a.flight=='enabled' else (0.,0.)
             fixture=Path(tmp)/'fixture.pkl';fixture.write_bytes(pickle.dumps(data))
             pairs=[]
             for i in range(a.repeat):

@@ -7,8 +7,8 @@ from ..overpass import FetchDeferred
 from ..solver import solve,continuous_relaxation
 from ..csr_graph import FWD,GPS,ROADS,STOP
 from ..snapping import Attachment,snap_rank
-from ..slowlog import mark
 from ..tile_grid import distance
+from ..flightlog import active,record,traced
 
 
 class TrafficTimeLimit(RuntimeError):pass
@@ -55,6 +55,7 @@ def verified_route(network,result,nominal,pessimistic):
         for v,u,r in zip(nominal,pessimistic,result.routes))
 
 
+@traced('traffic_eval',lambda r:dict(lower=r.lower.seconds if r.lower else None,nominal=r.nominal.seconds if r.nominal else None,upper=r.upper.seconds if r.upper else None,observed_arcs=len(r.observations),reason=r.reason,incomplete=r.incomplete,requests=r.requests))
 def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_only=False,cancel=None,max_requests=20,time_budget=15.,session=None,coverage=None):
     if len(flags)!=len(sources):raise ValueError('traffic/source dimension')
     session=session or TrafficSession(client.begin())
@@ -89,7 +90,6 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         return {a for result in results if result for f,src,r in zip(flags,sources,result.routes) if f for a in evidence(src,r)}
     def observe(arcs):
         if not arcs:return
-        mark('traffic_match')
         for a in arcs:
             if cancel:cancel()
             observations[a]=matcher.observe(a,run)
@@ -140,8 +140,8 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         return result
     def solve_views():
         nonlocal memo,timed_out
-        if memo is not None and memo[0]==observations:return memo[1]
-        mark('traffic_solve')
+        if memo is not None and memo[0]==observations:
+            record('traffic_solve_cache_hit');return memo[1]
         lv,nv,uv=views('lower'),views('nominal'),views('upper')
         # When costs only increase, a static lower remains valid. Strict
         # Car parking selection additionally requires an unchanged domain.
@@ -212,7 +212,6 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
                 remaining=session.remaining(time_budget)
                 if remaining<=0:raise FetchDeferred('time_limit')
                 session.attempted.add((kind,k))
-                mark('traffic_fetch')
                 client.fetch(run,kind,k,timeout=min(8.,remaining),cache_only=cache_only)
                 if run.get(kind,k) is None:raise FetchDeferred('no_tile_progress')
                 if kind=='raster':raster=True
@@ -222,7 +221,6 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
                 if session.failure=='request_budget':session.exhausted.add(kind)
                 failure=session.failure;break
         if changed or raster:
-            mark('traffic_match')
             for a in observations:
                 if cancel:cancel()
                 if raster or changed&matcher.tiles(a):observations[a]=matcher.observe(a,run)
@@ -243,9 +241,9 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         if lower is not None and session.remaining(time_budget)<=0:reason='time_limit';break
         observe(arcs_of(lower or static)-observations.keys())
         lower,nominal,upper,nominal_views=solve_views()
+        if active():record('traffic_iteration',observed_arcs=len(observations),lower=lower.seconds if lower else None,nominal=nominal.seconds if nominal else None,upper=upper.seconds if upper else None,requests=run.requests)
         if timed_out:break
         if lower is None:reason='traffic_no_route';break
-        mark('traffic_witness')
         new_arcs=arcs_of(lower,nominal)-observations.keys()
         if new_arcs:observe(new_arcs);continue
         if upper is not None and upper.seconds-lower.seconds<=tolerance+1e-8:reason='local_within_tolerance';break
@@ -312,7 +310,6 @@ def _start_evidence(network,root,matcher,run,probe=None):
 
 def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,session,client,previous=(),cancel=None,*,cache_only=False,max_requests=20,time_budget=15.,near_radius=100.):
     """A single conditional public-road GPS correction; never charge a walk."""
-    mark('traffic_start_recovery')
     matcher=Matcher.shared(network,client);out=list(sources);changed=[]
     c=network.car
     if getattr(client,'strategy','vector')=='raster':return tuple(out),()

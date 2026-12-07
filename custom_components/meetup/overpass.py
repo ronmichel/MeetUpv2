@@ -11,6 +11,7 @@ from email.utils import parsedate_to_datetime
 from datetime import timezone
 import gzip,io,json,time,zlib,logging
 from .tiles import atomic_write,canonical
+from .flightlog import active,record,error_code
 from .tile_grid import cluster_bbox,tile_bbox,segment_hits_tile
 from .csr_graph import HIGHWAYS,selected_way,routing_element,_NODE_TAGS
 _LOGGER=logging.getLogger(__name__)
@@ -134,12 +135,12 @@ class OverpassPool:
                 if self.inflight and reservation[1]<allowance:
                     self.budget.settle(reservation,0);raise FetchDeferred('overpass_busy')
                 self.inflight.add(host);attempted.add(host)
-            count=0;started=time.monotonic();outcome='cancelled';headers={}
+            count=0;started=time.monotonic();outcome='cancelled';headers={};status=None;delay=None
             try:
                 q=f'[out:json][timeout:{min(self.timeout,max(1,int(timeout)-2))}];'+query
                 req=Request(endpoint,data=urlencode({'data':q}).encode(),headers={'User-Agent':'MeetUpv2/0.1','Accept':'application/json','Accept-Encoding':'gzip'})
                 with urlopen(req,timeout=timeout) as r:
-                    raw=bytearray()
+                    raw=bytearray();status=getattr(r,'status',200)
                     headers=getattr(r,'headers',{})
                     encoding=headers.get('Content-Encoding','').lower()
                     length=headers.get('Content-Length')
@@ -176,12 +177,12 @@ class OverpassPool:
             except (OSError,ValueError,EOFError,zlib.error,HTTPException,KeyError,TypeError) as exc:
                 retry=None
                 if isinstance(exc,HTTPError):
-                    outcome=f'http_{exc.code}';headers=exc.headers or {};retry=headers.get('Retry-After');exc.close()
+                    status=exc.code;outcome=f'http_{exc.code}';headers=exc.headers or {};retry=headers.get('Retry-After');exc.close()
                     if exc.code==400:raise FetchDeferred('overpass_query_error') from exc
                 else:outcome=str(exc) if isinstance(exc,FetchDeferred) else type(exc).__name__
                 if outcome in ('response_limit','request_budget','download_budget','overpass_busy','map_time_limit','budget_ledger_error'):raise
                 if multi and not retry and outcome in ('http_504','resource_remark'):split.append(endpoint)
-                else:self._mark(endpoint,retry_after(retry));failed=True
+                else:delay=retry_after(retry);self._mark(endpoint,delay);failed=True
                 if deadline is not None and time.monotonic()>=deadline:raise FetchDeferred('map_time_limit') from exc
             finally:
                 with self.budget.lock:
@@ -190,6 +191,7 @@ class OverpassPool:
                     mime=headers.get('Content-Type','').split(';',1)[0].strip().lower()
                     attempt=dict(mirror=self.endpoints.index(endpoint)+1,outcome=outcome,content_type=mime if mime in ('application/json','text/html','text/plain','application/xml','text/xml','application/octet-stream') else 'other' if mime else 'unknown',wire_bytes=count,seconds=round(time.monotonic()-started,3),tiles=len(keys))
                     self.attempts.append(attempt)
+                if active():record('overpass_request',host=host,keys=keys,http_status=status,backoff_seconds=delay,**dict(attempt,outcome=outcome if outcome in ('ok','cancelled','resource_remark','remark') else error_code(outcome)))
                 if outcome not in ('ok','cancelled','map_time_limit','download_budget','overpass_busy'):_LOGGER.warning('Overpass request: %s',attempt)
         raise FetchDeferred('response_limit' if split else 'overpass_busy' if busy else 'overpass_unavailable' if failed else 'overpass_cooldown')
 

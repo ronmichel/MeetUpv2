@@ -32,7 +32,8 @@
           "traffic_refresh_stationary": "Refresh traffic while stationary",
           "traffic_geometry_cache_mib": "Traffic geometry cache (MiB)",
           "max_gps_age_seconds": "Maximum GPS age (s, 0 = off)",
-          "slow_log_seconds": "Slow-log threshold (s, 0 = off)"
+          "log_first_route_seconds": "First-route log threshold (s, 0 = off)",
+          "log_optimal_route_seconds": "Certified-route log threshold (s, 0 = off)"
         }
       }
     },
@@ -74,7 +75,8 @@
           "traffic_refresh_stationary": "Refresh traffic while stationary",
           "traffic_geometry_cache_mib": "Traffic geometry cache (MiB)",
           "max_gps_age_seconds": "Maximum GPS age (s, 0 = off)",
-          "slow_log_seconds": "Slow-log threshold (s, 0 = off)"
+          "log_first_route_seconds": "First-route log threshold (s, 0 = off)",
+          "log_optimal_route_seconds": "Certified-route log threshold (s, 0 = off)"
         }
       }
     },
