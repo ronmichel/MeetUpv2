@@ -1,0 +1,54 @@
+name: Lean routing paired benchmark
+on:
+  push:
+    branches: [cleanup/v0.8.2-lean-routing]
+    paths: ['custom_components/meetup/**', 'scripts/cleanup_compare.py', '.github/workflows/lean-compare.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: lean-compare-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        fixture: [synthetic-city, synthetic-regional, real-local, real-regional]
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pytest aiohttp
+      - if: startsWith(matrix.fixture, 'real-')
+        uses: actions/download-artifact@v4
+        with:
+          name: oberbayern-pbf
+          run-id: 47646664203
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/osm
+      - name: Compare exact v0.8.2 and cleanup on the same runner
+        env:
+          FIXTURE: ${{ matrix.fixture }}
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/base" af2919223ddfe12e91db6b433e07d1b4fe60381b
+          args=()
+          if [[ "$FIXTURE" == real-* ]]; then
+            (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
+            args=(--pbf "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf")
+          fi
+          python -u scripts/cleanup_compare.py --baseline "$RUNNER_TEMP/base" --scale "${FIXTURE#*-}" "${args[@]}" --repeat 3 --output "$RUNNER_TEMP/lean.json" | tee "$RUNNER_TEMP/lean.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lean-${{ matrix.fixture }}
+          path: |
+            ${{ runner.temp }}/lean.json
+            ${{ runner.temp }}/lean.log

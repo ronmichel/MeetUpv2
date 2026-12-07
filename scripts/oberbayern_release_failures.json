@@ -248,5 +248,190 @@
         "tiles": 128
       }
     ]
+  },
+  {
+    "case": {
+      "seed": 140431,
+      "case": 5,
+      "people": 3,
+      "modes": [
+        "car",
+        "car",
+        "taxi"
+      ],
+      "zone_index": null,
+      "points": [
+        [
+          47.905952963490805,
+          12.508711196450946
+        ],
+        [
+          47.87790638253421,
+          12.078123606123597
+        ],
+        [
+          47.91488770514959,
+          12.429628826133609
+        ]
+      ],
+      "moved": [
+        [
+          47.905952963490805,
+          12.508711196450946
+        ],
+        [
+          47.87790638253421,
+          12.078123606123597
+        ],
+        [
+          47.91497990378272,
+          12.42957088440977
+        ]
+      ],
+      "move_index": 2,
+      "shift_m": 11.124346068590464,
+      "accuracy_m": [
+        5,
+        25,
+        25
+      ],
+      "walking_kmh": [
+        3.2,
+        4.6,
+        4.3
+      ],
+      "minimum_km": 5.9773993826751886,
+      "span_km": 32.25558261406715,
+      "sampling": "road_near",
+      "attempts": 1
+    },
+    "baseline": [
+      {
+        "phase": "cold",
+        "available": false,
+        "reason": "map_time_limit",
+        "seconds": 180.55671731100006,
+        "tiles": 60
+      },
+      {
+        "phase": "unchanged",
+        "available": true,
+        "reason": "map_time_limit",
+        "seconds": 59.13957041800006,
+        "tiles": 68
+      },
+      {
+        "phase": "moved",
+        "available": true,
+        "reason": "area_limit_or_no_frontier",
+        "seconds": 5.500426988999948,
+        "tiles": 68
+      },
+      {
+        "phase": "restored",
+        "available": true,
+        "reason": "area_limit_or_no_frontier",
+        "seconds": 5.561785324000084,
+        "tiles": 68
+      }
+    ]
+  },
+  {
+    "case": {
+      "seed": 140440,
+      "case": 5,
+      "people": 4,
+      "modes": [
+        "car",
+        "taxi",
+        "taxi",
+        "taxi"
+      ],
+      "zone_index": null,
+      "points": [
+        [
+          47.75455744474305,
+          11.807778072296585
+        ],
+        [
+          47.87110449406852,
+          12.251662430187253
+        ],
+        [
+          47.71437522179933,
+          11.96503843187395
+        ],
+        [
+          47.90166117961069,
+          12.090697681056895
+        ]
+      ],
+      "moved": [
+        [
+          47.75455744474305,
+          11.807778072296585
+        ],
+        [
+          47.87110449406852,
+          12.251662430187253
+        ],
+        [
+          47.71437522179933,
+          11.96503843187395
+        ],
+        [
+          47.90168330596688,
+          12.090921883806175
+        ]
+      ],
+      "move_index": 3,
+      "shift_m": 16.893479001508048,
+      "accuracy_m": [
+        null,
+        5,
+        12,
+        null
+      ],
+      "walking_kmh": [
+        5.8,
+        4.9,
+        5.8,
+        3.9
+      ],
+      "minimum_km": 12.474428147043248,
+      "span_km": 35.589728292463704,
+      "sampling": "geographic",
+      "attempts": 7
+    },
+    "baseline": [
+      {
+        "phase": "cold",
+        "available": false,
+        "reason": "map_time_limit",
+        "seconds": 181.0981101870001,
+        "tiles": 46
+      },
+      {
+        "phase": "unchanged",
+        "available": true,
+        "reason": "map_time_limit",
+        "seconds": 45.953686596000125,
+        "tiles": 46
+      },
+      {
+        "phase": "moved",
+        "available": true,
+        "reason": "map_time_limit",
+        "seconds": 45.77411427300012,
+        "tiles": 46
+      },
+      {
+        "phase": "restored",
+        "available": true,
+        "reason": "map_time_limit",
+        "seconds": 45.72495160499989,
+        "tiles": 55
+      }
+    ]
   }
 ]

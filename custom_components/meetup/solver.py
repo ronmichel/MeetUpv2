@@ -16,7 +16,6 @@ from .tile_grid import CAR_CAP,R,distance,interpolate,vector,cross,dot,unit,poin
 from .csr_overlay import TransferOverlay
 from .csr_graph import FWD,BWD,STOP,UNRESTRICTED,row
 from .traffic.matching import interval_cost
-from .ride_adapter import CarTaxiAdapter
 from .zone_approach import TargetSnap,walking_field
 from .bounds import speed_caps,attachment_pair_lower,domain_distance
 
@@ -753,10 +752,10 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                       tuple(r.parked_nodes[0] for r in results),forward=forward)
     parkings=[(parking_reference[i] if parking_reference is not None else approach.select(src,views[i],coverage)) if fixed and src.mode=='car' else None for i,src in enumerate(sources)]
     parked_nodes=[None]*len(sources)
-    adapters=[CarTaxiAdapter(overlay,v) for v in views]
     extra_board=_boarding_exceptions(network) if _proof_boarding else {}
     def depart(i,n,strict=False):
-        yield from adapters[i].depart(n,strict)
+        for a in overlay.car_out(n):
+            if strict or overlay.stop(a):yield a
         if sources[i].mode=='taxi' and n<len(network.car.osm_id):
             for a in extra_board.get(n,()):
                 yield overlay.arc_pieces[a][0] if a in overlay.arc_pieces else a
@@ -942,7 +941,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         labels[i].add_line(key,Line(t if forward else t+cost,cost if forward else -cost,ref,p,q,length,forward,kind,arc))
 
     def stop(i,n,t,ref):
-        if not fixed and views[i] is not None and views[i].kind=='upper' and not any(overlay.stop(a) and isfinite(adapters[i].cost(a)) for a in (*overlay.car_in(n),*overlay.car_out(n))):return
+        if not fixed and views[i] is not None and views[i].kind=='upper' and not any(overlay.stop(a) and isfinite(overlay.arc_cost(a,views[i])) for a in (*overlay.car_in(n),*overlay.car_out(n))):return
         if sources[i].mode=='taxi':
             w=overlay.other('car',n)
             if w>=0:
@@ -954,7 +953,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
 
     ride_entry=[array('d',[inf])*overlay.arc_count if not fixed and s.mode!='walking' else None for s in sources]
     def drive(i,a,t,ref,has_driven=False):
-        adapter=adapters[i];cost=adapter.cost(a)
+        cost=overlay.arc_cost(a,views[i])
         if not isfinite(cost):return
         strict_fixed=fixed and sources[i].mode=='car'
         if not strict_fixed and overlay.stop(a) and has_driven:stop(i,overlay.arc(a)[1],t,ref)
@@ -967,9 +966,9 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             if t+cost>=labels[i].times[labels[i].state(RIDE,a)] or t+cost>horizon(i)+EPS:return
             f=priority(i,RIDE,a,t+cost)
             if f>horizon(i)+EPS:return
-        step=adapter.leg(a)
-        if not fixed and overlay.stop(a):
-            orig,_,_,l,r,_,_=overlay.arc(a);piece(i,'car',network.car.arc_edge[orig],l,r,t,cost,ref,step[1],step[2],step[3],orig)
+        orig,u,v,l,r,_,_=overlay.arc(a);p,q=overlay.point('car',u),overlay.point('car',v)
+        step=('car',p,q,network.car.arc_len[orig]*abs(r-l),orig)
+        if not fixed and overlay.stop(a):piece(i,'car',network.car.arc_edge[orig],l,r,t,cost,ref,p,q,step[3],orig)
         offer(i,RIDE,a,t+cost,Ref(ref.state,ref.tail+(step,)),f)
 
     prior_result=None

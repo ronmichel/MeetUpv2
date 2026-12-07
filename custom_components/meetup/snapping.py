@@ -92,6 +92,14 @@ def strict_car(network,p,radius,wide,*,cancel=None,previous=None,excluded=(),tri
                   competitors,d>radius,position_assumption_uncertain=last or bool(excluded) or bool(tried))
 
 
+def paid_roots(network,guard,p,mode,radius,cancel,*,broad=False,nearest=False):
+    foot=safe_walk(network,guard,p,radius,cancel,nearest_only=nearest or mode=='walking' and not broad)
+    if mode=='walking':return foot
+    unrestricted=broad or nearest or not foot
+    direct=safe_stops(network,guard,p,radius if unrestricted else min(radius,10.),cancel,nearest_only=nearest)
+    return foot+[a for a in direct if unrestricted or a.meters<10.]
+
+
 def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,cancel=None,previous=None,accuracy=None,walk_recovery=0.,last_resort=False):
     if not 1/3.6<=walking_mps<=12/3.6:raise ValueError('walking speed outside 1–12 km/h')
     if radius<0 or car_recovery<0:raise ValueError('negative snap radius')
@@ -102,22 +110,16 @@ def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,canc
             src=strict_car(network,p,radius,pi*R,cancel=cancel,previous=previous,last=True)
         return replace(src,walking_mps=walking_mps)
     if mode not in ('walking','taxi'):raise ValueError('invalid mobile mode')
-    def candidates(g,r,*,gps=False,last=False):
-        foot=safe_walk(network,g,p,r,cancel,nearest_only=last or mode=='walking' and not gps)
-        if mode=='walking':return foot
-        direct=safe_stops(network,g,p,r if gps or last or not foot else min(r,10.),cancel,nearest_only=last)
-        return foot+[a for a in direct if gps or last or not foot or a.meters<10.]
-    roots=candidates(guard,radius);uncertain=not roots
+    roots=paid_roots(network,guard,p,mode,radius,cancel);uncertain=not roots
     if not roots and accuracy is not None and isfinite(accuracy) and accuracy>0:
-        # The attachment itself is a plausible GPS position, not a proven
-        # crossing of the obstacle between the reported point and the road.
-        roots=candidates(None,min(accuracy,radius),gps=True)
+        # A plausible GPS position, not a proven crossing of an obstacle.
+        roots=paid_roots(network,None,p,mode,min(accuracy,radius),cancel,broad=True)
         if previous is not None:roots.sort(key=lambda a:snap_rank((a.edge,a.fraction,a.point,a.meters),previous))
     if not roots and walk_recovery>0:
-        if walk_recovery>radius:roots=candidates(guard,walk_recovery)
-        if not roots:roots=candidates(None,max(radius,walk_recovery),last=True)
+        if walk_recovery>radius:roots=paid_roots(network,guard,p,mode,walk_recovery,cancel)
+        if not roots:roots=paid_roots(network,None,p,mode,max(radius,walk_recovery),cancel,nearest=True)
     if not roots and last_resort:
-        roots=candidates(guard,pi*R,last=True) or candidates(None,pi*R,last=True)
+        roots=paid_roots(network,guard,p,mode,pi*R,cancel,nearest=True) or paid_roots(network,None,p,mode,pi*R,cancel,nearest=True)
     if not roots:raise SnapError('no_safe_walk_snap')
     return Source(p,mode,walking_mps,tuple(replace(a,seconds=a.meters/walking_mps) for a in roots),
                   recovered=uncertain,position_assumption_uncertain=uncertain)
@@ -126,25 +128,20 @@ def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,canc
 def relax_source(network,guard,src,radius,recovery,accuracy,stage,cancel=None,*,wide=0.):
     """Reuse paid attachment search after an unsuccessful normal solve."""
     if src.mode=='car':return src
-    if stage==0:
+    if stage=='gps':
         if accuracy is None or not isfinite(accuracy) or accuracy<=0:return src
         g,r=None,accuracy
-    else:g,r=(guard if stage==1 else None),max(radius,recovery)
-    roots=safe_walk(network,g,src.point,r,cancel)
-    if src.mode=='taxi':
-        stops=safe_stops(network,g,src.point,r,cancel)
-        if stage==1 and wide>r and not stops and not any(a.graph=='car' for a in src.roots):
-            # A foot island without a viable boarding route needs paid access
-            # to the next safe stop, not arbitrary growth of the map.
-            stops=safe_stops(network,guard,src.point,wide,cancel,nearest_only=True)
-        roots+=stops
+    else:g,r=(guard if stage=='guarded' else None),max(radius,recovery)
+    roots=paid_roots(network,g,src.point,src.mode,r,cancel,broad=True)
+    if src.mode=='taxi' and stage=='guarded' and wide>r and not any(a.graph=='car' for a in (*roots,*src.roots)):
+        roots+=safe_stops(network,guard,src.point,wide,cancel,nearest_only=True)
     return extend_roots(src,roots)
 
 
 def extend_roots(src,roots,*,uncertain=True):
     def key(a):return a.graph,a.edge,a.fraction
     known={key(a) for a in src.roots}
-    extra={key(a):replace(a,seconds=a.meters/src.walking_mps) for a in roots if key(a) not in known}
+    extra={key(a):replace(a,seconds=0. if src.mode=='car' else a.meters/src.walking_mps) for a in roots if key(a) not in known}
     return replace(src,roots=src.roots+tuple(extra.values()),recovered=True,position_assumption_uncertain=src.position_assumption_uncertain or uncertain,group=None if uncertain else src.group) if extra else src
 
 
