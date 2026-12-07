@@ -32,10 +32,10 @@ class SnapError(ValueError):
     pass
 
 
-def _attachments(network,kind,guard,p,radius,cancel,nearest):
+def _attachments(network,kind,guard,p,radius,cancel,nearest,allowed=None):
     index=getattr(network,kind+'_index')
     def accept(e,q):
-        return (kind=='walk' or any(network.car.arc_flags[a]&STOP for a in network.car.arcs(e))) and (guard is None or guard.permits(p,q))
+        return (allowed is None or allowed(e)) and (kind=='walk' or any(network.car.arc_flags[a]&STOP for a in network.car.arcs(e))) and (guard is None or guard.permits(p,q))
     def fallback(e):
         # A barrier may block the perpendicular connector but not a safe
         # endpoint of the same road. Keep actual distance, never bypass it.
@@ -54,8 +54,8 @@ def safe_walk(network,guard,p,radius,cancel=None,*,nearest_only=False):
     return _attachments(network,'walk',guard,p,radius,cancel,nearest_only)
 
 
-def safe_stops(network,guard,p,radius,cancel=None,*,nearest_only=False):
-    return _attachments(network,'car',guard,p,radius,cancel,nearest_only)
+def safe_stops(network,guard,p,radius,cancel=None,*,nearest_only=False,allowed=None):
+    return _attachments(network,'car',guard,p,radius,cancel,nearest_only,allowed)
 
 
 def snap_rank(hit,previous=None):

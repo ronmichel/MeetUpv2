@@ -7,7 +7,7 @@ from functools import lru_cache
 from itertools import combinations,chain
 from .tile_grid import Coverage,SAFETY,R,point_tile,tile_bbox,tile_area,distance,corridor
 from .tiles import records_key
-from .csr_graph import compile_network,routing_element,STOP
+from .csr_graph import compile_network,routing_element,STOP,row
 from .connector import ConnectorGuard
 from .snapping import make_source,strict_car,relax_source,last_walk,safe_walk,safe_stops,walking_component,recovery_walk_roots,extend_roots,SnapError
 from .zone_approach import prepare_target
@@ -109,20 +109,32 @@ class SearchEngine:
         guard=ConnectorGuard(network,self.guard if previous is not None else None)
         self._invalidate_graph_memos();self.key=key;self.network=network;self.guard=guard;self.open_index=OpenIndex.build(network,Coverage(frozenset(self.records)),previous);self._prepared_dirty=dirty;self._compiled_records={k:r.fingerprint for k,r in self.records.items()}
     def _isolated_walk(self,sources,target,coverage,cancel):
-        # Only a small, sealed physical component with no possible car transfer
-        # proves a missing connection. An inconclusive traversal never prunes.
-        n=self.network;w=n.walk
-        groups=[s.roots for s in sources]+([target.walk+target.taxi_walk] if target else [])
-        entries=[{v for a in roots if a.graph=='walk' for v in w.endpoints(a.edge)} for roots in groups]
-        for i,roots in enumerate(groups):
-            mode=sources[i].mode if i<len(sources) else 'target'
-            if not roots or any(a.graph!='walk' for a in roots):continue
-            nodes=set()
-            if not all(walking_component(n,a,coverage,limit=2048,cancel=cancel,seen=nodes)[0] for a in roots):continue
-            if nodes.intersection(self.open_index.walk):continue
-            if any(s.mode!='walking' for s in sources) and any(n.walk_to_car_node[v]>=0 for v in nodes):continue
-            if target is not None and i<len(sources) and mode=='car':continue
-            if any(not nodes.intersection(e) for j,e in enumerate(entries) if j!=i):return i
+        # A bounded, undirected walk/car superset. Only a fully explored,
+        # sealed component disjoint from another root group can skip solve().
+        n=self.network;graphs={'walk':n.walk,'car':n.car}
+        groups=[s.roots for s in sources]+([target.attachments] if target else [])
+        entries=[{(a.graph,v) for a in roots for v in graphs[a.graph].endpoints(a.edge)} for roots in groups]
+        if len(entries)<2 or not all(entries):return None
+        opened={'walk':set(self.open_index.walk),'car':set(self.open_index.car)}
+        mixed=any(s.mode!='walking' for s in sources)
+        for i,roots in enumerate(entries):
+            stack=list(roots);seen=set()
+            while stack and len(seen)<=2048:
+                if cancel:cancel()
+                kind,v=stack.pop()
+                if (kind,v) in seen:continue
+                if v in opened[kind]:break
+                seen.add((kind,v));g=graphs[kind]
+                if kind=='walk':
+                    stack.extend((kind,u) for rev in (False,True) for u,_,_ in g.outgoing(v,rev))
+                else:
+                    stack.extend((kind,g.arc_v[a]) for a in g.outgoing(v))
+                    stack.extend((kind,g.arc_u[a]) for a in row(g.node_in_offsets,g.node_in_arcs,v))
+                if mixed:
+                    other,u=('car',n.walk_to_car_node[v]) if kind=='walk' else ('walk',n.car_to_walk_node[v])
+                    if u>=0:stack.append((other,u))
+            if not stack and (kind,v) in seen and len(seen)<=2048 and any(not seen.intersection(e) for j,e in enumerate(entries) if j!=i):
+                return i,seen
         return None
 
     def _static(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.,*,last_loaded=False):
@@ -165,7 +177,7 @@ class SearchEngine:
             failed.clear()
             isolated=self._isolated_walk(sources,target,coverage,cancel)
             if isolated is not None:
-                if target and isolated<len(sources):failed[isolated]=set()
+                if target and isolated[0]<len(sources):failed[isolated[0]]=set()
                 return None
             return solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance,proof_index=self.open_index,
                          _failed_car=failed if target or any(s.mode=='car' for s in sources) else None)
@@ -214,8 +226,9 @@ class SearchEngine:
         mark('map_recovery')
         for _ in range(8):
             if monotonic()>=deadline:return sources,target,None
-            isolated=self._isolated_walk(sources,target,coverage,cancel)
-            result=None if isolated is not None else solve(self.network,sources,target,cancel=cancel,coverage=coverage,_failed_car=failed)
+            island=self._isolated_walk(sources,target,coverage,cancel)
+            isolated=island[0] if island is not None else None
+            result=None if island is not None else solve(self.network,sources,target,cancel=cancel,coverage=coverage,_failed_car=failed)
             if result is not None:break
             if monotonic()>=deadline:return sources,target,None
             changed=list(sources)
@@ -226,7 +239,8 @@ class SearchEngine:
                     components={c.gps_components[c.edge_u[a.edge]] for a in src.roots}
                     # A far, already uncertain vehicle hypothesis may lie on
                     # a tiny pocket. Prefer the next larger public component.
-                    components=set(range(min(components))) if src.roots[0].meters>radius and min(components)>0 else None
+                    if src.roots[0].meters>radius:
+                        components=set(range(len(c.component_lengths)))-components if island is not None else set(range(min(components))) if min(components)>0 else None
                     exhausted=failed.get(i,())
                     if exhausted:
                         available={c.gps_components[c.arc_u[a]] for a in range(len(c.arc_edge)) if a not in exhausted}
@@ -236,11 +250,11 @@ class SearchEngine:
                                           last=True,components=components)
                 else:
                     roots=()
-                    if src.mode=='taxi' and not any(a.graph=='car' for a in src.roots):
-                        nodes=set()
-                        for a in src.roots:walking_component(self.network,a,None,cancel=cancel,directed=True,seen=nodes)
-                        if not any(self.network.walk_to_car_node[v]>=0 for v in nodes):
-                            roots=safe_stops(self.network,self.guard,src.point,pi*R,cancel,nearest_only=True) or safe_stops(self.network,None,src.point,pi*R,cancel,nearest_only=True)
+                    if src.mode=='taxi':
+                        c=self.network.car;tried={a.edge for a in src.roots if a.graph=='car'}
+                        def allowed(e):return e not in tried and (island is None or all(('car',v) not in island[1] for v in c.endpoints(e)))
+                        if island is not None or not tried:
+                            roots=safe_stops(self.network,self.guard,src.point,pi*R,cancel,nearest_only=True,allowed=allowed) or safe_stops(self.network,None,src.point,pi*R,cancel,nearest_only=True,allowed=allowed)
                     a=last_walk(self.network,src.point,src.roots,cancel,guard=self.guard,coverage=coverage)
                     changed[i]=extend_roots(src,tuple(roots)+((a,) if a is not None else ()))
             new_target=target

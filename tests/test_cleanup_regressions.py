@@ -189,9 +189,8 @@ def test_recovery_between_islands_is_only_paid_uncertain_hypothesis(tmp_path,mod
     out=engine.calculate((Position(a,mode,1.4,12.),Position(c,'stationary',1.4,0.)),(False,False),
                          radius=100.,max_area=tile_area(key),cache_only=True)
     assert not out.get('within_tolerance')
-    if out['route_available']:
-        assert out['position_assumption_uncertain'] and out['estimate']
-        assert out['individual_seconds'][0]>700.
+    assert out['route_available'] and out['position_assumption_uncertain'] and out['estimate'],out
+    assert out['individual_seconds'][0]>700.
 
 
 @pytest.mark.parametrize('fixed',[False,True])
@@ -536,11 +535,11 @@ def test_cancel_deadline_keeps_witness(tmp_path,monkeypatch):
 
 def test_sealed_foot_component_can_offer_paid_alternative():
     from custom_components.meetup.snapping import last_walk,extend_roots
-    a,b,c,d=xy(0),xy(20),xy(200),xy(250)
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a,b,c,d=(destination(center,90.,m) for m in (0.,20.,200.,250.))
     n=compile_network(osm([a,b,c,d],[((1,2),{}),((3,4),{})]));g=ConnectorGuard(n)
     src=make_source(n,g,a,'walking',1.4,10.)
     root=last_walk(n,a,src.roots,guard=g,coverage=search.Coverage(frozenset((point_tile(a),point_tile(b),point_tile(c),point_tile(d)))))
-    # Without sealed coverage a component switch must not be manufactured.
-    if root is not None:
-        recovered=extend_roots(src,(root,))
-        assert recovered.position_assumption_uncertain and recovered.roots[-1].seconds==pytest.approx(root.meters/1.4)
+    assert root is not None and n.walk.edge_way[root.edge]==101
+    recovered=extend_roots(src,(root,))
+    assert recovered.position_assumption_uncertain and recovered.roots[-1].seconds==pytest.approx(root.meters/1.4)
