@@ -32,10 +32,10 @@ class SnapError(ValueError):
     pass
 
 
-def _attachments(network,kind,guard,p,radius,cancel,nearest):
+def _attachments(network,kind,guard,p,radius,cancel,nearest,allowed=None):
     index=getattr(network,kind+'_index')
     def accept(e,q):
-        return (kind=='walk' or any(network.car.arc_flags[a]&STOP for a in network.car.arcs(e))) and (guard is None or guard.permits(p,q))
+        return (allowed is None or allowed(e)) and (kind=='walk' or any(network.car.arc_flags[a]&STOP for a in network.car.arcs(e))) and (guard is None or guard.permits(p,q))
     def fallback(e):
         # A barrier may block the perpendicular connector but not a safe
         # endpoint of the same road. Keep actual distance, never bypass it.
@@ -54,8 +54,8 @@ def safe_walk(network,guard,p,radius,cancel=None,*,nearest_only=False):
     return _attachments(network,'walk',guard,p,radius,cancel,nearest_only)
 
 
-def safe_stops(network,guard,p,radius,cancel=None,*,nearest_only=False):
-    return _attachments(network,'car',guard,p,radius,cancel,nearest_only)
+def safe_stops(network,guard,p,radius,cancel=None,*,nearest_only=False,allowed=None):
+    return _attachments(network,'car',guard,p,radius,cancel,nearest_only,allowed)
 
 
 def snap_rank(hit,previous=None):
@@ -89,7 +89,7 @@ def strict_car(network,p,radius,wide,*,cancel=None,previous=None,excluded=(),tri
     if not hits:raise SnapError('no_public_vehicle_snap')
     d=max(h[3] for h in hits)
     return Source(p,'car',0.,tuple(Attachment('car',*h,0.) for h in hits),max(radius,d) if last else wide if d>radius else radius,
-                  competitors,d>radius,position_assumption_uncertain=last or d>radius)
+                  competitors,d>radius,position_assumption_uncertain=last or bool(excluded) or bool(tried))
 
 
 def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,cancel=None,previous=None,accuracy=None,walk_recovery=0.,last_resort=False):
@@ -184,11 +184,11 @@ def recovery_walk_roots(network,guard,attachment,p,radius,coverage,cancel=None,*
 
 
 
-def last_walk(network,p,roots,cancel=None,*,reverse=False):
+def last_walk(network,p,roots,cancel=None,*,reverse=False,guard=None,coverage=None):
     """Nearest new directed entry on an already connected physical network.
 
-    Do not jump between sealed physical islands simply to manufacture a route.
-    The off-network connector remains a paid, uncertain position hypothesis.
+    A sealed component may be left only as an explicit paid snap hypothesis.
+    An open component still needs map expansion, not a speculative jump.
     """
     g=network.walk;physical=set();reached=set()
     for a in roots:
@@ -202,4 +202,8 @@ def last_walk(network,p,roots,cancel=None,*,reverse=False):
             a not in reached and (f&(FWD if reverse else BWD) or q==g.point(a)) or
             b not in reached and (f&(BWD if reverse else FWD) or q==g.point(b)))
     hit=network.walk_index.nearest(p,pi*R,accept,cancel)
+    if hit is None and coverage is not None and all(strictly_covered(g.point(v),coverage.keys) for v in physical):
+        def outside(e,q):return all(v not in physical for v in g.endpoints(e))
+        hit=network.walk_index.nearest(p,pi*R,lambda e,q:outside(e,q) and (guard is None or guard.permits(p,q)),cancel)
+        if hit is None and guard is not None:hit=network.walk_index.nearest(p,pi*R,outside,cancel)
     return Attachment('walk',*hit,0.) if hit else None

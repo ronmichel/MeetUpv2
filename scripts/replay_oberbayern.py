@@ -27,7 +27,17 @@ def local_snap_evidence(index,p,mode):
         raw.update(((e['type'],e['id']),e) for e in part)
     n=compile_network(raw.values());g=ConnectorGuard(n);c=n.car
     def describe(h,graph):
-        return dict(meters=h[3],way=graph.edge_way[h[0]],point=h[2],fraction=h[1]) if h else None
+        if h is None:return None
+        row=dict(meters=h[3],way=graph.edge_way[h[0]],point=h[2],fraction=h[1])
+        if graph is c:
+            comp=c.gps_components[c.edge_u[h[0]]]
+            row.update(component=comp,component_length=c.component_lengths[comp] if comp>=0 else None)
+        else:
+            from custom_components.meetup.snapping import Attachment,walking_component
+            a=Attachment('walk',*h,0.)
+            closed,nodes=walking_component(n,a,Coverage(keys-{tuple(k) for k,_ in missing}))
+            row.update(component_sealed=closed,component_nodes=len(nodes))
+        return row
     h=n.car_index.nearest(p,3000.,lambda e,q:any(c.arc_flags[x]&GPS for x in c.arcs(e)))
     w=n.walk_index.nearest(p,3000.,lambda e,q:True)
     clearance=Coverage(keys-{tuple(k) for k,_ in missing}).clearance(p)
@@ -144,9 +154,14 @@ def main():
     p.add_argument('--shard',type=int,required=True);p.add_argument('--shards',type=int,default=5)
     p.add_argument('--area',type=float,default=600.)
     p.add_argument('--diagnose-only',action='store_true')
+    p.add_argument('--recent',action='store_true');p.add_argument('--snap-only',action='store_true')
     a=p.parse_args()
     index=PBFIndex(a.pbf,a.pbf.with_suffix('.sqlite'));index.build()
-    cases=json.loads(Path(__file__).with_name('oberbayern_failures.json').read_text())
+    cases=json.loads(Path(__file__).with_name('oberbayern_release_failures.json' if a.recent else 'oberbayern_failures.json').read_text())
+    if a.snap_only:
+        for fixture in cases[a.shard::a.shards]:
+            c=fixture['case'];print('REPLAY_INPUT',json.dumps(dict(case=c,snap=[local_snap_evidence(index,tuple(p),m) for p,m in zip(c['points'],c['modes'])])),flush=True)
+        a.output.write_text('{}');return
     if a.diagnose_only:
         diagnose(index,cases);a.output.write_text('{}');return
     out=[];stats=Counter()

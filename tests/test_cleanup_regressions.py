@@ -178,7 +178,7 @@ def test_map_deadline_preserves_completed_route(tmp_path,monkeypatch):
 
 
 @pytest.mark.parametrize('mode',['walking','taxi'])
-def test_recovery_does_not_invent_connection_between_islands(tmp_path,mode):
+def test_recovery_between_islands_is_only_paid_uncertain_hypothesis(tmp_path,mode):
     from custom_components.meetup.tile_grid import tile_area
     key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
     a=destination(center,270.,600.);b=destination(a,0.,50.)
@@ -188,7 +188,9 @@ def test_recovery_does_not_invent_connection_between_islands(tmp_path,mode):
     engine.records[key]=TileRecord(key,tuple(raw),time.time(),'test')
     out=engine.calculate((Position(a,mode,1.4,12.),Position(c,'stationary',1.4,0.)),(False,False),
                          radius=100.,max_area=tile_area(key),cache_only=True)
-    assert not out['route_available'] and not out.get('within_tolerance')
+    assert not out.get('within_tolerance')
+    assert out['route_available'] and out['position_assumption_uncertain'] and out['estimate'],out
+    assert out['individual_seconds'][0]>700.
 
 
 @pytest.mark.parametrize('fixed',[False,True])
@@ -323,7 +325,8 @@ def test_connection_search_can_exceed_optimization_area(tmp_path,monkeypatch):
     assert out['search_area_km2']>tile_area(key)
 
 
-def test_optional_growth_cannot_discard_valid_current_route(tmp_path,monkeypatch):
+@pytest.mark.parametrize('exhausted',[False,True])
+def test_optional_growth_cannot_discard_valid_current_route(tmp_path,monkeypatch,exhausted):
     key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
     a=destination(center,270.,100.);b=destination(center,90.,100.)
     engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
@@ -333,6 +336,10 @@ def test_optional_growth_cannot_discard_valid_current_route(tmp_path,monkeypatch
         src,target,r=original(*args,**kwargs)
         return src,target,r if len(engine.records)==1 else None
     monkeypatch.setattr(engine,'_static',static)
+    # Exercise witness restoration, not the independent sealed-graph recovery.
+    monkeypatch.setattr(search,'sealed_unreachable',lambda *args,**kw:False)
+    frontier=search.Coverage.frontier
+    monkeypatch.setattr(search.Coverage,'frontier',lambda c:set() if exhausted and len(c.keys)>1 else frontier(c))
     actual=search.proof
     def unresolved(*args,**kw):
         meta=actual(*args,**kw);meta.update(conditional_map_within_tolerance=False,within_tolerance=False,snap_covered=False,
@@ -346,6 +353,9 @@ def test_optional_growth_cannot_discard_valid_current_route(tmp_path,monkeypatch
     out=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),(False,False),
                          radius=10.,cache_only=True,max_area=1500.,max_extensions=1)
     assert out['route_available'] and out['estimate'] and not out['within_tolerance']
+    assert out['search_pending']==(not exhausted),out
+    assert out['map_deferred']==exhausted,out
+    assert out['map_reason']==('area_limit_or_no_frontier' if exhausted else 'map_step_limit'),out
     assert out['travel_seconds']==pytest.approx(100/1.4,abs=.01)
 
 
@@ -462,3 +472,74 @@ def test_recovery_roots_are_unique_and_preserve_paid_costs():
     assert result.roots==(a,replace(b,seconds=15.))
     assert result.group==1 and result.recovered and not result.position_assumption_uncertain
     assert extend_roots(result,(a,b)) is result
+
+
+@pytest.mark.parametrize('meters',[100.,200.,599.,601.])
+def test_car_gps_recovery_only_uncertain_beyond_normal_domain(meters):
+    a,b=xy(0),xy(200)
+    net=compile_network(osm([a,b],[((1,2),{})]));guard=ConnectorGuard(net)
+    src=make_source(net,guard,destination(a,0.,meters),'car',1.4,100.,500.,last_resort=True)
+    assert src.position_assumption_uncertain==(meters>600.)
+    assert all(r.seconds==0. for r in src.roots)
+    if 100.<meters<600.:
+        assert src.recovered and src.free_radius==600.
+
+
+def test_connection_and_refresh_share_finite_deadline(tmp_path,monkeypatch):
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a=destination(center,270.,100.);b=destination(center,90.,100.)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.records[key]=TileRecord(key,(),time.time(),'test')
+    clock=[10.];calls=[]
+    monkeypatch.setattr(search,'monotonic',lambda:clock[0])
+    monkeypatch.setattr(engine,'_static',lambda *args,**kw:((),None,None))
+    def acquire(keys,**kwargs):
+        calls.append(kwargs['deadline'])
+        if len(calls)==1:return 0,None
+        k=next(iter(keys))
+        engine.records[k]=TileRecord(k,(),time.time(),'test')
+        clock[0]=191.
+        return 1,None
+    monkeypatch.setattr(engine,'_acquire',acquire)
+    out=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'stationary',1.4,0.)),
+                         (False,False),radius=10.,cache_only=True,max_area=1500.)
+    assert calls==[190.,190.]
+    assert not out['route_available'] and out['search_pending'] and out['map_reason']=='map_time_limit',out
+
+
+def test_last_resort_deadline_does_not_cache_incomplete_search(tmp_path,monkeypatch):
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    coverage=search.Coverage(frozenset())
+    monkeypatch.setattr(search,'monotonic',lambda:181.)
+    def unexpected(*args,**kw):pytest.fail('expired recovery must not start another solve')
+    monkeypatch.setattr(search,'solve',unexpected)
+    assert engine._last_resort((),None,coverage,None,100.,deadline=180.)==((),None,None)
+    assert engine.resort_memo is None
+
+
+def test_cancel_deadline_keeps_witness(tmp_path,monkeypatch):
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a=destination(center,270.,100.);b=destination(center,90.,100.)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{})])),time.time(),'test')
+    clock=[0.]
+    monkeypatch.setattr(search,'monotonic',lambda:clock[0])
+    def proof(*args,**kw):
+        clock[0]=46.;args[-1]()
+        pytest.fail('deadline must interrupt proof')
+    monkeypatch.setattr(search,'proof',proof)
+    out=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),(False,False),radius=10.)
+    assert out['route_available'] and out['estimate'] and out['map_reason']=='map_time_limit'
+    assert not out['within_tolerance']
+
+
+def test_sealed_foot_component_can_offer_paid_alternative():
+    from custom_components.meetup.snapping import last_walk,extend_roots
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a,b,c,d=(destination(center,90.,m) for m in (0.,20.,200.,250.))
+    n=compile_network(osm([a,b,c,d],[((1,2),{}),((3,4),{})]));g=ConnectorGuard(n)
+    src=make_source(n,g,a,'walking',1.4,10.)
+    root=last_walk(n,a,src.roots,guard=g,coverage=search.Coverage(frozenset((point_tile(a),point_tile(b),point_tile(c),point_tile(d)))))
+    assert root is not None and n.walk.edge_way[root.edge]==101
+    recovered=extend_roots(src,(root,))
+    assert recovered.position_assumption_uncertain and recovered.roots[-1].seconds==pytest.approx(root.meters/1.4)

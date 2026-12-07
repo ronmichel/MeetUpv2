@@ -1,0 +1,252 @@
+[
+  {
+    "case": {
+      "seed": 130330,
+      "case": 5,
+      "people": 3,
+      "modes": [
+        "car",
+        "taxi",
+        "taxi"
+      ],
+      "zone_index": null,
+      "points": [
+        [
+          47.64852576500298,
+          12.48560963811462
+        ],
+        [
+          47.81624412256096,
+          12.58087271043317
+        ],
+        [
+          47.70803647045189,
+          12.522538945134613
+        ]
+      ],
+      "moved": [
+        [
+          47.6486001597202,
+          12.485708147032454
+        ],
+        [
+          47.81624412256096,
+          12.58087271043317
+        ],
+        [
+          47.70803647045189,
+          12.522538945134613
+        ]
+      ],
+      "move_index": 0,
+      "shift_m": 11.085339393604858,
+      "accuracy_m": [
+        50,
+        null,
+        25
+      ],
+      "walking_kmh": [
+        5.7,
+        4.4,
+        3.9
+      ],
+      "minimum_km": 7.171655221018292,
+      "span_km": 19.964033723220474,
+      "sampling": "geographic",
+      "attempts": 6
+    },
+    "baseline": [
+      {
+        "phase": "cold",
+        "available": false,
+        "reason": "no_public_vehicle_snap",
+        "seconds": 307.77046430700005,
+        "tiles": 5
+      },
+      {
+        "phase": "unchanged",
+        "available": false,
+        "reason": "no_public_vehicle_snap",
+        "seconds": 0.002355760000000373,
+        "tiles": 5
+      },
+      {
+        "phase": "moved",
+        "available": false,
+        "reason": "no_public_vehicle_snap",
+        "seconds": 307.00749347300007,
+        "tiles": 5
+      },
+      {
+        "phase": "restored",
+        "available": false,
+        "reason": "no_public_vehicle_snap",
+        "seconds": 307.848266545,
+        "tiles": 5
+      }
+    ]
+  },
+  {
+    "case": {
+      "seed": 130331,
+      "case": 2,
+      "people": 3,
+      "modes": [
+        "taxi",
+        "taxi",
+        "taxi"
+      ],
+      "zone_index": null,
+      "points": [
+        [
+          47.87640766244313,
+          12.435200029504019
+        ],
+        [
+          48.039250619571575,
+          12.385684153102375
+        ],
+        [
+          47.96887595011999,
+          12.32877180081013
+        ]
+      ],
+      "moved": [
+        [
+          47.87640766244313,
+          12.435200029504019
+        ],
+        [
+          48.039250619571575,
+          12.385684153102375
+        ],
+        [
+          47.96893120649888,
+          12.32894785137745
+        ]
+      ],
+      "move_index": 2,
+      "shift_m": 14.47546057537799,
+      "accuracy_m": [
+        25,
+        5,
+        null
+      ],
+      "walking_kmh": [
+        4.5,
+        5.1,
+        3.9
+      ],
+      "minimum_km": 8.897404804414268,
+      "span_km": 18.478932398439266,
+      "sampling": "geographic",
+      "attempts": 1
+    },
+    "baseline": [
+      {
+        "phase": "cold",
+        "available": false,
+        "reason": "connection_memory_limit",
+        "seconds": 1650.989515763,
+        "tiles": 128
+      },
+      {
+        "phase": "unchanged",
+        "available": false,
+        "reason": "connection_memory_limit",
+        "seconds": 0.6642153279999548,
+        "tiles": 128
+      },
+      {
+        "phase": "moved",
+        "available": false,
+        "reason": "connection_memory_limit",
+        "seconds": 263.76008709000007,
+        "tiles": 128
+      },
+      {
+        "phase": "restored",
+        "available": false,
+        "reason": "connection_memory_limit",
+        "seconds": 265.54266009699995,
+        "tiles": 128
+      }
+    ]
+  },
+  {
+    "case": {
+      "seed": 110121,
+      "case": 6,
+      "people": 2,
+      "modes": [
+        "stationary",
+        "walking"
+      ],
+      "zone_index": null,
+      "points": [
+        [
+          47.53802857632743,
+          12.882636932042322
+        ],
+        [
+          47.55246922552264,
+          12.861489736869885
+        ]
+      ],
+      "moved": [
+        [
+          47.53802857632743,
+          12.882636932042322
+        ],
+        [
+          47.55243575694498,
+          12.86113139120323
+        ]
+      ],
+      "move_index": 1,
+      "shift_m": 27.149127452862466,
+      "accuracy_m": [
+        0,
+        50
+      ],
+      "walking_kmh": [
+        5.5,
+        5.7
+      ],
+      "minimum_km": 2.257819526636801,
+      "span_km": 2.257819526636801,
+      "sampling": "geographic",
+      "attempts": 1
+    },
+    "baseline": [
+      {
+        "phase": "cold",
+        "available": false,
+        "reason": "connection_memory_limit",
+        "seconds": 83.7617904519999,
+        "tiles": 128
+      },
+      {
+        "phase": "unchanged",
+        "available": false,
+        "reason": "connection_memory_limit",
+        "seconds": 0.5587358630000381,
+        "tiles": 128
+      },
+      {
+        "phase": "moved",
+        "available": false,
+        "reason": "connection_memory_limit",
+        "seconds": 12.349925539000083,
+        "tiles": 128
+      },
+      {
+        "phase": "restored",
+        "available": false,
+        "reason": "connection_memory_limit",
+        "seconds": 12.261136166000028,
+        "tiles": 128
+      }
+    ]
+  }
+]
