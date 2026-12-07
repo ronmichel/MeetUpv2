@@ -1,29 +1,63 @@
 name: Random Oberbayern OSM routing
 on:
-  push:
-    branches: [cleanup/solver-ablation]
-    paths: ['scripts/random_oberbayern.py', '.github/workflows/random-oberbayern.yml', 'custom_components/meetup/search.py', 'custom_components/meetup/snapping.py']
+  workflow_run:
+    workflows: ['Validate clean-slate MeetUp']
+    branches: [main]
+    types: [completed]
   workflow_dispatch:
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: random-oberbayern-${{ github.ref }}
+  group: random-oberbayern-${{ github.event.workflow_run.head_sha || github.sha }}
   cancel-in-progress: true
 jobs:
   osm:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success')
+    outputs:
+      run: ${{ steps.release.outputs.run }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - name: Require the published release at the validated commit
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT" == workflow_dispatch ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          version="$(python3 -c 'import json; print(json.load(open("custom_components/meetup/manifest.json"))["version"])')"
+          tag="v$version"
+          if ! gh release view "$tag" --json isDraft --jq '.isDraft' | grep -Fxq false; then
+            echo "No published release for $tag; skipping."
+            exit 0
+          fi
+          git fetch --no-tags origin "refs/tags/$tag:refs/tags/$tag"
+          if [[ "$(git rev-parse "$tag^{commit}")" != "$(git rev-parse HEAD)" ]]; then
+            echo "Validated commit is not the release commit; skipping."
+            exit 0
+          fi
+          echo "Testing published $tag at $(git rev-parse HEAD)"
+          echo "run=true" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
+        if: steps.release.outputs.run == 'true'
         with:
           name: oberbayern-pbf
           run-id: 47646664203
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/osm
       - name: Verify the exact baseline extract
+        if: steps.release.outputs.run == 'true'
         run: (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
+        if: steps.release.outputs.run == 'true'
         with:
           name: oberbayern-pbf
           path: ${{ runner.temp }}/osm/
@@ -31,19 +65,23 @@ jobs:
           retention-days: 14
   random:
     needs: osm
+    if: needs.osm.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         people: [2, 3, 4]
+        batch: [0, 1]
         distance:
-          - {min: 1, max: 5, seed: 101}
-          - {min: 5, max: 15, seed: 202}
-          - {min: 15, max: 25, seed: 303}
-          - {min: 25, max: 40, seed: 404}
+          - {min: 1, max: 5, seed: 1101}
+          - {min: 5, max: 15, seed: 1202}
+          - {min: 15, max: 25, seed: 1303}
+          - {min: 25, max: 40, seed: 1404}
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.13'
@@ -58,14 +96,15 @@ jobs:
           MIN_KM: ${{ matrix.distance.min }}
           MAX_KM: ${{ matrix.distance.max }}
           SEED: ${{ matrix.distance.seed }}
+          BATCH: ${{ matrix.batch }}
         run: |
           set -euo pipefail
           (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
-          python -u scripts/random_oberbayern.py --pbf "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" --people "$PEOPLE" --min-km "$MIN_KM" --max-km "$MAX_KM" --seed "$((SEED * 10 + PEOPLE))" --output "$RUNNER_TEMP/random.json" | tee "$RUNNER_TEMP/random.log"
+          python -u scripts/random_oberbayern.py --pbf "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" --people "$PEOPLE" --min-km "$MIN_KM" --max-km "$MAX_KM" --seed "$((SEED * 100 + PEOPLE * 10 + BATCH))" --output "$RUNNER_TEMP/random.json" | tee "$RUNNER_TEMP/random.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: random-${{ matrix.people }}-${{ matrix.distance.min }}-${{ matrix.distance.max }}
+          name: random-${{ matrix.people }}-${{ matrix.distance.min }}-${{ matrix.distance.max }}-${{ matrix.batch }}
           path: |
             ${{ runner.temp }}/random.json
             ${{ runner.temp }}/random.log
