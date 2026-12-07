@@ -16,9 +16,8 @@ def _number(value):
 
 
 def pbf_status(engine,configured):
-    if not configured:return 'disabled'
-    index=engine.provider.pbf if engine is not None else None
-    if index is None:return 'pending'
+    index=getattr(getattr(engine,'provider',None),'pbf',None)
+    if index is None:return 'pending' if configured else 'disabled'
     try:return index.status()
     except (OSError,ValueError):return 'pending'
 

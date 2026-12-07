@@ -3,6 +3,7 @@ from dataclasses import dataclass,replace
 from math import isfinite,pi
 from .csr_graph import STOP,GPS,FWD,BWD,row
 from .tile_grid import R,distance,strictly_covered
+from .flightlog import traced
 
 
 @dataclass(frozen=True,slots=True)
@@ -100,6 +101,7 @@ def paid_roots(network,guard,p,mode,radius,cancel,*,broad=False,nearest=False):
     return foot+[a for a in direct if unrestricted or a.meters<10.]
 
 
+@traced('make_source')
 def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,cancel=None,previous=None,accuracy=None,walk_recovery=0.,last_resort=False):
     if not 1/3.6<=walking_mps<=12/3.6:raise ValueError('walking speed outside 1–12 km/h')
     if radius<0 or car_recovery<0:raise ValueError('negative snap radius')
@@ -119,7 +121,7 @@ def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,canc
         if walk_recovery>radius:roots=paid_roots(network,guard,p,mode,walk_recovery,cancel)
         if not roots:roots=paid_roots(network,None,p,mode,max(radius,walk_recovery),cancel,nearest=True)
     if not roots and last_resort:
-        roots=paid_roots(network,guard,p,mode,pi*R,cancel,nearest=True) or paid_roots(network,None,p,mode,pi*R,cancel,nearest=True)
+        roots=paid_roots(network,None,p,mode,pi*R,cancel,nearest=True)
     if not roots:raise SnapError('no_safe_walk_snap')
     return Source(p,mode,walking_mps,tuple(replace(a,seconds=a.meters/walking_mps) for a in roots),
                   recovered=uncertain,position_assumption_uncertain=uncertain)
@@ -201,6 +203,5 @@ def last_walk(network,p,roots,cancel=None,*,reverse=False,guard=None,coverage=No
     hit=network.walk_index.nearest(p,pi*R,accept,cancel)
     if hit is None and coverage is not None and all(strictly_covered(g.point(v),coverage.keys) for v in physical):
         def outside(e,q):return all(v not in physical for v in g.endpoints(e))
-        hit=network.walk_index.nearest(p,pi*R,lambda e,q:outside(e,q) and (guard is None or guard.permits(p,q)),cancel)
-        if hit is None and guard is not None:hit=network.walk_index.nearest(p,pi*R,outside,cancel)
+        hit=network.walk_index.nearest(p,pi*R,outside,cancel)
     return Attachment('walk',*hit,0.) if hit else None

@@ -125,7 +125,7 @@ def capture_inputs(engine,settings,source_ids,snapshot,cache_only,traffic_cache_
     positions,flags=snapshot
     return dict(settings={k:v for k,v in settings.items() if k in _SETTINGS and type(v) in (int,float,bool) or k=='traffic_strategy' and v in ('vector','hybrid','raster_first','raster')},
         cache_only=cache_only,traffic_cache_only=traffic_cache_only,
-        pbf_configured=bool(settings.get('pbf_path')),traffic_key_configured=bool(settings.get('tomtom_key')),
+        pbf_configured=bool(settings.get('pbf_path') or getattr(getattr(engine,'provider',None),'pbf',None)),traffic_key_configured=bool(settings.get('tomtom_key')),
         loaded_tiles=[dict(key=k,fingerprint=r.fingerprint.hex(),source=r.source,source_version=r.source_version)
                       for k,r in getattr(engine,'records',{}).items()],
         map_span=getattr(engine,'map_span',None),previous_point=getattr(engine,'previous_point',None),
@@ -193,7 +193,7 @@ def run_recorded(fallback,calculate,*args,limits=(15.,45.),inputs=None,secret=''
                     summary.update({k:final[k] for k in ('latitude','longitude','path_km','target_parking_walk_meters','snap_recovered','traffic_gps_recovery_sources','held_previous_point') if k in final})
                     meta=dict(timestamp_utc=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ'),version=json.loads(Path(__file__).with_name('manifest.json').read_text())['version'],
                               triggers=triggers,elapsed_seconds=elapsed,first_route_seconds=trace.first,first_static_route_seconds=trace.static,optimal_seconds=trace.optimal,
-                              outcome=outcome,error=error,dropped_events=trace.dropped,route_lost_after_first_result=trace.first is not None and not available and outcome=='completed')
+                              outcome=outcome,error=error,dropped_events=trace.dropped,route_lost_after_first_result=trace.first is not None and not available and outcome=='completed',static_route_lost=trace.static is not None and not available and outcome=='completed')
                     if details:
                         try:meta.update(details())
                         except Exception:meta['details_unavailable']=True

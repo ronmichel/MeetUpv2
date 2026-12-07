@@ -458,9 +458,8 @@ def test_remote_taxi_target_searches_nearest_once(monkeypatch,blocked):
     assert target.air_fallback and target.recovered
     assert target.walk[0].meters==pytest.approx(800.,abs=.01)
     assert not target.taxi_walk
-    assert len(calls)==(4 if blocked else 3)
-    assert all(nearest for _,_,nearest in calls[2:])
-    assert calls[-1][0]==blocked
+    assert len(calls)==3
+    assert calls[-1][0] and calls[-1][2]
 
 
 def test_recovery_roots_are_unique_and_preserve_paid_costs():
@@ -601,3 +600,17 @@ def test_traffic_recovery_proof_uses_recovered_source_domain(tmp_path,monkeypatc
     assert out['route_available'] and out['position_assumption_uncertain'] and not out['within_tolerance'],out
     assert len(calls)>=1 and all(src==recovered[0][0] and domains==(900.,) for src,domains in calls)
 
+
+
+def test_sealed_car_island_skips_all_previously_tried_component_edges(tmp_path):
+    from custom_components.meetup.tile_grid import tile_area
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);p=((s+n)/2,(w+e)/2)
+    a=destination(p,0.,20.);b=destination(a,0.,20.);c=destination(b,0.,20.)
+    d=destination(p,90.,750.);q=destination(p,90.,1000.)
+    raw=osm([a,b,c,d,q],[((1,2,3),{}),((4,5),{})])
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.records[key]=TileRecord(key,tuple(raw),time.time(),'test')
+    out=engine.calculate((Position(p,'car',1.4,5.),Position(q,'car',1.4,5.)),(False,False),
+                         radius=100.,max_area=tile_area(key),cache_only=True,max_extensions=0)
+    assert out['route_available'] and out['position_assumption_uncertain'] and not out['within_tolerance'],out
+    assert out['snap_recovered']==[0]

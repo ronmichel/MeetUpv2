@@ -257,8 +257,10 @@ class SearchEngine:
                     components={c.gps_components[c.edge_u[a.edge]] for a in src.roots}
                     # A far, already uncertain vehicle hypothesis may lie on
                     # a tiny pocket. Prefer the next larger public component.
-                    if src.roots[0].meters>radius:
-                        components=set(range(len(c.component_lengths)))-components if island is not None and island[2] else set(range(min(components))) if min(components)>0 else None
+                    if island is not None and island[2]:
+                        components=set(range(len(c.component_lengths)))-components
+                    elif src.roots[0].meters>radius:
+                        components=set(range(min(components))) if min(components)>0 else None
                     exhausted=failed.get(i,())
                     if exhausted:
                         available={c.gps_components[c.arc_u[a]] for a in range(len(c.arc_edge)) if a not in exhausted}
@@ -272,7 +274,7 @@ class SearchEngine:
                         c=self.network.car;tried={a.edge for a in src.roots if a.graph=='car'}
                         def allowed(e):return e not in tried and (island is None or all(('car',v) not in island[1] for v in c.endpoints(e)))
                         if island is not None or not tried:
-                            roots=safe_stops(self.network,self.guard,src.point,pi*R,cancel,nearest_only=True,allowed=allowed) or safe_stops(self.network,None,src.point,pi*R,cancel,nearest_only=True,allowed=allowed)
+                            roots=safe_stops(self.network,None,src.point,pi*R,cancel,nearest_only=True,allowed=allowed)
                     a=last_walk(self.network,src.point,src.roots,cancel,guard=self.guard,coverage=coverage)
                     changed[i]=extend_roots(src,tuple(roots)+((a,) if a is not None else ()))
             new_target=target

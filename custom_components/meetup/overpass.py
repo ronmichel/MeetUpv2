@@ -191,7 +191,7 @@ class OverpassPool:
                     mime=headers.get('Content-Type','').split(';',1)[0].strip().lower()
                     attempt=dict(mirror=self.endpoints.index(endpoint)+1,outcome=outcome,content_type=mime if mime in ('application/json','text/html','text/plain','application/xml','text/xml','application/octet-stream') else 'other' if mime else 'unknown',wire_bytes=count,seconds=round(time.monotonic()-started,3),tiles=len(keys))
                     self.attempts.append(attempt)
-                if active():record('overpass_request',host=host,keys=keys,http_status=status,backoff_seconds=delay,**dict(attempt,outcome=outcome if outcome in ('ok','cancelled','resource_remark','remark') else error_code(outcome)))
+                if active():record('overpass_request',host=host,keys=keys,http_status=status,backoff_seconds=delay,**dict(attempt,outcome=outcome if outcome in ('ok','cancelled','resource_remark','remark','TimeoutError','JSONDecodeError') else error_code(outcome)))
                 if outcome not in ('ok','cancelled','map_time_limit','download_budget','overpass_busy'):_LOGGER.warning('Overpass request: %s',attempt)
         raise FetchDeferred('response_limit' if split else 'overpass_busy' if busy else 'overpass_unavailable' if failed else 'overpass_cooldown')
 
