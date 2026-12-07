@@ -1,7 +1,7 @@
 name: Exact routing replay
 on:
   push:
-    branches: ['test/**']
+    branches: ['test/**', ci/merged-routing-tests]
   workflow_dispatch:
     inputs:
       source_run:

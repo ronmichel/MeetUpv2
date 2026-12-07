@@ -1,5 +1,7 @@
 name: Live Overpass routing (up to 5 km)
 on:
+  push:
+    branches: [ci/merged-routing-tests]
   workflow_dispatch:
     inputs:
       people:
@@ -26,7 +28,7 @@ jobs:
       - run: python -m pip install pytest aiohttp
       - name: Random coordinates, live OSM and simulated traffic
         env:
-          PEOPLE: ${{ inputs.people }}
+          PEOPLE: ${{ inputs.people || '2' }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/results"
@@ -36,6 +38,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: overpass-${{ inputs.people }}
+          name: overpass-${{ inputs.people || '2' }}
           path: ${{ runner.temp }}/results/
           retention-days: 30
