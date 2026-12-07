@@ -344,7 +344,7 @@ def test_progress_and_followup_guard_against_superseded_snapshots(monkeypatch):
     c._last_input=None;c._generation=0;c._closed=False;c.slots=('a','b');c.count=2;c._engine_lock=RLock()
     c.settings={'log_first_route_seconds':0,'log_optimal_route_seconds':0}
     c.data=None;c.snapshot=lambda:snap
-    updates=[];timers=[]
+    updates=[]
     c.async_set_updated_data=lambda data:updates.append(data)
     def calculate(*args,**kw):
         kw['on_progress'](dict(status='estimate',route_available=True,search_pending=True,individual_seconds=[50.,50.]))
@@ -359,4 +359,9 @@ def test_progress_and_followup_guard_against_superseded_snapshots(monkeypatch):
         assert result['search_pending'] and c._followup is not None
         c._cancel_followup();c._plan_followup(result,snap,0,asyncio.get_running_loop())
         assert c._followup is None  # no tight loop without a changed result
+        async def superseded(fn,*args):
+            data=fn(*args);c.cancel();await asyncio.sleep(0);return data
+        c.hass.async_add_executor_job=superseded
+        await c._async_update_data()
+        assert len(updates)==1
     asyncio.run(run())

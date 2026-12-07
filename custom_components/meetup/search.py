@@ -193,8 +193,9 @@ class SearchEngine:
                 except SnapError as exc:exc.slot=anchor;raise
             target=self.target_memo[1]
             if active():event('snap_target',slot=anchor,**snap_summary(target))
-        failed={}
+        failed={};isolated=None
         def route():
+            nonlocal isolated
             failed.clear()
             isolated=self._isolated_walk(sources,target,coverage,cancel,radius)
             if isolated is not None:
@@ -240,7 +241,7 @@ class SearchEngine:
                 sources=tuple(changed);target=new_target
                 if active():event('recovery_stage',stage=stage,sources=[snap_summary(x) for x in sources],target=snap_summary(target) if target else None)
                 result=route()
-        row=(sources,target,result);self.static_memo=(key,row);return row
+        row=(sources,target,result);self.static_memo=(key,row,isolated);return row
     def _reverse_traffic_recovery(self,sources,target,views,blocked,failed,seed_point,cancel):
         """One directed reachability pass per cost domain; solve validates any added roots."""
         n=self.network;c=n.car;changed=list(sources)
@@ -453,18 +454,18 @@ class SearchEngine:
             except SnapError:pass
         return result,traffic,held
 
-    def _evaluate_and_recover_traffic(self,sources,target,result,enabled,accuracy,mobile,car_recovery,radius,previous,tolerance,coverage,session,cache_only,cancel,expansion_deadline,failed_traffic,on_validated):
+    def _evaluate_and_recover_traffic(self,sources,target,result,enabled,accuracy,mobile,car_recovery,radius,previous,tolerance,coverage,session,cache_only,cancel,expansion_deadline,failed_traffic,on_validated,preview_first=False):
         baseline=result;recovered_traffic=()
         failure_key=(self.key,sources,target,frozenset(session.run.snapshot))
         reuse_failure=failed_traffic is not None and failed_traffic[0]==failure_key
         traffic=failed_traffic[1] if reuse_failure else evaluate(self.network,sources,target,enabled,self.client,static=result,tolerance=tolerance,
-            session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,on_validated=on_validated,optimization_remaining=lambda:expansion_deadline-monotonic())
+            session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,on_validated=on_validated,preview_first=preview_first,optimization_remaining=lambda:expansion_deadline-monotonic())
         if not reuse_failure and (traffic.nominal is None or monotonic()<expansion_deadline and traffic.reason!='time_limit' and any(f and s.mode=='car' and not r.arcs for f,s,r in zip(enabled,sources,traffic.nominal.routes))):
             evidence_count=len(session.run.snapshot)
             recovered,changed=recover_blocked(self.network,sources,target,enabled,accuracy,car_recovery,traffic,session,self.client,previous,cancel,cache_only=cache_only,near_radius=radius)
             # No Cartesian recovery search. Compare the single
             # candidate against the actual fixed or flexible objective.
-            accepted=[];baseline=result
+            accepted=[]
             # If the joint result is absent, apply all independently
             # confirmed corrections once. Otherwise try each alone.
             trials=(changed,) if changed and traffic.nominal is None else tuple((i,) for i in changed)
@@ -654,7 +655,7 @@ class SearchEngine:
                 deadline=connection_deadline if connecting else expansion_deadline
                 budget=connecting or remaining>0
                 memory_ok=len(self.records)<connection_tiles and sum(len(r.elements) for r in self.records.values())<connection_elements
-                island=self._isolated_walk(sources,target,coverage,cancel,radius) if result is None and sources else None
+                island=self.static_memo[2] if result is None and sources else None
                 if island is not None and island[2]:
                     sources,target,result=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline)
                     if result is None:update_domains()
@@ -716,7 +717,7 @@ class SearchEngine:
                     sources,target,result=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline)
                     if accept_fallback() and session is None:break
                 if session is not None and result and (not mandatory or terminal or not saved_routes or traffic_missing):
-                    sources,traffic,baseline,recovered_traffic=self._evaluate_and_recover_traffic(sources,target,result,enabled,tuple(positions[i].accuracy for i in mobile),mobile,car_recovery,radius,previous,tolerance,coverage,session,cache_only or traffic_cache_only,cancel,expansion_deadline,failed_traffic,remember)
+                    sources,traffic,baseline,recovered_traffic=self._evaluate_and_recover_traffic(sources,target,result,enabled,tuple(positions[i].accuracy for i in mobile),mobile,car_recovery,radius,previous,tolerance,coverage,session,cache_only or traffic_cache_only,cancel,expansion_deadline,failed_traffic,remember,on_progress is not None)
                     result=traffic.nominal;views=traffic.nominal_views
                     if result is None:
                         if restore_saved():break
@@ -858,6 +859,7 @@ class SearchEngine:
         if uncertain or retained:meta=_incomplete_proof(meta)
         data=publish(result,positions,mobile,meta,traffic)
         data['near_groups']=list(self.near_groups)
+        if session:data['traffic_evidence_tiles']=len(session.run.snapshot)
         data['grouped_route_approximation']=result.group_lower is not None
         data['grouped_route_gap_seconds']=max(0.,result.seconds-result.group_lower) if result.group_lower is not None else 0.
         data['held_previous_point']=held

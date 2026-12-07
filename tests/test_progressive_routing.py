@@ -87,3 +87,22 @@ def test_reverse_recovery_does_not_move_reachable_car(kind):
     assert len(changed[1].roots)>len(isolated.roots)
     assert changed[1].position_assumption_uncertain
     if kind=='mixed':assert changed[2] is sources[2]
+
+
+def test_traffic_preview_precedes_first_fetch():
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.connector import ConnectorGuard
+    from custom_components.meetup.zone_approach import prepare_target
+    from custom_components.meetup.solver import solve
+    from custom_components.meetup.traffic.scheduler import evaluate
+    from test_traffic import FakeClient
+    from test_core import xy,osm,src
+    n=compile_network(osm([xy(0),xy(100)],[((1,2),{})]))
+    sources=(src(n,xy(0),'car'),);target=prepare_target(n,ConnectorGuard(n),xy(100),1.)
+    static=solve(n,sources,target);previews=[]
+    class Client(FakeClient):
+        def fetch(self,*args,**kwargs):
+            assert previews and previews[0].nominal is not None and previews[0].upper is None
+            return super().fetch(*args,**kwargs)
+    result=evaluate(n,sources,target,(True,),Client(),static=static,on_validated=previews.append,preview_first=True)
+    assert previews and result.nominal and not result.incomplete
