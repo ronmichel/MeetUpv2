@@ -18,7 +18,7 @@ class Observation:
     pieces:tuple=()
 
     def __post_init__(self):
-        if self.state not in KNOWN|{'unknown','partial_vector','raster_unknown','raster_estimate','raster_needs_vector','ambiguous','closed'}:raise ValueError('unknown observation state')
+        if self.state not in KNOWN|{'unknown','partial_vector','raster_unknown','raster_estimate','ambiguous','closed'}:raise ValueError('unknown observation state')
         if not .75<=self.lo<=self.nominal<=self.hi:raise ValueError('invalid traffic interval')
         last=0.
         for a,b,lo,nom,hi in self.pieces:
