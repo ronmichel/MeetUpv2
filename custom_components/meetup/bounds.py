@@ -168,6 +168,7 @@ def closed_walk_lower(network,index,sources,coverage,free,cancel=None,limit=1200
     from .csr_overlay import TransferOverlay
     walkers=tuple(s for s in sources if s.mode=='walking' and s.roots)
     if not walkers:return 0.
+    domains=[] if domains is None else domains
     g=network.walk;opened=set(index.walk);caps=speed_caps(sources);lower=0.
     overlay=TransferOverlay(network,tuple(a for s in walkers for a in s.roots))
     def point(n):return overlay.point('walk',n)
@@ -180,7 +181,6 @@ def closed_walk_lower(network,index,sources,coverage,free,cancel=None,limit=1200
             value=max(max(0.,distance(s.point,p)-f-r)/v for s,f,v in zip(sources,free,caps))*(1-1e-9)
             best=min(best,max(t,value))
         def cover(p,q):
-            if domains is None:return
             a,b=vector(p),vector(q);chord2=sum((x-y)**2 for x,y in zip(a,b))
             sag=R*chord2/(4*(1+sqrt(max(0.,1-chord2/4))))+1e-5
             for i,(x,y) in enumerate(zip(a,b)):
@@ -196,7 +196,6 @@ def closed_walk_lower(network,index,sources,coverage,free,cancel=None,limit=1200
             if n in opened or settled>limit:closed=False;break
             if cancel and settled%128==0:cancel()
             p=point(n);ball(p,0.,t);cover(p,p)
-            if domains is None and best<=lower:break
             for v,e,d,_,_ in overlay.walk_edges(n):
                 u,w=g.endpoints(e)
                 if u in opened and w in opened:closed=False;break
@@ -206,7 +205,7 @@ def closed_walk_lower(network,index,sources,coverage,free,cancel=None,limit=1200
                 offer(v,t+d/src.walking_mps)
         if closed and isfinite(best):
             lower=max(lower,best)
-            if domains is not None and all(isfinite(x) for x in lo+hi):domains.append((tuple(lo),tuple(hi)))
+            if all(isfinite(x) for x in lo+hi):domains.append((tuple(lo),tuple(hi)))
     return lower
 
 
@@ -305,7 +304,6 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
     return dict(lower_bound_seconds=min(U,air),optimality_gap_seconds=max(0.,U-air),
                 conditional_lower_seconds=conditional,conditional_gap_seconds=max(0.,U-conditional),
                 continuous_loaded_lower_seconds=loaded if continuous else None,
-                closed_walk_lower_seconds=domain,
                 graph_outside_lower_seconds=graph_value if isfinite(graph_value) else None,graph_outside_complete=sealed,
                 outside_lower_seconds=outside if isfinite(outside) else None,outside_infinite=not isfinite(outside),
                 outside_source_lower_seconds=tuple(v if isfinite(v) else None for v in outside_by_source) if fixed else None,
