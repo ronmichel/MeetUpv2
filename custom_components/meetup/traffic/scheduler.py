@@ -113,14 +113,12 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
     def arcs_of(*results):
         return {a for result in results if result for f,src,r in zip(flags,sources,result.routes) if f for a in evidence(src,r)}
     def observe(arcs):
-        if not arcs:return
         arcs=[a for a in arcs if observations.get(a) is None]
         if not arcs:return
-        before={a:None for a in arcs} if active() else None
         for a in arcs:
             if cancel:cancel()
             observations[a]=matcher.observe(a,run)
-        if before is not None:observation_delta(before)
+        if active():observation_delta(dict.fromkeys(arcs))
     def refresh():
         nonlocal observations
         before=observations if active() else None
@@ -201,7 +199,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
     pending_fetch={}
     def can_fetch():
         return not cache_only and (not session.failure or session.failure=='request_budget' and strategy in ('hybrid','raster_first')) and run.requests<max_requests and (saved is None or optional_remaining()>0)
-    def solve_views(*,allow_fetch=True):
+    def solve_views():
         nonlocal memo,timed_out,pending_fetch
         pending_fetch={}
         if memo is not None and memo[0]==observations and (strategy=='vector' or all(observations.get(a) is not None for a in arcs_of(memo[1][1]))):
@@ -225,14 +223,13 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
             # Raster still has to observe the used or required stop arcs.
             prior_nv=nv;observe(unseen)
         checkpoint(nom,nv)
-        if allow_fetch and can_fetch():
-            pending_fetch=needs(lo or static)
-            for k,value in needs(nom).items():pending_fetch[k]=max(pending_fetch.get(k,0.),value)
+        if can_fetch():
+            pending_fetch=needs(lo or static,nom)
             if pending_fetch:return lo,nom,None,nv
         up=None
         try:
             if lo is None and not monotone:lo=route(lv)
-            if allow_fetch and can_fetch() and lo is not None:
+            if can_fetch() and lo is not None:
                 pending_fetch=needs(lo)
                 if pending_fetch:return lo,nom,None,nv
             if strict_fixed:
@@ -268,9 +265,9 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
             memo=(observations.copy(),(lo,nom,up,nv));return memo[1]
         except TrafficTimeLimit:
             timed_out=True;return None,nom,up,nv
-    def needs(result):
+    def needs(*results):
         weights={}
-        if result:
+        for result in filter(None,results):
             for f,src,route in zip(flags,sources,result.routes):
                 if not f:continue
                 for a in evidence(src,route):
@@ -286,7 +283,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         return weights
     def acquire(needed):
         nonlocal fetch_seconds
-        changed=False;failure=None
+        changed=False
         for kind,k in sorted(needed,key=lambda k:(k[1] not in session.preferred,-needed[k],k))[:min(12,max_requests-run.requests)]:
             if cancel:cancel()
             try:
@@ -299,21 +296,16 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
             except FetchDeferred as exc:
                 session.failure=str(exc)
                 if session.failure=='request_budget':session.exhausted.add(kind)
-                failure=session.failure;break
-        if changed:refresh()
-        return failure
+                break
+        return changed
     # Acquire the first relevant batch before expensive nominal/proof solves.
-    warm_failure=None
     if not session.prefetched and not cache_only and run.requests<max_requests:
         session.prefetched=True
-        warm=needs(static)
         previous_nominal=memo[1][1] if memo is not None else last_nominal[1] if last_nominal is not None and last_nominal[0]==memo_key else None
-        if previous_nominal is not None:
-            for k,value in needs(previous_nominal).items():warm[k]=max(warm.get(k,0.),value)
-        if warm:warm_failure=acquire(warm)
+        acquire(needs(static,previous_nominal))
     # Rematch previous observations against this run's pinned snapshot;
     # expired/missing/new evidence changes the memo key by value.
-    if not observations and not observations.covered:refresh()
+    refresh()
     if previous is not None and strategy!='vector':observe(previous[1][0])
     # Vector evidence is complete before routing; raster stays witness-lazy.
     while True:
@@ -321,29 +313,18 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         if strategy!='vector':observe(arcs_of(lower or static))
         lower,nominal,upper,nominal_views=solve_views()
         if active():record('traffic_iteration',observed_arcs=len(observations),lower=lower.seconds if lower else None,nominal=nominal.seconds if nominal else None,upper=upper.seconds if upper else None,requests=run.requests)
-        if pending_fetch:
-            reason=acquire(pending_fetch)
-            if not reason:continue
-            if reason=='request_budget' and strategy in ('hybrid','raster_first'):continue
-            break
         if timed_out:break
-        if lower is None:reason=session.failure or ('traffic_no_route' if nominal is None else 'optimality_unproven');break
-        new_arcs={a for a in arcs_of(lower,nominal) if observations.get(a) is None} if strategy!='vector' else ()
-        if new_arcs:observe(new_arcs);continue
-        if upper is not None and upper.seconds-lower.seconds<=tolerance+1e-8:reason='local_within_tolerance';break
-        needed=needs(lower)
-        for witness in (nominal,) if upper is nominal else (nominal,upper):
-            if witness is not lower and witness is not None:
-                for k,v in needs(witness).items():needed[k]=max(needed.get(k,0.),v)
+        if not pending_fetch:
+            if lower is None:reason=session.failure or ('traffic_no_route' if nominal is None else 'optimality_unproven');break
+            new_arcs={a for a in arcs_of(lower,nominal) if observations.get(a) is None} if strategy!='vector' else ()
+            if new_arcs:observe(new_arcs);continue
+            if upper is not None and upper.seconds-lower.seconds<=tolerance+1e-8:reason='local_within_tolerance';break
+        needed=pending_fetch or needs(lower,nominal,upper)
         if not needed:reason=session.failure or 'unobserved_or_ambiguous_path';break
-        if warm_failure and (warm_failure!='request_budget' or strategy not in ('hybrid','raster_first')):reason=warm_failure;break
-        if optional_remaining()<=0:reason='time_limit';break
         if run.requests>=max_requests:reason='refresh_limit';break
-        reason=acquire(needed)
-        if reason and (reason!='request_budget' or strategy not in ('hybrid','raster_first')):break
-    # acquire() already rematched every affected observation, even if a
-    # later fetch hit quota. Reuse an unchanged solve.
-    if not timed_out:lower,nominal,upper,nominal_views=solve_views(allow_fetch=False)
+        if optional_remaining()<=0 and saved is not None:reason='time_limit';break
+        if not can_fetch():reason=session.failure or 'cache_only';break
+        if acquire(needed):refresh()
     # Mandatory nominal validation always uses the current pinned evidence.
     if cancel:cancel()
     if timed_out:reason='time_limit'
@@ -389,12 +370,12 @@ def _start_evidence(network,root,matcher,run,probe=None):
         o=matcher.observe(a,run)
         rate=next((v for l,r,_,v,_ in o.pieces if l<=f<r),o.nominal)
         if o.state=='closed' or any(r>f and v==inf for _,r,_,v,_ in o.pieces):rate=inf
-        if not o.known or o.state=='raster_green' or rate is None:states.append('unknown')
+        if not o.known or o.state=='raster_green':states.append('unknown')
         else:states.append('blocked' if rate==inf else 'open')
     return 'open' if 'open' in states else 'blocked' if states and all(x=='blocked' for x in states) else 'unknown'
 
 
-def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,session,client,previous=(),cancel=None,*,cache_only=False,max_requests=20,time_budget=None,near_radius=100.):
+def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,session,client,previous=(),cancel=None,*,cache_only=False,max_requests=20,near_radius=100.):
     """A single conditional public-road GPS correction; never charge a walk."""
     matcher=Matcher.shared(network,client);out=list(sources);changed=[]
     c=network.car
@@ -407,6 +388,7 @@ def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,sessi
             session.attempted.add(('vector',k))
             try:session.fetch(client,'vector',k,cache_only=cache_only)
             except FetchDeferred as exc:session.failure=str(exc);return
+    stranded=traffic.nominal is None and any(o.state=='closed' or any(n==inf for _,_,_,n,_ in o.pieces) for o in traffic.observations.values())
     for i,(src,flag,acc) in enumerate(zip(sources,flags,accuracy)):
         if cancel:cancel()
         if not flag or src.mode!='car' or not acc or acc<=0 or recovery<=0:continue
@@ -418,7 +400,6 @@ def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,sessi
         root=src.roots[0]
         state=_start_evidence(network,root,matcher,session.run,probe)
         if active():record('traffic_start_recovery',slot=i,state=state,root_edge=root.edge,root_meters=root.meters,radius=min(acc,recovery))
-        stranded=traffic.nominal is None and any(o.state=='closed' or any(n==inf for _,_,_,n,_ in o.pieces) for o in traffic.observations.values())
         if state!='blocked' and not (state=='open' and stranded):continue
         component=c.gps_components[c.edge_u[root.edge]]
         prior=previous[i] if previous else None

@@ -174,7 +174,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             completed=stationary and self.data and self.data.get('route_available') and not self.data.get('search_pending')
             active_traffic=any(f and p.mode in ('car','taxi') for p,f in zip(*snap))
             if completed and active_traffic:
-                completed=not self.data.get('traffic_data_incomplete') and self.data.get('traffic_reason') not in TRAFFIC_ERRORS.keys()|{'time_limit','no_tile_progress','traffic_validation_limit'}
+                completed=not self.data.get('traffic_data_incomplete') and self.data.get('traffic_reason') not in TRAFFIC_ERRORS.keys()|{'time_limit','no_tile_progress'}
             if stationary:
                 snap=self._last_input
                 if self.data and not self.data.get('route_available') and self.data.get('map_reason') in ('request_budget','download_budget','overpass_cooldown','overpass_unavailable') and monotonic()-self._last_calculated<60:

@@ -177,7 +177,7 @@ class Matcher:
     """Tile-local vector evidence; raster remains lazy on witnesses."""
     def __init__(self,network,zoom=13,strategy='vector',cache_mib=16):
         self.network=network;self.required=OrderedDict();self.zoom=zoom;self.indices=OrderedDict();self.strategy=strategy
-        self.limit=max(0,int(cache_mib*1024*1024));self.size=0;self.observations=OrderedDict()
+        self.limit=max(0,int(cache_mib*1024*1024));self.size=0
     @classmethod
     def shared(cls,network,client):
         key=(getattr(client,'zoom',13),getattr(client,'strategy','vector'),getattr(client,'geometry_cache_mib',16))
@@ -197,20 +197,19 @@ class Matcher:
         owner=getattr(run,'_meetup_index_owner',None)
         if owner is not self.network:
             run._meetup_index_owner=self.network;run._meetup_indices={}
-        local=run._meetup_indices;local_key=key
-        cached=local.get(local_key)
+        local=run._meetup_indices;cached=local.get(key)
         if cached is not None and cached[0] is features:return cached
         cached=self.indices.pop(key,None)
         if cached is not None:
-            if cached[0] is features:self.indices[key]=cached;local[local_key]=cached;return cached
-            self.size-=cached[3]
+            if cached[0] is features:self.indices[key]=cached;local[key]=cached;return cached
+            self.size-=cached[2]
         index=_SegmentIndex(features,self,cancel)
         size=1024+256*len(index.rows)+192*sum(map(len,index.rows.values()))
-        cached=(features,index,object(),size);local[local_key]=cached
+        cached=(features,index,size);local[key]=cached
         if size<=self.limit//2:
             self.indices[key]=cached;self.size+=size
             while self.size>self.limit//2:
-                _,entry=self.indices.popitem(last=False);self.size-=entry[3]
+                _,entry=self.indices.popitem(last=False);self.size-=entry[2]
         return cached
     def tiles(self,arc):
         cached=self.required.pop(arc,None)
@@ -270,12 +269,8 @@ class Matcher:
         if not any(p is not None for p in payload):
             if self.strategy=='raster':return raster_estimate(self.network,arc,run,self.zoom)
             return green_observation(self.network,arc,run,self.zoom) or Observation('unknown')
-        entries=[self._index(k,f,run) if f is not None else None for k,f in zip(required,payload)]
-        signature=(arc,tuple(e[2] if e else 0 for e in entries))
-        cached=self.observations.pop(signature,None)
-        if cached is not None:self.observations[signature]=cached;return cached
-        hits={hit for e in entries if e for hit in e[1].rows.get(arc,())}
-        if not hits:return self._remember(signature,_FREE if full else Observation('unknown'))
+        hits={hit for k,f in zip(required,payload) if f is not None for hit in self._index(k,f,run)[1].rows.get(arc,())}
+        if not hits:return _FREE if full else Observation('unknown')
         cuts=sorted({0.,1.}|{x for l,r,*_ in hits for x in (l,r)});pieces=[];has_gap=False;uncertain=False;exact=False
         ambiguous_closure=any(closed and amb for _,_,_,amb,closed in hits)
         for l,r in zip(cuts,cuts[1:]):
@@ -289,15 +284,7 @@ class Matcher:
             hi=max([nom]+[inf if rate is None else rate for rate in possible]) if full else inf
             if (lo,nom,hi)!=(1.,1.,1. if full else inf):pieces.append((l,r,lo,nom,hi))
         state='partial_vector' if not full or uncertain and exact else 'ambiguous' if uncertain else 'vector_fallback' if has_gap else 'vector'
-        return self._remember(signature,Observation(state,1.,1.,1. if full else inf,tuple(pieces),ambiguous_closure))
-    def _remember(self,key,value):
-        # Bounded by entry count and interval complexity; never reuse an
-        # observation after any required payload generation changes.
-        capacity=self.limit//(4*1024)
-        if capacity and len(value.pieces)<=8 and len(key[1])<=16:
-            self.observations[key]=value
-            while len(self.observations)>capacity:self.observations.popitem(last=False)
-        return value
+        return Observation(state,1.,1.,1. if full else inf,tuple(pieces),ambiguous_closure)
 
 
 def _pixel(point,tile,size):

@@ -387,7 +387,7 @@ def test_disabled_geometry_cache_still_matches_correctly():
     m=Matcher(n,cache_mib=0);run=FakeRun()
     for k in m.tiles(0):run.snapshot['vector',k]=()
     assert m.observe(0,run).state=='unmonitored'
-    assert not m.indices and not m.observations and not m.required
+    assert not m.indices and not m.required
 
 
 def test_witness_prefetch_shares_quota_and_skips_unneeded_tiles(monkeypatch):
