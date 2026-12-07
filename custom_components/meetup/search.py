@@ -109,8 +109,8 @@ class SearchEngine:
         guard=ConnectorGuard(network,self.guard if previous is not None else None)
         self._invalidate_graph_memos();self.key=key;self.network=network;self.guard=guard;self.open_index=OpenIndex.build(network,Coverage(frozenset(self.records)),previous);self._prepared_dirty=dirty;self._compiled_records={k:r.fingerprint for k,r in self.records.items()}
     def _isolated_walk(self,sources,target,coverage,cancel,radius):
-        # A bounded, undirected walk/car superset. Only a fully explored,
-        # sealed component disjoint from another root group can skip solve().
+        # Bounded undirected superset: disjoint loaded components skip solve();
+        # only sealed snap domains permit early component recovery.
         n=self.network
         if not n.clean:return None
         graphs={'walk':n.walk,'car':n.car}
@@ -122,13 +122,13 @@ class SearchEngine:
         for i,roots in enumerate(entries):
             src=sources[i] if i<len(sources) else target
             domain=max(radius,max(a.meters for a in groups[i]),src.free_radius if i<len(sources) else target.radius)
-            if coverage.clearance(src.point)<=domain+SAFETY:continue
+            sealed=coverage.clearance(src.point)>domain+SAFETY
             stack=list(roots);seen=set()
             while stack and len(seen)<=2048:
                 if cancel:cancel()
                 kind,v=stack.pop()
                 if (kind,v) in seen:continue
-                if v in opened[kind]:break
+                if v in opened[kind]:sealed=False
                 seen.add((kind,v));g=graphs[kind]
                 if kind=='walk':
                     stack.extend((kind,u) for rev in (False,True) for u,_,_ in g.outgoing(v,rev))
@@ -138,8 +138,8 @@ class SearchEngine:
                 if mixed:
                     other,u=('car',n.walk_to_car_node[v]) if kind=='walk' else ('walk',n.car_to_walk_node[v])
                     if u>=0:stack.append((other,u))
-            if not stack and (kind,v) in seen and len(seen)<=2048 and any(not seen.intersection(e) for j,e in enumerate(entries) if j!=i):
-                return i,seen
+            if not stack and len(seen)<=2048 and any(not seen.intersection(e) for j,e in enumerate(entries) if j!=i):
+                return i,seen,sealed
         return None
 
     def _static(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.,*,last_loaded=False):
@@ -245,7 +245,7 @@ class SearchEngine:
                     # A far, already uncertain vehicle hypothesis may lie on
                     # a tiny pocket. Prefer the next larger public component.
                     if src.roots[0].meters>radius:
-                        components=set(range(len(c.component_lengths)))-components if island is not None else set(range(min(components))) if min(components)>0 else None
+                        components=set(range(len(c.component_lengths)))-components if island is not None and island[2] else set(range(min(components))) if min(components)>0 else None
                     exhausted=failed.get(i,())
                     if exhausted:
                         available={c.gps_components[c.arc_u[a]] for a in range(len(c.arc_edge)) if a not in exhausted}
@@ -347,7 +347,7 @@ class SearchEngine:
         modes={positions[i].mode for i in mobile}
         profile='walk' if modes=={'walking'} else 'car' if anchor is None and modes=={'car'} else 'both'
         optional_stop=False;pending=True;result=None;meta={};sources=();target=None;traffic=None;views=None;blocked=False;recovered_traffic=()
-        connected=False;best_route=None;retained=False;traffic_missing=False
+        connected=False;best_route=None;retained=False;traffic_missing=False;fallback_snap=False
         fallback_meta=dict(within_tolerance=False,conditional_map_within_tolerance=False,proof_scope='physical_lower_only',conditional_lower_seconds=0.)
         def remember():
             nonlocal best_route
@@ -377,7 +377,7 @@ class SearchEngine:
                     self.activate(cancel,profile=profile)
                 mark('static_routing')
                 sources=();target=None;meta={};snap_failed=False;failed_slot=None;failed_radius=None
-                try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel,previous,tolerance)
+                try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel,previous,tolerance,last_loaded=fallback_snap)
                 except SnapError as e:result=None;snap_failed=True;failed_slot=getattr(e,'slot',None);failed_radius=getattr(e,'radius',None);reason=str(e)
                 domains=[radius+car_recovery if p.mode=='car' and not p.stationary else max(radius,car_recovery) if snap_failed and not p.stationary else radius for p in positions]
                 for i,src in zip(mobile,sources):
@@ -392,7 +392,8 @@ class SearchEngine:
                 deadline=connection_deadline if connecting else expansion_deadline
                 budget=connecting or remaining>0
                 memory_ok=len(self.records)<connection_tiles and sum(len(r.elements) for r in self.records.values())<connection_elements
-                if result is None and sources and self._isolated_walk(sources,target,coverage,cancel,radius) is not None:
+                island=self._isolated_walk(sources,target,coverage,cancel,radius) if result is None and sources else None
+                if island is not None and island[2]:
                     sources,target,result=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline)
                     if result is not None:
                         retained=True;pending=False;optional_stop=True;reason='retained_route';meta=fallback_meta.copy()
@@ -480,6 +481,9 @@ class SearchEngine:
                         retained=True;pending=False;optional_stop=True;reason='retained_route'
                         meta=fallback_meta.copy()
                         if session is None:break
+                    elif sources and not fallback_snap and budget and memory_ok and not blocked and monotonic()<deadline:
+                        # A distant loaded snap can require a corridor beyond the exhausted local snap frontier.
+                        fallback_snap=True;reason=None;continue
                 if session is not None and result and (not mandatory or terminal or best_route is None or traffic_missing):
                     mark('traffic_routing')
                     traffic=evaluate(self.network,sources,target,enabled,self.client,static=result,tolerance=tolerance,
