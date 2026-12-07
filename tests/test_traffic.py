@@ -801,3 +801,22 @@ def test_ambiguous_closure_diagnostics_distinguish_speed_features():
         for k in m.tiles(0):run.snapshot['vector',k]=(feature,)
         obs=m.observe(0,run)
         assert obs.state=='ambiguous' and obs.ambiguous_closure==closed and obs.hi==inf
+
+
+def test_witness_batch_fetches_all_needed_tiles_before_proof(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    a,b=xy(0),xy(100)
+    n=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
+    starts=(src(n,a,'car'),);goal=prepare_target(n,ConnectorGuard(n),b,1.)
+    static=solve(n,starts,goal);client=FakeClient();keys={(13,i,1) for i in range(11)}
+    monkeypatch.setattr(Matcher,'tiles',lambda self,arc:keys)
+    monkeypatch.setattr(Matcher,'observe',lambda self,arc,run:Observation('unknown',1.,2.,inf)
+                        if any(run.get('vector',k) is None for k in keys) else Observation('vector',2.,2.,2.))
+    original=scheduler.solve
+    def checked(*args,**kwargs):
+        assert client.run.requests==11
+        return original(*args,**kwargs)
+    monkeypatch.setattr(scheduler,'solve',checked)
+    out=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01)
+    assert out.requests==11 and not out.incomplete
+    assert out.nominal.seconds==pytest.approx(20.) and out.reason=='local_within_tolerance'

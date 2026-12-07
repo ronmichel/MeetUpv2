@@ -556,6 +556,7 @@ def test_connection_corridor_uses_local_pbf_budget(tmp_path,monkeypatch,pbf):
         k=point_tile(p);engine.records[k]=TileRecord(k,(),time.time(),'test')
     monkeypatch.setattr(engine.provider,'pbf_ready',lambda:pbf)
     monkeypatch.setattr(engine.provider,'pbf_serves',lambda k:pbf)
+    monkeypatch.setattr(engine.provider,'current',lambda record:True)
     static_calls=[]
     def no_route(*args,**kw):static_calls.append(True);return (),None,None
     monkeypatch.setattr(engine,'_static',no_route)
