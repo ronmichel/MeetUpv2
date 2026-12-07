@@ -449,3 +449,35 @@ def test_cleanup_shared_spatial_index_roundtrip():
     assert restored.walk_index.lo is restored.car_index.lo
     assert restored.car_index.graph is restored.car
     assert tuple(restored.car_index.radius(xy(50),100.))==tuple(n.car_index.radius(xy(50),100.))
+
+
+def test_prepared_graph_speed_cap_identity(tmp_path):
+    a,b,c=xy(0),xy(100),xy(200)
+    raw=osm([a,b,c],[((1,2),{'highway':'motorway','maxspeed':'none'}),((2,3),{'highway':'motorway','maxspeed':'180'})])
+    key=point_tile(a);records={key:TileRecord(key,tuple(raw),time.time(),'test')}
+    cap=200/3.6;network=compile_network(raw,max_speed_mps=cap)
+    disk=PreparedDisk(tmp_path);disk.save(records,network)
+    assert disk.load(records) is None
+    restored=disk.load(records,max_speed_mps=cap)
+    assert restored.max_speed_mps==cap
+    assert restored.car.arc_base_time==network.car.arc_base_time
+    assert sorted({round(d/t*3.6) for d,t in zip(restored.car.arc_len,restored.car.arc_base_time)})==[180,200]
+    with pytest.raises(ValueError,match='graph_mode_changed'):
+        compile_network([],network,max_speed_mps=160/3.6)
+
+
+def test_active_graph_speed_cap_invalidates_all_graph_memos(tmp_path):
+    from custom_components.meetup.search import SearchEngine
+    a,b=xy(0),xy(100)
+    raw=osm([a,b],[((1,2),{'highway':'motorway','maxspeed':'none'})])
+    key=point_tile(a);records={key:TileRecord(key,tuple(raw),time.time(),'test')}
+    disk=PreparedDisk(tmp_path);engine=SearchEngine(TileProvider(TileDisk(tmp_path)),disk)
+    engine.records=records;engine.activate()
+    previous=engine.network
+    engine.static_memo=engine.proof_memo=('old',None)
+    engine.activate(max_speed_mps=200/3.6)
+    assert engine.network is not previous and engine.network.max_speed_mps==200/3.6
+    assert engine.static_memo is None and engine.proof_memo is None
+    assert engine.network.car.arc_base_time[0]==pytest.approx(engine.network.car.arc_len[0]/(200/3.6))
+    engine.activate(max_speed_mps=200/3.6)
+    assert engine.network.max_speed_mps==200/3.6

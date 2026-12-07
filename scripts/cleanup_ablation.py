@@ -36,8 +36,7 @@ def guided_taxi(network,sources,target,view=None,cancel=None):
     overlay=solver.make_overlay(network,sources,target,(view,)*len(sources))
     field=TargetSnap(overlay,target,cancel)
     warm=(len(network.car.arc_edge)>=20000 and
-          (target,speed) in getattr(network,'_potentials',{}) and
-          (view is None or not view.faster))
+          (target,speed) in getattr(network,'_potentials',{}))
     return tuple(r.seconds if r else inf for src in sources
                  for r in (solver.solve(network,(src,),target,cost_views=(view,),
                             cancel=cancel,use_potential=True if warm else None,
@@ -152,8 +151,7 @@ def run(data,modes,traffic,variant,enabled):
         stats['taxi_queries']+=len(sources)
         stats['taxi_arcs_max']=max(stats['taxi_arcs_max'],len(network.car.arc_edge))
         guided=(len(network.car.arc_edge)>=20000 and
-                (target,sources[0].walking_mps) in getattr(network,'_potentials',{}) and
-                (view is None or not view.faster)) if sources else False
+                (target,sources[0].walking_mps) in getattr(network,'_potentials',{})) if sources else False
         stats['taxi_existing_guided']+=int(guided)
         return (original_batch if enabled or variant!='taxi-batch' else guided_taxi)(
             network,sources,target,view,cancel)

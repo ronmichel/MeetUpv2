@@ -117,20 +117,26 @@ def test_endpoint_spill_does_not_discard_real_closure():
     assert TrafficCostView(n.car,{0:o}).cost(0)==inf
 
 
-def test_unrestricted_motorway_has_optimistic_cap_and_observed_speed():
-    from custom_components.meetup.csr_graph import UNRESTRICTED
+@pytest.mark.parametrize('limit,cap,base_speed',[('none',160,160),('120',160,120),('none',200,200),('180',200,180),('',160,160)])
+def test_motorway_speed_model(limit,cap,base_speed):
     a,b=xy(0),xy(100)
-    n=compile_network(osm([a,b],[((1,2),{'highway':'motorway','maxspeed':'none'})]))
-    c=n.car;assert c.arc_flags[0]&UNRESTRICTED
-    assert c.arc_base_time[0]==pytest.approx(3.)
-    assert TrafficCostView(c,{},'lower').cost(0)==pytest.approx(2.25)
-    assert TrafficCostView(c,{},'nominal').cost(0)==pytest.approx(3.)
+    n=compile_network(osm([a,b],[((1,2),{'highway':'motorway','maxspeed':limit,'oneway':'yes'})]),max_speed_mps=cap/3.6)
+    c=n.car;length=c.arc_len[0];base=length/(base_speed/3.6)
+    assert c.arc_base_time[0]==pytest.approx(base)
+    assert TrafficCostView(c,{},'lower').cost(0)==pytest.approx(base)
+    assert TrafficCostView(c,{},'nominal').cost(0)==pytest.approx(base)
+    assert TrafficCostView(c,{},'upper').cost(0)==inf
     m=Matcher(n);run=FakeRun()
-    for k in m.tiles(0):run.snapshot['vector',k]=(Feature((a,b),'motorway',1.,190.,False),)
-    o=m.observe(0,run)
-    assert o.known
-    assert TrafficCostView(c,{0:o}).cost(0)==pytest.approx(2.25)
-    assert TrafficCostView(c,{0:o}).faster
+    for k in m.tiles(0):run.snapshot['vector',k]=()
+    for kind in ('lower','nominal','upper'):
+        assert TrafficCostView(c,m.bulk(run),kind).cost(0)==pytest.approx(base)
+        assert TrafficCostView(c,{0:m.observe(0,run)},kind).cost(0)==pytest.approx(base)
+    for reported in (120.,140.,190.):
+        run=FakeRun()
+        for k in m.tiles(0):run.snapshot['vector',k]=(Feature((a,b),'motorway',1.,reported,False),)
+        obs=m.observe(0,run);assert obs.known
+        for kind in ('lower','nominal','upper'):
+            assert TrafficCostView(c,{0:obs},kind).cost(0)==pytest.approx(length/(min(base_speed,reported)/3.6))
 
 
 def test_connected_closure_spill_does_not_close_next_edge():

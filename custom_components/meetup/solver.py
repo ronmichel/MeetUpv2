@@ -12,9 +12,9 @@ from weakref import ref as weakref
 from heapq import heappop,heappush
 from itertools import combinations,chain
 from math import floor,inf,isfinite,sqrt
-from .tile_grid import CAR_CAP,R,distance,interpolate,vector,cross,dot,unit,point_tile
+from .tile_grid import R,distance,interpolate,vector,cross,dot,unit,point_tile
 from .csr_overlay import TransferOverlay
-from .csr_graph import FWD,BWD,STOP,UNRESTRICTED,row
+from .csr_graph import FWD,BWD,STOP,row
 from .traffic.matching import interval_cost
 from .zone_approach import TargetSnap,walking_field
 from .bounds import speed_caps,attachment_pair_lower,domain_distance
@@ -190,7 +190,7 @@ def _meeting_exit(sources,caps,i,t,p):
 
 def _forward_exits(network,overlay,labels,sources,views,index,U,cancel,*,target=None,routes=(),potential=False):
     """Reuse prefixes explored under a physical (not loaded-only) horizon."""
-    caps=speed_caps(sources);opened=set(index.car);out=[];prefixes=[]
+    caps=speed_caps(sources,network.max_speed_mps);opened=set(index.car);out=[];prefixes=[]
     for i,(src,lab,view) in enumerate(zip(sources,labels,views)):
         first={};seeds={};prefixes.append((first,seeds))
         H=routes[i].seconds if target is not None else U
@@ -198,7 +198,7 @@ def _forward_exits(network,overlay,labels,sources,views,index,U,cancel,*,target=
             out.append(None);continue
         if src.mode=='walking':
             arrivals=((network.walk.point(n),lab.times[lab.state(ACCESS,n)]) for n in index.walk)
-        elif src.mode=='car' and view is None and not network.car.unrestricted and not network.issues:
+        elif src.mode=='car' and view is None and not network.issues:
             def car_arrivals():
                 rows=chain(((overlay.arc(state)[2],lab.times[state]) for state in lab.prev),
                            ((overlay.node(a),a.seconds) for a in src.roots))
@@ -241,14 +241,14 @@ def first_exit_lower(network,index,sources,target,U,*,max_visits=None,cancel=Non
     for n in index.car:opened[nw+n]=1
     split_walk={n for e,fs in overlay.splits['walk'].items() if len(fs)>2 for n in w.endpoints(e)}
     air=array('d',[-1.])*size if target is not None else None
-    caps=speed_caps(sources);results=[];reverse={}
+    caps=speed_caps(sources,network.max_speed_mps);results=[];reverse={}
     def pair_bound(src,first,best,H,allow_car):
         key=src.walking_mps,allow_car
         if key not in reverse:
             reverse[key]=fixed_potential(overlay,target,src.walking_mps,limit=size,cancel=cancel,allow_car=allow_car,horizon=U)
         field=reverse[key]
         last=((overlay.point(kind,n),field(kind,n)) for kind,ns in (('walk',index.walk),('car',index.car)) if kind=='walk' or allow_car for n in ns)
-        return max(best,attachment_pair_lower(first,last,CAR_CAP if allow_car else src.walking_mps,H,cancel))
+        return max(best,attachment_pair_lower(first,last,max(network.max_speed_mps,src.walking_mps) if allow_car else src.walking_mps,H,cancel))
     def rank(i,p,f):
         if exit_scores is not None:
             for cell in {point_tile((p[0]+a,p[1]+b)) for a in (-2e-6,2e-6) for b in (-2e-6,2e-6)}:
@@ -314,8 +314,8 @@ def first_exit_lower(network,index,sources,target,U,*,max_visits=None,cancel=Non
                 arcs=row(c.node_out_offsets,c.node_out_arcs,n) if n<len(c.osm_id) else overlay.c_virtual_out.get(n,())
                 for a in arcs:
                     if a in overlay.arc_pieces:a=overlay.arc_pieces[a][0]
-                    if a<len(c.arc_edge):offer('car',c.arc_v[a],t+c.arc_base_time[a]*(.75 if c.arc_flags[a]&UNRESTRICTED else 1.))
-                    else:offer('car',overlay.arc(a)[2],t+overlay.optimistic_arc_cost(a))
+                    if a<len(c.arc_edge):offer('car',c.arc_v[a],t+c.arc_base_time[a])
+                    else:offer('car',overlay.arc(a)[2],t+overlay.arc_cost(a))
                 if allow_walk:
                     j=overlay.other(kind,n)
                     if j>=0:offer('walk',j,t)
@@ -331,7 +331,7 @@ def fixed_potential(overlay,target,speed,*,limit=250000,cancel=None,allow_car=Tr
     """Relaxed directed union of both profiles; permits unlimited switches.
 
     All real routes are included, turn and stop constraints are relaxed,
-    traffic uses optimistic unrestricted-motorway costs. The unsettled frontier is a valid
+    traffic uses free-flow costs. The unsettled frontier is a valid
     constant potential beyond the truncated reverse search.
     """
     w=overlay.node_count('walk');n=w+overlay.node_count('car')
@@ -353,7 +353,7 @@ def fixed_potential(overlay,target,speed,*,limit=250000,cancel=None,allow_car=Tr
         else:
             u=s-w;other=overlay.other('car',u)
             if other>=0:offer(other,t)
-            for a in overlay.car_in(u):offer(w+overlay.arc(a)[1],t+overlay.optimistic_arc_cost(a)*(1-1e-9))
+            for a in overlay.car_in(u):offer(w+overlay.arc(a)[1],t+overlay.arc_cost(a)*(1-1e-9))
     cutoff=min(horizon,heap[0][0]) if heap else horizon
     def get(kind,node):
         s=node if kind=='walk' else w+node
@@ -605,10 +605,10 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,field_cache=No
         routes.append(Route(times[i],tuple(steps)))
     empty=(None,)*len(sources);forward=()
     if proof_index is not None and (proof_index.walk or proof_index.car):
-        caps=speed_caps(sources);values=[];prefixes=[]
+        caps=speed_caps(sources,network.max_speed_mps);values=[];prefixes=[]
         for i,(src,field) in enumerate(zip(sources,fields)):
             first={};opened=proof_index.walk if src.mode=='walking' else proof_index.car
-            if src.mode=='car' and (views[i] is not None or car.unrestricted or network.issues):
+            if src.mode=='car' and (views[i] is not None or network.issues):
                 values.append(None)
             else:
                 lower=U if opened else inf
@@ -768,7 +768,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             for a in extra_board.get(n,()):
                 yield overlay.arc_pieces[a][0] if a in overlay.arc_pieces else a
     labels=[Labels(overlay.node_count('walk'),overlay.arc_count,s.mode) for s in sources]
-    caps=speed_caps(sources)
+    caps=speed_caps(sources,network.max_speed_mps)
     # A tighter loaded-network speed is safe for exact local routing.
     # Keep physical-cap priorities whenever a boundary prefix is needed.
     if any(src.mode!='walking' for src in sources) and (proof_index is None or not (proof_index.car or proof_index.walk)):
@@ -782,8 +782,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                         for rate in (view.costs[a],*(x[2] for x in view.pieces.get(a,())))
                         if 0<rate<inf)
                 return min(cap,max(src.walking_mps,vmax if view.covered else 0.,max(speeds,default=0.))*(1+1e-9))
-            if view is None or not view.faster:return min(cap,max(src.walking_mps,vmax)*(1+1e-9))
-            return cap
+            return min(cap,max(src.walking_mps,vmax)*(1+1e-9))
         caps=tuple(local_cap(src,v,cap) for src,v,cap in zip(sources,views,caps))
     potentials={}
     span=max(distance(s.point,target.point) for s in sources) if fixed else 0.
@@ -791,8 +790,8 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         # A truncated reverse Dijkstra remains admissible; avoid settling
         # an entire regional graph for a short journey.
         potential_budget=min(250000,max(2048,int(span*8)))
-        for src,view in zip(sources,views):
-            if src.mode in ('car','taxi') and (view is None or not view.faster) and src.walking_mps not in potentials:
+        for src in sources:
+            if src.mode in ('car','taxi') and src.walking_mps not in potentials:
                 key=(target,src.walking_mps)
                 cache=getattr(network,'_potentials',None)
                 if cache is None:cache={};network._potentials=cache
@@ -820,7 +819,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             values=air[kind]
             if values[node]<0:values[node]=distance(overlay.point(kind,node),target.point)*(1-1e-9)
             h=values[node]/v;potential=potentials.get(sources[i].walking_mps)
-            if potential is not None and (views[i] is None or not views[i].faster) and node<len(overlay.graph(kind).osm_id):h=max(h,potential(kind,node))
+            if potential is not None and node<len(overlay.graph(kind).osm_id):h=max(h,potential(kind,node))
             return t+h
         kind,node=('car',overlay.arc_end(n)) if layer==RIDE else ('walk',n)
         p=None;f=t;values=free_air[kind]
@@ -1130,7 +1129,7 @@ def continuous_relaxation(network,sources,target,result,*,cost_views=None,cancel
     if result is None or not any(s.mode=='taxi' for s in sources):return result
     exceptions=_boarding_exceptions(network)
     if not exceptions:return result
-    caps=speed_caps(sources);possible=False
+    caps=speed_caps(sources,network.max_speed_mps);possible=False
     for i,src in enumerate(sources):
         if src.mode!='taxi':continue
         horizon=result.individual_seconds[i] if target is not None else result.seconds
@@ -1254,7 +1253,7 @@ def fixed_taxi_batch(network,sources,target,view=None,cancel=None):
     # A regional reverse sweep may visit far more states than a few exact
     # guided queries. Reuse the already computed reverse lower field in
     # that case; all queries still share the same finite transfer overlay.
-    if len(network.car.arc_edge)>=20000 and (target,speed) in getattr(network,'_potentials',{}) and (view is None or not view.faster):
+    if len(network.car.arc_edge)>=20000 and (target,speed) in getattr(network,'_potentials',{}):
         return tuple(result.seconds if result else inf for src in sources
                      for result in (solve(network,(src,),target,cost_views=(view,),cancel=cancel,use_potential=True,_prepared=(o,field)),))
     w=o.node_count('walk');c=o.node_count('car');a=o.arc_count

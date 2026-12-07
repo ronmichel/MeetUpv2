@@ -567,3 +567,17 @@ def test_exact_meeting_projection_on_short_road_preserves_sensitivity(mode):
     result=solve(n,starts)
     out=estimate(n,g,Coverage(frozenset({point_tile(a)})),starts,[1.,1.],None,result,radius=10.,car_recovery=0.)
     assert out['uncertainty_status']=='estimated',out
+
+
+def test_configured_cap_used_in_geographic_and_exit_bounds():
+    from custom_components.meetup.bounds import OpenIndex,physical_lower,speed_caps
+    from custom_components.meetup.solver import first_exit_lower
+    from custom_components.meetup.zone_approach import Target
+    a,b=xy(0),xy(100)
+    cap=200/3.6
+    n=compile_network(osm([a,b],[((1,2),{'maxspeed':'36'})]),max_speed_mps=cap)
+    car=src(n,a,'car');target=Target(xy(1000),0.,(),())
+    assert speed_caps((car,),cap)==(cap,)
+    assert physical_lower((car,),target,(0.,),car_cap=cap)==pytest.approx(distance(a,target.point)/cap)
+    idx=OpenIndex((),(n.car.osm_id.index(2),))
+    assert first_exit_lower(n,idx,[car],target,1000.,max_visits=0)==pytest.approx(distance(a,target.point)/cap)

@@ -143,7 +143,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
     def static_usable(vs):
         v=next((v for v in vs if v is not None),None)
         if v is None:return True
-        if v.faster or v.kind=='upper' and (zero_stop(static) or any(f and r.arcs and not network.car.arc_flags[r.arcs[-1]]&STOP for f,r in zip(flags,static.routes))):return False
+        if v.kind=='upper' and (zero_stop(static) or any(f and r.arcs and not network.car.arc_flags[r.arcs[-1]]&STOP for f,r in zip(flags,static.routes))):return False
         if (strict_fixed or v.kind!='upper') and not finite_domain(v):return False
         return all(v.costs[a]==network.car.arc_base_time[a] and
                    all(rate==v.costs[a] for _,_,rate in v.pieces.get(a,())) for a in static_arcs)
@@ -206,7 +206,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
             lv,nv,uv=views('lower'),views('nominal'),views('upper')
             # When costs only increase, a static lower remains valid. Strict
             # Car parking selection additionally requires an unchanged domain.
-            monotone=static.group_lower is None and all(v is None or not v.faster for v in lv)
+            monotone=static.group_lower is None
             if strict_fixed:
                 monotone=monotone and all(v is None or finite_domain(v) for v in nv)
             lo=static if static.group_lower is None and static_usable(lv) else None

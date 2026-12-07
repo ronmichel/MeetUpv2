@@ -21,6 +21,7 @@ def schema(defaults=None,*,setup=True):
         return cls(selector.NumberSelectorConfig(min=lo,max=hi,step=step,mode=selector.NumberSelectorMode.BOX))
     sources={opt('sources',[]):selector.EntitySelector(selector.EntitySelectorConfig(domain=['person','device_tracker','zone'],multiple=True))} if setup else {}
     return vol.Schema({**sources,
+        opt('max_driving_speed',160):box(50,250),
         opt('max_snap',100):box(1,1000,'any'),
         opt('car_gps_recovery_m',500):box(0,2000,'any'),
         opt('target_recovery_m',500):box(0,2000,'any'),
