@@ -25,7 +25,7 @@ def replay(pbf,fixture,output,seed):
     all_rows=[]
     for flags in variants:
         data=dict(raw=None,key=point_tile(points[0]),feature=points[:2],starts=points,
-                  cold_pbf=str(pbf),audit_routes=True,walking_speeds=c['walking_kmh'],
+                  cold_pbf=str(pbf),audit_routes=True,replay_deadline=600.,walking_speeds=c['walking_kmh'],
                   traffic_seed=traffic_seed,traffic_flags=flags,
                   flight_directory=str(output/'flight'/f"{c['seed']}-{c['case']}-{int(any(flags))}"),
                   zone_indices=() if zone is None else (zone,),
@@ -35,6 +35,7 @@ def replay(pbf,fixture,output,seed):
             rows=bench.modern(data,c['people'])
         for row in rows:row.update(traffic_seed=traffic_seed,traffic_flags=flags)
         all_rows.extend(rows)
+        if any(row.get('certification_timeout') or row.get('error') or not row.get('certified') for row in rows):break
     out=dict(case=c,rows=all_rows)
     print('REPLAY_RESULT',json.dumps(out),flush=True)
     return out
@@ -56,9 +57,12 @@ def main():
         for r in row['rows']:
             stats['calculations']+=1;stats['available']+=bool(r.get('route_available'))
             stats['audit_errors']+=bool(r.get('audit_errors') or r.get('error'))
+            stats['certified']+=bool(r.get('route_available') and r.get('certified') and not r.get('certification_timeout'))
+            stats['timeouts']+=bool(r.get('certification_timeout'))
         a.output.write_text(json.dumps(dict(results=out,stats=stats)))
+        if stats['audit_errors'] or stats['certified']!=stats['calculations']:break
     print('REPLAY_SUMMARY',json.dumps(stats),flush=True)
-    if stats['audit_errors'] or stats['available']!=stats['calculations']:raise SystemExit('Replay has unresolved routes')
+    if stats['audit_errors'] or stats['certified']!=stats['calculations']:raise SystemExit('Replay failed: no certified route within 600 seconds or invalid route')
 
 
 if __name__=='__main__':main()

@@ -303,6 +303,35 @@ def real_route_audit(result,positions,engine):
                 snap_recovered=result.get('snap_recovered'),audit_errors=errors)
 
 
+class ReplayDeadline(BaseException):
+    """Test-only deadline, not swallowed by routing or the coordinator."""
+
+
+def replay_until_certified(coordinator,seconds,progress):
+    import signal
+    from time import monotonic,sleep
+    def expired(*_):raise ReplayDeadline()
+    deadline=monotonic()+seconds;attempts=0;last=None
+    handler=signal.signal(signal.SIGALRM,expired)
+    signal.setitimer(signal.ITIMER_REAL,seconds)
+    try:
+        while True:
+            attempts+=1
+            last=asyncio.run(coordinator._async_update_data());coordinator.data=last
+            progress(attempts,last)
+            if last.get('route_available') and last.get('within_tolerance') is True:return last,attempts,False
+            # Explicitly retry the exact input even if normal stillstand/proof-stall
+            # heuristics would reuse an uncertified route. Keep graph and traffic caches.
+            coordinator._last_input=None
+            coordinator._manual_generation=coordinator._generation
+            sleep(min(15.,max(0.,deadline-monotonic())))
+    except ReplayDeadline:
+        return last,attempts,True
+    finally:
+        signal.setitimer(signal.ITIMER_REAL,0.)
+        signal.signal(signal.SIGALRM,handler)
+
+
 def modern(data,people,scenario=None):
     sys.path[:0]=[str(ROOT),str(ROOT/'tests')]
     from custom_components.meetup.proximity import Position
@@ -424,7 +453,15 @@ def modern(data,people,scenario=None):
                     previous_requests=previous_run.requests if previous_run else 0
                     timing.clear();work.clear();phase_name='setup';before=time.perf_counter()
                     try:
-                        result=asyncio.run(c._async_update_data());c.data=result
+                        attempts=1;timed_out=False
+                        if data.get('replay_deadline'):
+                            def progress(attempt,result):
+                                print('REPLAY_REFRESH',json.dumps(dict(phase=phase,attempt=attempt,seconds=time.perf_counter()-before,
+                                      route_available=result.get('route_available'),certified=bool(result.get('within_tolerance')),status=result.get('status'),
+                                      map_reason=result.get('map_reason'),traffic_reason=result.get('traffic_reason'),loaded_tiles=result.get('loaded_tiles'))),flush=True)
+                            result,attempts,timed_out=replay_until_certified(c,data['replay_deadline'],progress)
+                            if result is None:result=dict(route_available=False,status='replay_deadline')
+                        else:result=asyncio.run(c._async_update_data());c.data=result
                         elapsed=time.perf_counter()-before
                         rows.append(dict(row(modes,traffic,phase,elapsed,result,
                                         (client.run.requests-(previous_requests if client.run is previous_run else 0)) if client else 0,result.get('loaded_tiles')),
@@ -435,6 +472,11 @@ def modern(data,people,scenario=None):
                     if data.get('flight_directory') and directory.is_dir():rows[-1]['flight_logs']=[p.name for p in sorted(directory.glob('meetup-*.json'))]
                     if data.get('audit_routes') and 'error' not in rows[-1]:
                         rows[-1].update(real_route_audit(result,positions,engine))
+                    if data.get('replay_deadline') and 'error' not in rows[-1]:
+                        rows[-1].update(refresh_attempts=attempts,certification_timeout=timed_out)
+                        if timed_out:
+                            print('MODERN',json.dumps(rows[-1]),flush=True)
+                            return rows
                     if regional and not data.get('audit_routes') and modes==('car','stationary') and not traffic and 'error' not in rows[-1]:
                         elements={(e['type'],e['id']):e for _,part in tiles for e in part}
                         rows[-1]['car_audit']=car_audit(result,elements.values())

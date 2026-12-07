@@ -73,7 +73,7 @@ jobs:
           run-id: ${{ inputs.source_run }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/fixture
-      - name: Replay saved GPS and traffic
+      - name: Replay saved GPS and traffic (600 s certification deadline per GPS phase)
         env:
           SHARD: ${{ matrix.shard }}
           CASE_ARTIFACT: ${{ inputs.case_artifact }}
