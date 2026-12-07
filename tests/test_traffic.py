@@ -251,9 +251,9 @@ def test_shared_traffic_fetch_and_pinned_ttl(tmp_path,monkeypatch):
     import json
     clock=[100.]
     monkeypatch.setattr(tc,'monotonic',lambda:clock[0])
-    a=tc.TrafficClient.shared('key',tmp_path,ttl=60);b=tc.TrafficClient.shared('key',tmp_path,ttl=60)
+    a=tc.TrafficClient.shared('key',tmp_path,ttl=300);b=tc.TrafficClient.shared('key',tmp_path,ttl=300)
     class Response:
-        headers={'Cache-Control':'max-age=300'}
+        headers={'Cache-Control':'max-age=60'}
         def __enter__(self):return self
         def __exit__(self,*args):pass
         def read(self,n):return b'fixture'
@@ -271,9 +271,12 @@ def test_shared_traffic_fetch_and_pinned_ttl(tmp_path,monkeypatch):
     assert opener.calls==1 and ra.requests+rb.requests==1
     clock[0]+=61
     assert a.fetch(ra,'vector',key)==('decoded',) and opener.calls==1
-    assert a.begin().get('vector',key) is None
+    fresh=a.begin();assert fresh.get('vector',key) is None
+    assert a.fetch(fresh,'vector',key)==('decoded',) and opener.calls==2
+    assert ra.snapshot['vector',key] is not fresh.snapshot['vector',key]
+    assert a.fetch(ra,'vector',key)==('decoded',) and opener.calls==2
     a.cache.clear();assert a.account.ledger.is_file()
-    assert sum(v[0] for v in json.loads(a.account.ledger.read_text()).values())==1
+    assert sum(v[0] for v in json.loads(a.account.ledger.read_text()).values())==2
 
 
 def test_pure_raster_never_requests_vector():
@@ -768,3 +771,33 @@ def test_revalidate_witness_rejects_new_closure_but_accepts_unchanged_cost(monke
     assert revalidate_witness(n,starts,goal,[True],traffic,session,client,old)
     monkeypatch.setattr(Matcher,'observe',lambda *args:Observation('closed'))
     assert revalidate_witness(n,starts,goal,[True],traffic,session,client,old) is None
+
+
+def test_fetch_budget_independent_of_solver_and_pinned_snapshot(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    clock=[100.]
+    monkeypatch.setattr(scheduler,'monotonic',lambda:clock[0])
+    client=FakeClient();session=scheduler.TrafficSession(client.begin(),started=100.)
+    original=client.fetch
+    def fetch(*args,**kwargs):
+        clock[0]+=2.
+        return original(*args,**kwargs)
+    client.fetch=fetch
+    clock[0]+=25.
+    assert session.remaining()<=0 and session.fetch_remaining()==15.
+    session.fetch(client,'vector',(13,1,1))
+    assert session.fetch_remaining()==13. and session.remaining()==-10.
+    clock[0]+=61.
+    assert session.run.get('vector',(13,1,1))==()
+    assert session.fetch_remaining()==13.
+
+
+def test_ambiguous_closure_diagnostics_distinguish_speed_features():
+    a,b,c,d=xy(0),xy(100),xy(0,5),xy(100,5)
+    n=compile_network(osm([a,b,c,d],[((1,2),{'oneway':'yes'}),((3,4),{'oneway':'yes'})]))
+    m=Matcher(n);run=FakeRun()
+    for closed in (False,True):
+        feature=Feature((a,b),'residential',None if closed else .5,None,closed)
+        for k in m.tiles(0):run.snapshot['vector',k]=(feature,)
+        obs=m.observe(0,run)
+        assert obs.state=='ambiguous' and obs.ambiguous_closure==closed and obs.hi==inf

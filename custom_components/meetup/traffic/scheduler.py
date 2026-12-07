@@ -365,8 +365,10 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         from collections import Counter
         used=arcs_of(nominal);states=Counter(observations[a].state if a in observations else 'unknown' for a in used)
         unresolved=[a for a in sorted(used) if a not in observations or not observations[a].known]
-        record('traffic_route_matching',states=dict(states),unresolved=len(unresolved),arcs=[dict(arc=a,way=network.car.edge_way[network.car.arc_edge[a]],state=observations[a].state if a in observations else 'unknown') for a in unresolved[:64]])
-        record('traffic_cache_end',pinned=len(run.snapshot),missing=len(needs(nominal)),fetch_seconds=session.fetch_seconds,requests=run.requests)
+        record('traffic_route_matching',states=dict(states),unresolved=len(unresolved),arcs=[dict(arc=a,way=network.car.edge_way[network.car.arc_edge[a]],state=observations[a].state if a in observations else 'unknown',ambiguous_closure=observations[a].ambiguous_closure if a in observations else False) for a in unresolved[:64]])
+        required={('vector' if strategy!='raster' else 'raster',k) for a in used for k in matcher.tiles(a)}
+        missing=sum(run.get(kind,k) is None for kind,k in required)
+        record('traffic_cache_end',pinned=len(run.snapshot),required=len(required),missing=missing,fetch_seconds=session.fetch_seconds,requests=run.requests)
     return TrafficResult(nominal,lower,upper,observations,nominal_views,incomplete,reason,run.requests,alternative_gap)
 
 
