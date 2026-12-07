@@ -345,7 +345,7 @@ class SearchEngine:
         refresh.sort(key=lambda k:(k not in seeds,k))
         try:
             _,reason=self._acquire(refresh,cache_only=cache_only,cancel=timed_cancel,deadline=connection_deadline)
-            if warm and max_extensions>0 and seeds<=self.records.keys() and len(seeds)>1 and self.provider.pbf_ready():
+            if warm and max_extensions>0 and seeds<=self.records.keys() and len(seeds)>1 and self.provider.pbf_ready() and all(self.provider.pbf_serves(k) for k in seeds):
                 # Only a genuinely disconnected loaded tile domain needs an early corridor.
                 reached={next(iter(seeds))};todo=list(reached)
                 for y,x in todo:

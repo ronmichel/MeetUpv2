@@ -555,17 +555,24 @@ def test_connection_corridor_uses_local_pbf_budget(tmp_path,monkeypatch,pbf):
     for p in (a,b,c):
         k=point_tile(p);engine.records[k]=TileRecord(k,(),time.time(),'test')
     monkeypatch.setattr(engine.provider,'pbf_ready',lambda:pbf)
-    monkeypatch.setattr(engine,'_static',lambda *args,**kw:((),None,None))
+    monkeypatch.setattr(engine.provider,'pbf_serves',lambda k:pbf)
+    static_calls=[]
+    def no_route(*args,**kw):static_calls.append(True);return (),None,None
+    monkeypatch.setattr(engine,'_static',no_route)
     calls=[];original=search.corridor
     def corridor(points,limit=24):
         calls.append(limit);return original(points,limit=limit)
     monkeypatch.setattr(search,'corridor',corridor)
+    first_batch=[]
     def acquire(keys,**kwargs):
-        if keys:raise search._SearchTimeout()
+        if keys:
+            if not first_batch:first_batch.append(len(static_calls))
+            raise search._SearchTimeout()
         return 0,None
     monkeypatch.setattr(engine,'_acquire',acquire)
     out=engine.calculate(tuple(Position(p,'car',1.4,0.) for p in (a,b,c)),(False,False,False))
     assert calls==[64 if pbf else 24]
+    assert first_batch==[0 if pbf else 1]
     assert out['map_reason']=='map_time_limit'
 
 
