@@ -67,7 +67,7 @@ def test_append_turn_table_with_existing_unsupported_restriction(monkeypatch,lat
     assert any(reused)==(not late_member)
 
 
-def test_stalled_optional_search_does_not_consume_tiles_each_refresh(tmp_path,monkeypatch):
+def test_unchanged_frontier_minimum_does_not_stop_expansion(tmp_path,monkeypatch):
     key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
     a=destination(center,270,100);b=destination(center,90,100)
     engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
@@ -84,17 +84,17 @@ def test_stalled_optional_search_does_not_consume_tiles_each_refresh(tmp_path,mo
         meta=actual(*args,**kwargs)
         meta.update(conditional_map_within_tolerance=False,within_tolerance=False,
                     conditional_lower_seconds=0.,conditional_gap_seconds=args[4].seconds,
-                    frontier_scores={},frontier_hints={},proof_scope='physical_lower_only')
+                    frontier_scores={},frontier_hints={},outside_lower_seconds=0.,outside_infinite=False,proof_scope='physical_lower_only')
         return meta
     monkeypatch.setattr(search,'proof',no_progress)
     positions=(Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.))
-    first=engine.calculate(positions,(False,False),radius=10.,cache_only=True,max_area=1500.)
-    assert first['route_available'] and first['map_reason']=='proof_stalled',first
-    assert first['map_deferred'] and not first['search_pending'] and not first['within_tolerance']
-    loaded=len(engine.records)
-    second=engine.calculate(positions,(False,False),radius=10.,cache_only=True,max_area=1500.)
-    assert second['route_available'] and second['map_reason']=='proof_stalled',second
-    assert len(engine.records)==loaded and second['travel_seconds']==pytest.approx(first['travel_seconds'])
+    first=engine.calculate(positions,(False,False),radius=10.,cache_only=True,max_area=1500.,max_extensions=4)
+    assert first['route_available'] and first['map_reason']!='proof_stalled',first
+    assert first['search_pending'] and not first['within_tolerance']
+    loaded=len(engine.records);assert loaded>16
+    second=engine.calculate(positions,(False,False),radius=10.,cache_only=True,max_area=1500.,max_extensions=4)
+    assert second['route_available'] and second['map_reason']!='proof_stalled',second
+    assert len(engine.records)>loaded and second['travel_seconds']==pytest.approx(first['travel_seconds'])
 
 
 def test_diagnostics_preserve_new_statuses_without_private_data():
