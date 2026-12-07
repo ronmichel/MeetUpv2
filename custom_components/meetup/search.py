@@ -385,6 +385,74 @@ class SearchEngine:
         self.provider.disk.protect(self.records)
         return loaded,reason
 
+    @staticmethod
+    def _frontier_order(row,meta,result):
+        priority,rank,k=row;hint=meta.get('frontier_hints',{}).get(k,inf)
+        plausible=priority==2 and result and hint<result.seconds
+        return priority,not plausible,hint if plausible else rank,k
+
+    def _rank_frontier(self,positions,sources,target,coverage,domains,snap_failed,failed_slot,result,traffic_missing,pairs,meta,unavailable_tiles,connection_area,cancel):
+        car=self.network.car;components={c for s in sources for c in s.competitor_components}
+        component_tiles={point_tile(p) for p in meta.get('target_frontier',())}
+        if result is None:
+            components.update(car.gps_components[car.edge_u[a.edge]] for s in sources for a in s.roots if a.graph=='car')
+            if self.open_index.walk:
+                nodes=set()
+                for a in [a for src in sources for a in src.roots if a.graph=='walk']+list(target.walk+target.taxi_walk if target else ()):
+                    walking_component(self.network,a,None,cancel=cancel,seen=nodes)
+                component_tiles.update(point_tile(self.network.walk.point(n)) for n in nodes.intersection(self.open_index.walk))
+        component_tiles.update(point_tile(car.point(n)) for n in self.open_index.car if car.gps_components[n] in components)
+        candidates=[]
+        snap_needed=[(not snap_failed or failed_slot is None or i==failed_slot) and coverage.clearance(p.point)<=r+SAFETY
+                     for i,(p,r) in enumerate(zip(positions,domains))]
+        repair_distances={}
+        area=coverage.area;scores=meta.get('frontier_scores',{});target_tiles=set(meta.get('target_frontier_tiles',()))
+        for k in coverage.frontier():
+            if k in unavailable_tiles or area+tile_area(k)>connection_area+1e-8:continue
+            distances=tuple(tile_distance(p.point,k) for p in positions) if k not in scores else None
+            snap=any(need and (distances[i] if distances is not None else tile_distance(p.point,k))<=r+SAFETY for i,(p,r,need) in enumerate(zip(positions,domains,snap_needed)))
+            if snap_failed and not snap:continue
+            repair_distance=min((max(0.,tile_distance(_tile_ball(t)[0],k)-_tile_ball(t)[1]) for t in component_tiles),default=inf)
+            repair_distances[k]=repair_distance
+            repair=k in target_tiles or repair_distance<=SAFETY
+            rank=scores[k] if distances is None else min(distances)
+            if snap_failed and failed_slot is not None:rank=distance(positions[failed_slot].point,_tile_ball(k)[0])
+            elif result is None or traffic_missing:
+                center=_tile_ball(k)[0];d=tuple(distance(p.point,center) for p in positions)
+                rank=min((d[a]+d[b]-span for a,b,span in pairs),default=rank)+.1*max(d)
+            candidates.append((0 if repair else 1 if snap else 2,rank,k))
+        if component_tiles and candidates:
+            nearest=min(repair_distances.values())
+            candidates=[(0 if repair_distances[k]<=nearest+SAFETY else priority,rank,k) for priority,rank,k in candidates]
+        candidates.sort(key=lambda row:self._frontier_order(row,meta,result))
+        return candidates
+
+    def _hold_previous_point(self,result,sources,target,views,traffic,meta,enabled,recovered_traffic,retained,tolerance,modes,cancel):
+        held=False
+        if not retained and not any(s.position_assumption_uncertain for s in sources) and target is None and (not any(enabled) or traffic and meta.get('within_tolerance') and not traffic.incomplete and not recovered_traffic) and tolerance>0 and self.previous_point is not None and self.previous_modes==modes and distance(self.previous_point,result.point)>1e-5:
+            try:
+                goal=exact_target(self.network,self.guard,self.previous_point,cancel)
+                hold_limit=min(result.seconds,meta['conditional_lower_seconds'] if meta['conditional_map_within_tolerance'] else result.seconds)+tolerance
+                candidate=solve(self.network,sources,goal,cost_views=views,cancel=cancel,max_seconds=hold_limit,use_potential=False)
+                upper_candidate=None
+                if traffic and candidate and all(not f or v.complete(r.arcs) for f,v,r in zip(enabled,views,candidate.routes)):
+                    upper=TrafficCostView(self.network.car,traffic.observations,'upper')
+                    # Same finite traversals and a legal final stop are a
+                    # real pessimistic witness; do not route them twice.
+                    upper_views=tuple(upper if f else None for f in enabled)
+                    if all(not f or r.arcs for f,r in zip(enabled,candidate.routes)) and verified_route(self.network,candidate,views,upper_views):
+                        upper_candidate=candidate
+                    else:
+                        upper_candidate=solve(self.network,sources,goal,cost_views=upper_views,cancel=cancel,max_seconds=hold_limit,use_potential=False)
+                witness=upper_candidate if traffic else candidate
+                if candidate is not None and witness is not None and candidate.seconds<=result.seconds+tolerance+1e-8 and (not meta['conditional_map_within_tolerance'] or witness.seconds<=meta['conditional_lower_seconds']+tolerance+1e-8):
+                    result=candidate;held=True
+                    meta['conditional_gap_seconds']=max(0.,witness.seconds-meta['conditional_lower_seconds'])
+                    if traffic:traffic=replace(traffic,nominal=candidate,upper=witness)
+                    if not traffic:meta['optimality_gap_seconds']=max(0.,candidate.seconds-meta['lower_bound_seconds'])
+            except SnapError:pass
+        return result,traffic,held
+
     def calculate(self,positions,flags,*,radius=100.,car_recovery=500.,target_recovery=500.,max_area=600.,tolerance=10.,cache_only=False,cancel=None,max_extensions=36,source_ids=(),traffic_cache_only=False,max_driving_speed=160.,on_progress=None):
         if cancel:cancel()
         if not 50<=max_driving_speed<=250:raise ValueError('invalid driving speed')
@@ -598,43 +666,9 @@ class SearchEngine:
                 if session is None and result and meta.get('conditional_map_within_tolerance'):
                     if not retained and not any(enabled) and not any(x.position_assumption_uncertain for x in sources) and not (target and target.air_fallback):mark_route(result,optimal=True,tiles=len(self.records))
                     pending=False;reason='conditional_map_bound';break
-                car=self.network.car;components={c for s in sources for c in s.competitor_components}
-                component_tiles={point_tile(p) for p in meta.get('target_frontier',())}
-                if result is None:
-                    components.update(car.gps_components[car.edge_u[a.edge]] for s in sources for a in s.roots if a.graph=='car')
-                    if self.open_index.walk:
-                        nodes=set()
-                        for a in [a for src in sources for a in src.roots if a.graph=='walk']+list(target.walk+target.taxi_walk if target else ()):
-                            walking_component(self.network,a,None,cancel=cancel,seen=nodes)
-                        component_tiles.update(point_tile(self.network.walk.point(n)) for n in nodes.intersection(self.open_index.walk))
-                component_tiles.update(point_tile(car.point(n)) for n in self.open_index.car if car.gps_components[n] in components)
-                candidates=[]
-                snap_needed=[(not snap_failed or failed_slot is None or i==failed_slot) and coverage.clearance(p.point)<=r+SAFETY
-                             for i,(p,r) in enumerate(zip(positions,domains))]
-                repair_distances={}
-                area=coverage.area;scores=meta.get('frontier_scores',{});target_tiles=set(meta.get('target_frontier_tiles',()))
-                for k in coverage.frontier():
-                    if k in unavailable_tiles or area+tile_area(k)>connection_area+1e-8:continue
-                    distances=tuple(tile_distance(p.point,k) for p in positions) if k not in scores else None
-                    snap=any(need and (distances[i] if distances is not None else tile_distance(p.point,k))<=r+SAFETY for i,(p,r,need) in enumerate(zip(positions,domains,snap_needed)))
-                    if snap_failed and not snap:continue
-                    repair_distance=min((max(0.,tile_distance(_tile_ball(t)[0],k)-_tile_ball(t)[1]) for t in component_tiles),default=inf)
-                    repair_distances[k]=repair_distance
-                    repair=k in target_tiles or repair_distance<=SAFETY
-                    rank=scores[k] if distances is None else min(distances)
-                    if snap_failed and failed_slot is not None:rank=distance(positions[failed_slot].point,_tile_ball(k)[0])
-                    elif result is None or traffic_missing:
-                        center=_tile_ball(k)[0];d=tuple(distance(p.point,center) for p in positions)
-                        rank=min((d[a]+d[b]-span for a,b,span in pairs),default=rank)+.1*max(d)
-                    candidates.append((0 if repair else 1 if snap else 2,rank,k))
-                if component_tiles and candidates:
-                    nearest=min(repair_distances.values())
-                    candidates=[(0 if repair_distances[k]<=nearest+SAFETY else priority,rank,k) for priority,rank,k in candidates]
-                def order(row):
-                    priority,rank,k=row;hint=meta.get('frontier_hints',{}).get(k,inf)
-                    plausible=priority==2 and result and hint<result.seconds
-                    return priority,not plausible,hint if plausible else rank,k
-                candidates.sort(key=order);mandatory=bool(candidates and candidates[0][0]<2) or not meta.get('snap_covered',False)
+                candidates=self._rank_frontier(positions,sources,target,coverage,domains,snap_failed,failed_slot,result,traffic_missing,pairs,meta,unavailable_tiles,connection_area,cancel)
+                mandatory=bool(candidates and candidates[0][0]<2) or not meta.get('snap_covered',False)
+                area=coverage.area
                 budget=budget or bool(max_extensions>0 and candidates and candidates[0][0]<2)
                 eligible=any(connecting or p<2 or area+tile_area(k)<=max_area+1e-8 for p,_,k in candidates)
                 terminal=not eligible or not budget or blocked or not memory_ok or monotonic()>=deadline
@@ -748,7 +782,7 @@ class SearchEngine:
                     if frontier:
                         candidates=[(0 if k in meta.get('target_frontier_tiles',()) or any(tile_distance(p,k)<=SAFETY for p in frontier) else priority,rank,k) for priority,rank,k in candidates]
                         mandatory=mandatory or any(priority==0 for priority,_,_ in candidates)
-                    candidates=[(p,meta.get('frontier_scores',{}).get(k,r),k) for p,r,k in candidates];candidates.sort(key=order)
+                    candidates=[(p,meta.get('frontier_scores',{}).get(k,r),k) for p,r,k in candidates];candidates.sort(key=lambda row:self._frontier_order(row,meta,result))
                     budget=budget or bool(max_extensions>0 and candidates and candidates[0][0]<2)
                 if session is None and result and not mandatory and target is None and meta.get('snap_covered') and meta.get('graph_outside_complete') and outside_for_result(meta,result)>=result.seconds-tolerance-1e-8:
                     pending=False;optional_stop=True;reason='loaded_model_gap';break
@@ -802,30 +836,8 @@ class SearchEngine:
             if reason in ('request_budget','download_budget'):return dict(status='waiting_for_osm_budget',route_available=False,**common)
             if traffic is not None:return dict(status='waiting_for_traffic_limit' if traffic.reason=='refresh_limit' else 'traffic_route_unavailable',traffic_reason=traffic.reason,route_available=False,**common)
             return dict(status='search_area_exhausted' if optional_stop else 'no_common_path' if not pending else 'waiting_for_osm_tiles',route_available=False,**common)
-        held=False;optimum=result
-        modes=tuple(p.mode for p in positions)
-        if not retained and not any(s.position_assumption_uncertain for s in sources) and target is None and (not any(enabled) or traffic and meta.get('within_tolerance') and not traffic.incomplete and not recovered_traffic) and tolerance>0 and self.previous_point is not None and self.previous_modes==modes and distance(self.previous_point,result.point)>1e-5:
-            try:
-                goal=exact_target(self.network,self.guard,self.previous_point,cancel)
-                hold_limit=min(result.seconds,meta['conditional_lower_seconds'] if meta['conditional_map_within_tolerance'] else result.seconds)+tolerance
-                candidate=solve(self.network,sources,goal,cost_views=views,cancel=cancel,max_seconds=hold_limit,use_potential=False)
-                upper_candidate=None
-                if traffic and candidate and all(not f or v.complete(r.arcs) for f,v,r in zip(enabled,views,candidate.routes)):
-                    upper=TrafficCostView(self.network.car,traffic.observations,'upper')
-                    # Same finite traversals and a legal final stop are a
-                    # real pessimistic witness; do not route them twice.
-                    upper_views=tuple(upper if f else None for f in enabled)
-                    if all(not f or r.arcs for f,r in zip(enabled,candidate.routes)) and verified_route(self.network,candidate,views,upper_views):
-                        upper_candidate=candidate
-                    else:
-                        upper_candidate=solve(self.network,sources,goal,cost_views=upper_views,cancel=cancel,max_seconds=hold_limit,use_potential=False)
-                witness=upper_candidate if traffic else candidate
-                if candidate is not None and witness is not None and candidate.seconds<=result.seconds+tolerance+1e-8 and (not meta['conditional_map_within_tolerance'] or witness.seconds<=meta['conditional_lower_seconds']+tolerance+1e-8):
-                    result=candidate;held=True
-                    meta['conditional_gap_seconds']=max(0.,witness.seconds-meta['conditional_lower_seconds'])
-                    if traffic:traffic=replace(traffic,nominal=candidate,upper=witness)
-                    if not traffic:meta['optimality_gap_seconds']=max(0.,candidate.seconds-meta['lower_bound_seconds'])
-            except SnapError:pass
+        optimum=result;modes=tuple(p.mode for p in positions)
+        result,traffic,held=self._hold_previous_point(result,sources,target,views,traffic,meta,enabled,recovered_traffic,retained,tolerance,modes,cancel)
         if session is None and any(enabled) and any(f and r.arcs for f,r in zip(enabled,result.routes)):
             meta['within_tolerance']=False;meta['conditional_map_within_tolerance']=False;meta['proof_scope']='physical_lower_only'
             traffic=SimpleNamespace(nominal=result,lower=result,upper=None,incomplete=True,reason='no_api_key',requests=0)
