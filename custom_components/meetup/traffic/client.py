@@ -12,7 +12,7 @@ from datetime import datetime,timezone,date,timedelta
 import re,json
 from . import mvt,png
 from ..overpass import FetchDeferred,retry_after
-from ..flightlog import record,traced,error_code
+from ..flightlog import active,record,traced,error_code
 from ..tiles import atomic_write,canonical
 
 ATTRIBUTES='tags(road_category,road_subcategory,relative_speed,absolute_speed,road_closure)'
@@ -34,6 +34,7 @@ class Run:
         self.started=monotonic()
         self.snapshot={k:v for k,v in client.cache.items() if client.valid(k,v,self.started)}
         self.requests=0
+        if active():record('traffic_cache_start',pinned=len(self.snapshot),expired=len(client.cache)-len(self.snapshot))
     def get(self,kind,key):
         t=self.snapshot.get((kind,key));return t.payload if t is not None else None
 
