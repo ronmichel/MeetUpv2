@@ -23,6 +23,11 @@ def test_legacy_xyz_alignment_and_children(point):
 
 @pytest.mark.parametrize('tags,forward,backward',[
     ({'highway':'residential'},30,30),
+    ({'highway':'living_street'},7,7),
+    ({'highway':'service'},20,20),
+    ({'highway':'track'},15,15),
+    ({'highway':'motorway'},160,160),
+    ({'highway':'motorway','maxspeed':'none'},160,160),
     ({'highway':'primary','maxspeed':'50 mph'},80.4672,80.4672),
     ({'highway':'motorway','maxspeed':'200'},CAR_CAP*3.6,CAR_CAP*3.6),
     ({'highway':'residential','maxspeed':'30','maxspeed:backward':'20'},30,20),

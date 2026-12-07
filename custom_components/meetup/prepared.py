@@ -8,9 +8,10 @@ from math import isfinite,inf
 from operator import gt
 from .csr_graph import WalkCSR,CarCSR,CSRNetwork,SpatialIndex
 from .tiles import atomic_write,records_key
+from .tile_grid import CAR_CAP
 
 MAGIC=b'MUPR\x06'
-FORMAT='csr-v9'
+FORMAT='csr-v10'
 MAX_BYTES=512*1024*1024
 
 
@@ -36,6 +37,7 @@ def encode(network,key):
 
 
 def _validate(w,c,m):
+    if not isfinite(m['max_speed_mps']) or m['max_speed_mps']<=0:raise ValueError('bad driving speed')
     for g in (w,c):
         n=len(g.osm_id);e=len(g.edge_u)
         if len(g.lat)!=n or len(g.lon)!=n or len(g.edge_v)!=e or len(g.edge_len)!=e or len(g.edge_way)!=e:raise ValueError('bad graph dimensions')
@@ -89,10 +91,11 @@ def decode(blob,key):
 
 class PreparedDisk:
     def __init__(self,root):self.path=Path(root)/'prepared-v2'/'network.bin'
-    def load(self,records):
+    def load(self,records,*,max_speed_mps=CAR_CAP):
         try:
             if self.path.stat().st_size>MAX_BYTES:return None
-            return decode(self.path.read_bytes(),records_key(records))
+            network=decode(self.path.read_bytes(),records_key(records))
+            return network if network.max_speed_mps==max_speed_mps else None
         except (OSError,ValueError,TypeError,KeyError,IndexError,zlib.error,struct.error):return None
     def save(self,records,network):atomic_write(self.path,encode(network,records_key(records)))
     def clear(self):self.path.unlink(missing_ok=True)

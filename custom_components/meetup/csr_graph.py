@@ -6,9 +6,9 @@ from itertools import chain
 from functools import cached_property,lru_cache
 from .tile_grid import CAR_CAP,R,distance,project,vector
 
-FWD,BWD,STOP,GPS,UNRESTRICTED=1,2,4,8,16
+FWD,BWD,STOP,GPS=1,2,4,8
 ROADS=('motorway','motorway_link','trunk','trunk_link','primary','primary_link','secondary','secondary_link','tertiary','tertiary_link','unclassified','residential','living_street','service','track','road')
-SPEEDS=(120,60,100,60,80,50,70,50,60,40,50,30,7,20,15,30)
+SPEEDS=(0,60,100,60,80,50,70,50,60,40,50,30,7,20,15,30)
 FOOT=set(ROADS)-{'motorway','motorway_link'}|{'footway','path','pedestrian','steps','cycleway','bridleway','corridor','crossing'}
 HIGHWAYS=frozenset(ROADS)|FOOT
 ALLOW={'yes','designated','permissive','official','destination'}
@@ -58,7 +58,6 @@ def accessible(tags,mode,side=None):
             if k in tags:return tags[k] in ALLOW and (not restricted or key=='foot')
     return not restricted
 
-def has_conditional(tags,keys):return any(k.endswith(':conditional') and k.split(':')[0] in keys for k in tags)
 
 def blocked_node(tags,mode):
     barrier=tags.get('barrier');keys=ACCESS_KEYS[mode]
@@ -67,16 +66,16 @@ def blocked_node(tags,mode):
     explicit=next((tags[k] for k in keys if k in tags),None) in ALLOW
     return bool(barrier and barrier not in PASSABLE[mode] and not explicit or mode=='car' and barrier=='kerb' and tags.get('kerb')=='raised' and not explicit)
 
-def speed(tags,forward):
-    base=SPEEDS[ROADS.index(tags['highway'])]
+def speed(tags,forward,cap=CAR_CAP):
+    base=SPEEDS[ROADS.index(tags['highway'])] or cap*3.6
     s=tags.get('maxspeed:'+('forward' if forward else 'backward'),tags.get('maxspeed','')).lower().strip()
-    if s=='none' and tags['highway']=='motorway':return min(CAR_CAP,120/3.6)
+    if s=='none':return cap
     try:
         v={'de:urban':50.,'de:rural':100.,'walk':7.}.get(s)
         if v is None:v=float(s.removesuffix(' mph').removesuffix(' km/h').removesuffix(' kmh').strip())*(1.609344 if s.endswith(' mph') else 1.)
-        if isfinite(v) and v>0:base=min(160.,v)
+        if isfinite(v) and v>0:base=v
     except ValueError:pass
-    return min(CAR_CAP,base/3.6)
+    return min(cap,base/3.6)
 
 def directions(t,walking=False):
     mode='walk' if walking else 'car'
@@ -279,8 +278,8 @@ class CSRNetwork:
     walk_index:SpatialIndex|None=None
     car_index:SpatialIndex|None=None
     profile:str='both'
+    max_speed_mps:float=CAR_CAP
     def __post_init__(self):
-        self.car.unrestricted=tuple(i for i,f in enumerate(self.car.arc_flags) if f&UNRESTRICTED)
         if self.walk_index is None:self.walk_index=SpatialIndex(self.walk)
         if self.car_index is None:
             if len(self.car.edge_len)==len(self.walk.edge_len) and all(e==w for e,w in enumerate(self.car_to_walk_edge)):
@@ -313,10 +312,11 @@ def routing_element(x):
     return x
 
 
-def compile_network(elements,previous=None,*,profile='both'):
+def compile_network(elements,previous=None,*,profile='both',max_speed_mps=CAR_CAP):
     """Compile complete OSM ways; unsupported restrictions fail closed locally."""
     if profile not in ('both','car','walk'):raise ValueError('invalid graph profile')
-    if previous is not None and previous.profile!=profile:raise ValueError('graph_mode_changed')
+    if not isfinite(max_speed_mps) or max_speed_mps<=0:raise ValueError('invalid driving speed')
+    if previous is not None and (previous.profile!=profile or previous.max_speed_mps!=max_speed_mps):raise ValueError('graph_mode_changed')
     tables={k:dict(v) for k,v in previous._raw_tables.items()} if previous is not None else {k:{} for k in ('node','way','relation')}
     nodes,ways,relations=(tables[k] for k in ('node','way','relation'));issues=set(previous.issues) if previous is not None else set();new_ways=set();obstacles=list(previous.obstacles) if previous is not None else []
     for x in elements:
@@ -388,7 +388,7 @@ def compile_network(elements,previous=None,*,profile='both'):
         t=dict(tags);road=t['highway']
         stop=road not in ('motorway','motorway_link','trunk','trunk_link') and t.get('motorroad')!='yes' and t.get('junction') not in ('roundabout','circular') and t.get('service') not in ('driveway','emergency_access') and not any((k.startswith(('parking','stopping')) and not k.endswith(':conditional') and v in ('no','none','no_stopping','no_stopping_zone')) for k,v in t.items())
         gps=t.get('service') not in ('driveway','parking_aisle','drive-through','emergency_access') and not any(t.get(k+s)=='private' for k in ACCESS_KEYS['car'] for s in ('',':forward',':backward'))
-        return ROADS.index(road),tuple((forward,speed(t,forward),(FWD if forward else 0)|(STOP if stop else 0)|(GPS if gps else 0)|(UNRESTRICTED if road=='motorway' and not has_conditional(t,('maxspeed',)) and t.get('maxspeed:'+('forward' if forward else 'backward'),t.get('maxspeed','')).lower().strip()=='none' else 0)) for forward in (True,False) if f&(FWD if forward else BWD))
+        return ROADS.index(road),tuple((forward,speed(t,forward,max_speed_mps),(FWD if forward else 0)|(STOP if stop else 0)|(GPS if gps else 0)) for forward in (True,False) if f&(FWD if forward else BWD))
     last_way=None
     for e in range(start,len(cu)):
         u,v,d,f,wid=cu[e],cv[e],cd[e],cf[e-start],cw[e]
@@ -490,7 +490,7 @@ def compile_network(elements,previous=None,*,profile='both'):
     wi=SpatialIndex(walk,previous.walk_index) if previous is not None else None
     shared_index=len(c2e)==len(wu) and all(e==w for e,w in enumerate(c2e))
     ci=SpatialIndex(car,previous.car_index) if previous is not None and not shared_index else None
-    network=CSRNetwork(walk,car,w2c,c2w,c2e,same,not any(i.startswith('conflicting_') or i=='missing_node' for i in issues),tuple(sorted(issues)),tuple(obstacles),wi,ci,profile)
+    network=CSRNetwork(walk,car,w2c,c2w,c2e,same,not any(i.startswith('conflicting_') or i=='missing_node' for i in issues),tuple(sorted(issues)),tuple(obstacles),wi,ci,profile,max_speed_mps)
     network._raw_tables=tables
     if previous is not None and previous.clean and network.clean:
         cached=getattr(previous,'_traffic_matcher',None)

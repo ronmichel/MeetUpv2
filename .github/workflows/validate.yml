@@ -28,6 +28,27 @@ jobs:
         run: |
           python scripts/benchmark.py --side 161 --spacing 36
           python -m pytest -q -s tests/test_coordinator_performance.py
+  paired:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pytest aiohttp
+      - name: Paired routing benchmark against PR base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --depth=1 origin "$BASE_SHA"
+          git worktree add --detach "$RUNNER_TEMP/meetup-base" "$BASE_SHA"
+          python -u scripts/cleanup_compare.py --baseline "$RUNNER_TEMP/meetup-base" --scale city --repeat 3 --output "$RUNNER_TEMP/paired.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: paired-routing
+          path: ${{ runner.temp }}/paired.json
   hassfest:
     runs-on: ubuntu-latest
     steps:

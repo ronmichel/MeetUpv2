@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from math import inf,isfinite,ceil,cos,radians,degrees,hypot,floor,asinh,tan,pi
 from bisect import bisect_right
 from functools import lru_cache
-from ..csr_graph import ROADS,UNRESTRICTED,row
+from ..csr_graph import ROADS,row
 from ..tile_grid import R,point_tile,tile_bbox,interpolate,distance,project
 
 KNOWN={'vector','vector_fallback','unmonitored','raster_green'}
@@ -22,10 +22,10 @@ class Observation:
 
     def __post_init__(self):
         if self.state not in KNOWN|{'unknown','partial_vector','raster_unknown','raster_estimate','ambiguous','closed'}:raise ValueError('unknown observation state')
-        if not .75<=self.lo<=self.nominal<=self.hi:raise ValueError('invalid traffic interval')
+        if not 1.<=self.lo<=self.nominal<=self.hi:raise ValueError('invalid traffic interval')
         last=0.
         for a,b,lo,nom,hi in self.pieces:
-            if not last<=a<b<=1 or not .75<=lo<=nom<=hi:raise ValueError('invalid traffic pieces')
+            if not last<=a<b<=1 or not 1.<=lo<=nom<=hi:raise ValueError('invalid traffic pieces')
             last=b
 
     @property
@@ -50,27 +50,20 @@ class TrafficCostView:
         if kind not in ('lower','nominal','upper'):raise ValueError('invalid traffic view')
         self.kind=kind;self.enabled=enabled;self.pieces={};self.states={};self.known=set()
         self.costs=array('d',[inf])*len(car.arc_base_time) if enabled and kind=='upper' else array('d',car.arc_base_time)
-        self.covered=getattr(observations,'covered',b'');self.faster=False
+        self.covered=getattr(observations,'covered',b'')
         if not enabled:return
         if kind=='upper':
             for a,covered in enumerate(self.covered):
                 if covered:self.costs[a]=car.arc_base_time[a]
-        faster=set()
-        if kind=='lower':
-            for a in getattr(car,'unrestricted',()):self.costs[a]=car.arc_base_time[a]*.75;faster.add(a)
         pos={'lower':0,'nominal':1,'upper':2}[kind]
         for a,o in (observations or {}).items():
             base=car.arc_base_time[a];rate=(o.lo,o.nominal,o.hi)[pos]
-            if kind=='lower' and car.arc_flags[a]&UNRESTRICTED and (not o.known or o.state in ('raster_green','unmonitored')):rate=min(rate,.75)
             if o.state=='closed':rate=inf
-            faster.discard(a)
-            if rate<1 or any((lo,nom,hi)[pos]<1 for _,_,lo,nom,hi in o.pieces):faster.add(a)
             self.costs[a]=base*rate
             self.states[a]=o.state
             if o.known and (isfinite(o.hi) or o.state=='closed'):self.known.add(a)
             if o.pieces:
                 self.pieces[a]=tuple((l,r,base*(lo,nom,hi)[pos]) for l,r,lo,nom,hi in o.pieces)
-        self.faster=bool(faster)
     def cost(self,a,l=0.,r=1.):
         if r<=l:return 0.
         pieces=self.pieces.get(a)
@@ -154,7 +147,7 @@ class _SegmentIndex:
                                            and project(middle,x,y,length=c.arc_len[b])[2]<=12. for b,x,y,_,_ in hits)
                     base=c.arc_len[a]/c.arc_base_time[a]*3.6
                     if feature.closed:rate=inf
-                    elif feature.absolute is not None and isfinite(feature.absolute) and feature.absolute>=0:rate=max(.75 if c.arc_flags[a]&UNRESTRICTED else 1.,base/max(1.,feature.absolute))
+                    elif feature.absolute is not None and isfinite(feature.absolute) and feature.absolute>=0:rate=max(1.,base/max(1.,feature.absolute))
                     elif feature.relative is not None and isfinite(feature.relative) and feature.relative>=0:rate=max(1.,1/max(.02,feature.relative))
                     else:rate=None
                     self.rows[a].append((l,r,rate,ambiguous,feature.closed))
@@ -265,7 +258,7 @@ class Matcher:
         return Evidence(result,bytes(covered))
 
     def observe(self,arc,run):
-        c=self.network.car;required=sorted(self.tiles(arc));payload=[run.get('vector',k) for k in required];full=all(p is not None for p in payload)
+        required=sorted(self.tiles(arc));payload=[run.get('vector',k) for k in required];full=all(p is not None for p in payload)
         if not any(p is not None for p in payload):
             if self.strategy=='raster':return raster_estimate(self.network,arc,run,self.zoom)
             return green_observation(self.network,arc,run,self.zoom) or Observation('unknown')
@@ -279,10 +272,8 @@ class Matcher:
             possible=[rate for rate,amb in rows if amb or rate is None]
             exact|=bool(definite);uncertain|=bool(possible);has_gap|=not rows
             nom=max(definite,default=1.)
-            lo=nom if definite else min([1.]+[rate for rate in possible if rate is not None])
-            if not definite and c.arc_flags[arc]&UNRESTRICTED:lo=min(lo,.75)
             hi=max([nom]+[inf if rate is None else rate for rate in possible]) if full else inf
-            if (lo,nom,hi)!=(1.,1.,1. if full else inf):pieces.append((l,r,lo,nom,hi))
+            if (nom,hi)!=(1.,1. if full else inf):pieces.append((l,r,nom,nom,hi))
         state='partial_vector' if not full or uncertain and exact else 'ambiguous' if uncertain else 'vector_fallback' if has_gap else 'vector'
         return Observation(state,1.,1.,1. if full else inf,tuple(pieces),ambiguous_closure)
 

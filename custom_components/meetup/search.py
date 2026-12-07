@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from time import monotonic
 from functools import lru_cache
 from itertools import combinations,chain
-from .tile_grid import Coverage,SAFETY,R,point_tile,tile_bbox,tile_area,distance,corridor
+from .tile_grid import Coverage,SAFETY,R,CAR_CAP,point_tile,tile_bbox,tile_area,distance,corridor
 from .tiles import records_key
 from .csr_graph import compile_network,routing_element,STOP,row
 from .connector import ConnectorGuard
@@ -83,13 +83,14 @@ class SearchEngine:
     def clear(self):
         self.records.clear();self.provider.disk.protect(());self._invalidate_graph_memos();self.previous_point=None;self.previous_modes=None;self.previous_snaps.clear();self.map_span=None;self.near_groups=();self._optional_probe=None;self.witness_tiles.clear();self.provider.disk.clear();self.provider.repair_after.clear();self.prepared.clear()
     @traced('graph_activation')
-    def activate(self,cancel=None,*,profile='both'):
+    def activate(self,cancel=None,*,profile='both',max_speed_mps=CAR_CAP):
         self.provider.disk.protect(self.records)
+        if self.network is not None and self.network.max_speed_mps!=max_speed_mps:self._invalidate_graph_memos()
         key=records_key(self.records)
         if self.key==key and self.network.profile in ('both',profile):
             event('graph_cache_hit',profile=profile,tiles=len(self.records));return
         if cancel:cancel()
-        network=self.prepared.load(self.records) if self.network is None else None
+        network=self.prepared.load(self.records,max_speed_mps=max_speed_mps) if self.network is None else None
         if network is not None and network.profile not in ('both',profile):network=None
         # Retain a full graph; promote a partial graph once when modes change.
         if self.network is not None and self.network.profile!=profile:profile='both'
@@ -103,11 +104,11 @@ class SearchEngine:
                         for x in self.records[k].elements:tables[x['type']].setdefault(x['id'],x)
                     self.network._raw_tables=tables
                 try:
-                    network=compile_network((x for k in sorted(self.records.keys()-old.keys()) for x in self.records[k].elements),self.network,profile=profile)
+                    network=compile_network((x for k in sorted(self.records.keys()-old.keys()) for x in self.records[k].elements),self.network,profile=profile,max_speed_mps=max_speed_mps)
                     previous=(self.network,self.open_index)
                 except ValueError as exc:
                     if str(exc)!='graph_delta_conflict':raise
-            if network is None:network=compile_network((x for _,r in sorted(self.records.items()) for x in r.elements),profile=profile)
+            if network is None:network=compile_network((x for _,r in sorted(self.records.items()) for x in r.elements),profile=profile,max_speed_mps=max_speed_mps)
             if cancel:cancel()
         guard=ConnectorGuard(network,self.guard if previous is not None else None)
         self._invalidate_graph_memos();self.key=key;self.network=network;self.guard=guard;self.open_index=OpenIndex.build(network,Coverage(frozenset(self.records)),previous);self._prepared_dirty=dirty;self._compiled_records={k:r.fingerprint for k,r in self.records.items()}
@@ -150,7 +151,7 @@ class SearchEngine:
 
     @traced('static_routing',lambda row:route_summary(row[2]))
     def _static(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.,*,last_loaded=False):
-        key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous,self.near_groups,tolerance,last_loaded)
+        key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous,self.near_groups,tolerance,last_loaded,self.network.max_speed_mps)
         if self.static_memo and self.static_memo[0]==key:
             event('static_cache_hit');return self.static_memo[1]
         sources=[]
@@ -300,8 +301,10 @@ class SearchEngine:
         self.provider.disk.protect(self.records)
         return loaded,reason
 
-    def calculate(self,positions,flags,*,radius=100.,car_recovery=500.,target_recovery=500.,max_area=600.,tolerance=10.,cache_only=False,cancel=None,max_extensions=36,source_ids=(),traffic_cache_only=False):
+    def calculate(self,positions,flags,*,radius=100.,car_recovery=500.,target_recovery=500.,max_area=600.,tolerance=10.,cache_only=False,cancel=None,max_extensions=36,source_ids=(),traffic_cache_only=False,max_driving_speed=160.):
         if cancel:cancel()
+        if not 50<=max_driving_speed<=250:raise ValueError('invalid driving speed')
+        car_cap=max_driving_speed/3.6
         self.near_groups=nearby_groups(positions,flags,self.near_groups if self.group_sources==tuple(source_ids) else ())
         self.group_sources=tuple(source_ids)
         state,mobile,anchor=classify(positions,self.last_together);self.last_together=state=='co_located'
@@ -361,7 +364,7 @@ class SearchEngine:
         if set(self.records)-initial_keys:self.map_span=max(self.map_span,span)
         missing=seeds-self.records.keys()
         if missing:return dict(status='waiting_for_osm_budget' if reason in ('request_budget','download_budget') else 'waiting_for_osm_tiles',route_available=False,search_pending=True,missing_tiles=len(missing),loaded_tiles=len(self.records),map_reason=reason)
-        signature=(tuple(positions),tuple(flags),radius,car_recovery,target_recovery,tolerance)
+        signature=(tuple(positions),tuple(flags),radius,car_recovery,target_recovery,tolerance,car_cap)
         remaining=max(0,max_extensions);repair_budget=2;probe_spent=False;unavailable_tiles=set()
         pairs=tuple((a,b,distance(positions[a].point,positions[b].point))
                     for a,b in (combinations(range(len(positions)),2) if anchor is None else ((i,anchor) for i in mobile)))
@@ -400,7 +403,7 @@ class SearchEngine:
         while True:
             try:
                 cancel()
-                coverage=Coverage(frozenset(self.records));self.activate(cancel,profile=profile)
+                coverage=Coverage(frozenset(self.records));self.activate(cancel,profile=profile,max_speed_mps=car_cap)
                 if repair_budget and not self.network.clean and any(x.startswith('conflicting_') for x in self.network.issues):
                     seen={};conflicts=set()
                     for k,record in self.records.items():
@@ -411,7 +414,7 @@ class SearchEngine:
                         if monotonic()>=expansion_deadline:break
                         repair_budget-=1;r=self.provider.repair(k,cache_only=cache_only,cancel=cancel,deadline=expansion_deadline)
                         if r is not None:self.records[k]=r
-                    self.activate(cancel,profile=profile)
+                    self.activate(cancel,profile=profile,max_speed_mps=car_cap)
                 sources=();target=None;meta={};snap_failed=False;failed_slot=None;failed_radius=None
                 try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel,previous,tolerance,last_loaded=fallback_snap)
                 except SnapError as e:result=None;snap_failed=True;failed_slot=getattr(e,'slot',None);failed_radius=getattr(e,'radius',None);reason=str(e)
@@ -547,7 +550,7 @@ class SearchEngine:
                     witness=traffic.upper or traffic.nominal
                     update_domains()
                     # Re-evaluate the optimistic outside horizon against the
-                    # actual traffic witness (including unrestricted motorways).
+                    # actual traffic witness.
                     if witness and (traffic.reason!='time_limit' or traffic.lower is not None):
                         dynamic=proof(self.network,self.open_index,sources,target,witness,coverage,tuple(domains[i] for i in mobile),tolerance,cancel,continuous=traffic.lower or False)
                         meta.update(dynamic)

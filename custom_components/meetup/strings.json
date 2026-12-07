@@ -6,6 +6,7 @@
         "description": "Select up to four coordinate sources. The participant count follows the selection automatically (at least two). Change sources and count later using the entities.",
         "data": {
           "sources": "Coordinate sources",
+          "max_driving_speed": "Maximum driving speed (km/h)",
           "max_snap": "Snap radius (m)",
           "car_gps_recovery_m": "Car recovery extension (m)",
           "target_recovery_m": "Zone recovery radius (m)",
@@ -49,6 +50,7 @@
         "title": "MeetUp settings",
         "description": "Routing settings. Change participant count and sources through the entities.",
         "data": {
+          "max_driving_speed": "Maximum driving speed (km/h)",
           "max_snap": "Snap radius (m)",
           "car_gps_recovery_m": "Car recovery extension (m)",
           "target_recovery_m": "Zone recovery radius (m)",

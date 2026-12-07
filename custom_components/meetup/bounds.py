@@ -14,11 +14,11 @@ from .flightlog import traced
 from .csr_graph import row
 
 
-def speed_caps(sources):return tuple(s.walking_mps if s.mode=='walking' else CAR_CAP for s in sources)
+def speed_caps(sources,car_cap=CAR_CAP):return tuple(s.walking_mps if s.mode=='walking' else max(s.walking_mps,car_cap) for s in sources)
 
 
-def physical_lower(sources,target=None,free_radii=None):
-    caps=speed_caps(sources);free=tuple(s.free_radius for s in sources) if free_radii is None else free_radii
+def physical_lower(sources,target=None,free_radii=None,*,car_cap=CAR_CAP):
+    caps=speed_caps(sources,car_cap);free=tuple(s.free_radius for s in sources) if free_radii is None else free_radii
     if target is not None:return max(max(0.,distance(s.point,target.point)-r)/v for s,r,v in zip(sources,free,caps))*(1-1e-9)
     distances={(i,j):distance(a.point,b.point) for i,a in enumerate(sources) for j,b in enumerate(sources) if i<j}
     lower=max((max(0.,d-free[i]-free[j])/(caps[i]+caps[j]) for (i,j),d in distances.items()),default=0.)*(1-1e-9)
@@ -48,12 +48,12 @@ def via_lower(sources,caps,free,target,p,radius=0.,*,per_source=False):
 def _merge_lower(a,b,per_source):return tuple(map(min,zip(a,b))) if per_source else min(a,b)
 
 
-def geographic_frontier(sources,target,coverage,free_radii=None,*,per_source=False):
-    return dict(_geographic_frontier(tuple(sources),target,coverage,tuple(free_radii) if free_radii is not None else None,per_source))
+def geographic_frontier(sources,target,coverage,free_radii=None,*,per_source=False,car_cap=CAR_CAP):
+    return dict(_geographic_frontier(tuple(sources),target,coverage,tuple(free_radii) if free_radii is not None else None,per_source,car_cap))
 
 @lru_cache(maxsize=4)
-def _geographic_frontier(sources,target,coverage,free_radii,per_source):
-    caps=speed_caps(sources);free=tuple(s.free_radius for s in sources) if free_radii is None else free_radii
+def _geographic_frontier(sources,target,coverage,free_radii,per_source,car_cap):
+    caps=speed_caps(sources,car_cap);free=tuple(s.free_radius for s in sources) if free_radii is None else free_radii
     values={};empty=(inf,)*len(sources) if per_source else inf
     for key,a,b in coverage.sides():
         length=R*radians(abs(b[1]-a[1]))*cos(radians(a[0])) if a[0]==b[0] else distance(a,b)
@@ -120,7 +120,7 @@ def _edge_balls(a,b,length,fraction=1.):
 
 def open_interior_lower(network,index,sources,target,free,per_source,cancel=None):
     """Cover new interior incidences on overhanging full ways."""
-    best=(inf,)*len(sources) if per_source else inf;caps=speed_caps(sources);walk_open=set(index.walk)
+    best=(inf,)*len(sources) if per_source else inf;caps=speed_caps(sources,network.max_speed_mps);walk_open=set(index.walk)
     for kind,g,opens in (('walk',network.walk,index.walk),('car',network.car,index.car)):
         opened=set(opens);seen=set()
         for n in opens:
@@ -170,7 +170,7 @@ def closed_walk_lower(network,index,sources,coverage,free,cancel=None,limit=1200
     walkers=tuple(s for s in sources if s.mode=='walking' and s.roots)
     if not walkers:return 0.
     domains=[] if domains is None else domains
-    g=network.walk;opened=set(index.walk);caps=speed_caps(sources);lower=0.
+    g=network.walk;opened=set(index.walk);caps=speed_caps(sources,network.max_speed_mps);lower=0.
     overlay=TransferOverlay(network,tuple(a for s in walkers for a in s.roots))
     def point(n):return overlay.point('walk',n)
     for src in walkers:
@@ -256,7 +256,7 @@ def snap_metadata(network,index,sources,target,result,coverage,radii):
 def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=None,*,continuous=None):
     fixed=target is not None;static_proof=continuous is None
     free=tuple(r if s.mode=='car' else 0. for s,r in zip(sources,radii))
-    air=physical_lower(sources,target,free)
+    air=physical_lower(sources,target,free,car_cap=network.max_speed_mps)
     zero=(0.,)*len(sources) if fixed else 0.
     U=result.seconds
     # The finite route is an upper witness. Arbitrary continuous transfer
@@ -267,9 +267,9 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
     # For a fixed goal, any excursion must cross the covered boundary
     # twice. The sum of conservative clearances is a cheap lower bound.
     coarse=tuple((max(0.,coverage.clearance(s.point)-r)+coverage.clearance(target.point))/v*(1-1e-9)
-                 for s,r,v in zip(sources,free,speed_caps(sources))) if fixed and sealed and not physical_ready else ()
+                 for s,r,v in zip(sources,free,speed_caps(sources,network.max_speed_mps))) if fixed and sealed and not physical_ready else ()
     coarse_ready=bool(coarse and max(min(t,c) for t,c in zip(result.individual_seconds,coarse))>=U-tolerance-1e-8)
-    geo={} if physical_ready or coarse_ready else geographic_frontier(sources,target,coverage,free,per_source=fixed)
+    geo={} if physical_ready or coarse_ready else geographic_frontier(sources,target,coverage,free,per_source=fixed,car_cap=network.max_speed_mps)
     exit_scores={k:[inf]*len(sources) for k in geo} if fixed else None
     geo_min=coarse if coarse_ready else tuple(min((v[i] for v in geo.values()),default=inf) for i in range(len(sources))) if fixed else min(geo.values(),default=inf)
     sufficient=(max(min(t,v) for t,v in zip(result.individual_seconds,geo_min)) if fixed else geo_min)>=U-tolerance-1e-8
