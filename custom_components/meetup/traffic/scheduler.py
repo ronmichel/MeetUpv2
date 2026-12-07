@@ -7,7 +7,7 @@ from ..overpass import FetchDeferred
 from ..solver import solve,continuous_relaxation
 from ..csr_graph import FWD,GPS,ROADS,STOP
 from ..snapping import Attachment,snap_rank
-from ..tile_grid import distance
+from ..tile_grid import distance,project
 from ..flightlog import active,record,traced
 
 
@@ -37,6 +37,7 @@ class TrafficSession:
     prefetched:bool=False
     failure:str|None=None
     remaining:object=None
+    tried_starts:set=field(default_factory=set)
 
     def fetch(self,client,kind,key,*,cache_only=False,remaining=None):
         left=min(self.remaining() if self.remaining else inf,remaining() if remaining else inf)
@@ -67,23 +68,31 @@ def route_evidence(network,target,src,route):
     return arcs
 
 def revalidate_witness(network,sources,target,flags,traffic,session,client,snapshot,cancel=None):
-    """Retain a feasible estimate only when all used/required stop costs agree."""
+    """Reprice a feasible witness on the current graph and pinned evidence."""
     if traffic is None or traffic.nominal is None or not snapshot<=session.run.snapshot.keys():return None
-    matcher=Matcher.shared(network,client);added=session.run.snapshot.keys()-snapshot
-    observations=traffic.observations.copy();used=set();raster_added=any(k[0]=='raster' for k in added)
-    for flag,src,route in zip(flags,sources,traffic.nominal.routes):
-        if flag:used.update(route_evidence(network,target,src,route))
-    # No graph-generation reuse here. Only rematch arcs affected by new tiles.
+    matcher=Matcher.shared(network,client);c=network.car;observations=Evidence();routes=[]
+    used=set().union(*(route_evidence(network,target,s,r) for f,s,r in zip(flags,sources,traffic.nominal.routes) if f))
     for a in used:
         if cancel:cancel()
-        if observations.get(a) is None or any(k in added for k in (('vector',k) for k in matcher.tiles(a))) or raster_added:
-            observations[a]=matcher.observe(a,session.run)
-    view=TrafficCostView(network.car,observations,'nominal')
-    for flag,src,route,prior in zip(flags,sources,traffic.nominal.routes,traffic.nominal_views):
-        if flag and any(prior.costs[a]!=view.costs[a] or prior.pieces.get(a)!=view.pieces.get(a) for a in route_evidence(network,target,src,route)):return None
-    views=tuple(view if flag else None for flag in flags)
-    return replace(traffic,lower=None,upper=None,observations=observations,nominal_views=views,
-                   incomplete=not view.complete(used),reason='time_limit',requests=session.run.requests)
+        observations[a]=matcher.observe(a,session.run)
+    view=TrafficCostView(c,observations,'nominal')
+    for flag,src,route in zip(flags,sources,traffic.nominal.routes):
+        if not flag:routes.append(route);continue
+        seconds=0.
+        for mode,p,q,d,a in route.steps:
+            if mode=='walk':seconds+=d/src.walking_mps
+            elif mode=='car' and d>0:
+                if a in view.pieces:
+                    u,v=c.point(c.arc_u[a]),c.point(c.arc_v[a])
+                    l,r=project(p,u,v)[0],project(q,u,v)[0];seconds+=view.cost(a,min(l,r),max(l,r))
+                else:seconds+=view.costs[a]*d/c.arc_len[a]
+        if not isfinite(seconds):return None
+        if route.arcs and not c.arc_flags[route.arcs[-1]]&STOP and not any(c.arc_flags[a]&STOP and isfinite(view.cost(a)) for a in c.turns(route.arcs[-1])):return None
+        if not route.arcs and (stops:=route_evidence(network,target,src,route)) and not any(c.arc_flags[a]&STOP and isfinite(view.cost(a)) for a in stops):return None
+        routes.append(replace(route,seconds=seconds))
+    nominal=replace(traffic.nominal,routes=tuple(routes),forward=(),group_lower=None)
+    return replace(traffic,nominal=nominal,lower=None,upper=None,observations=observations,nominal_views=tuple(view if f else None for f in flags),
+                   incomplete=not view.complete(used),reason='time_limit',requests=session.run.requests,alternative_gap=0.)
 
 
 @traced('traffic_eval',lambda r:dict(lower=r.lower.seconds if r.lower else None,nominal=r.nominal.seconds if r.nominal else None,upper=r.upper.seconds if r.upper else None,observed_arcs=len(r.observations),reason=r.reason,incomplete=r.incomplete,requests=r.requests))
@@ -399,7 +408,7 @@ def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,sessi
         candidates=sorted(network.car_index.radius(src.point,min(acc,recovery),cancel),key=lambda h:snap_rank(h,prior))
         for e,f,p,d in candidates:
             if cancel:cancel()
-            if (state=='open' and e==root.edge) or c.gps_components[c.edge_u[e]]!=component or not any(c.arc_flags[a]&GPS for a in c.arcs(e)):continue
+            if (i,c.edge_way[e],c.point(c.edge_u[e]),c.point(c.edge_v[e])) in session.tried_starts or (state=='open' and e==root.edge) or c.gps_components[c.edge_u[e]]!=component or not any(c.arc_flags[a]&GPS for a in c.arcs(e)):continue
             a=Attachment('car',e,f,p,d,0.)
             if _start_evidence(network,a,matcher,session.run,probe)!='open':continue
             out[i]=replace(src,roots=(a,),free_radius=max(src.free_radius,min(acc,recovery)),recovered=True)

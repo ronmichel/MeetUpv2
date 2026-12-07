@@ -780,8 +780,62 @@ def test_revalidate_witness_rejects_new_closure_but_accepts_unchanged_cost(monke
     # Force rematching the same actual route, using an additional raster tile.
     session.run.snapshot['raster',(13,0,0)]=()
     assert revalidate_witness(n,starts,goal,[True],traffic,session,client,old)
+    monkeypatch.setattr(Matcher,'observe',lambda *args:Observation('vector',2.,2.,2.))
+    repriced=revalidate_witness(n,starts,goal,[True],traffic,session,client,old)
+    assert repriced.nominal.seconds==pytest.approx(2*traffic.nominal.seconds)
+    assert repriced.lower is None and repriced.upper is None
     monkeypatch.setattr(Matcher,'observe',lambda *args:Observation('closed'))
     assert revalidate_witness(n,starts,goal,[True],traffic,session,client,old) is None
+
+
+def test_revalidate_witness_partial_arc_closure_and_append(monkeypatch):
+    from custom_components.meetup.traffic.scheduler import TrafficSession,TrafficResult,revalidate_witness
+    from custom_components.meetup.solver import Result,Route
+    a,b,c=xy(0),xy(100),xy(200)
+    raw=osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})])
+    n=compile_network(raw);starts=(src(n,xy(20),'car'),)
+    route=Route(3.,(('car',xy(20),xy(50),30.,0),))
+    result=Result(xy(50),(route,),0,0,None)
+    client=FakeClient();session=TrafficSession(client.begin())
+    traffic=TrafficResult(result,None,None,{},(TrafficCostView(n.car),),True,'time_limit',0)
+    # A closure beyond the driven portion does not invalidate this route.
+    monkeypatch.setattr(Matcher,'observe',lambda *args:Observation('vector',2.,2.,2.,((.75,1.,inf,inf,inf),)))
+    expanded=compile_network(osm([a,b,c],[((1,2),{'oneway':'yes','maxspeed':'36'}),((2,3),{'oneway':'yes','maxspeed':'36'})]),n)
+    checked=revalidate_witness(expanded,starts,None,[True],traffic,session,client,frozenset())
+    assert checked.nominal.seconds==pytest.approx(6.,abs=1e-5)
+    monkeypatch.setattr(Matcher,'observe',lambda *args:Observation('vector',1.,1.,1.,((.25,.4,inf,inf,inf),)))
+    assert revalidate_witness(expanded,starts,None,[True],traffic,session,client,frozenset()) is None
+
+
+def test_traffic_last_resort_reuses_failed_component_recovery(tmp_path,monkeypatch):
+    from custom_components.meetup.search import SearchEngine
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.tile_grid import Coverage,point_tile
+    from custom_components.meetup.tiles import TileDisk,TileProvider
+    from custom_components.meetup.prepared import PreparedDisk
+    points=[xy(x) for x in (0,100,200,300)]
+    raw=osm(points,[((1,2),{}),((2,3),{}),((3,4),{})])
+    engine=SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    n=engine.network=compile_network(raw,profile='car');engine.open_index=OpenIndex((),())
+    closed=frozenset(a for a,e in enumerate(n.car.arc_edge) if n.car.edge_way[e]==101)
+    assert closed
+    view=TrafficCostView(n.car,{a:Observation('closed') for a in closed})
+    starts=tuple(src(n,p,'car') for p in (points[0],points[-1]))
+    coverage=Coverage(frozenset({point_tile(points[0])}));coverage=Coverage(coverage.keys|coverage.frontier())
+    assert solve(n,starts,cost_views=(view,view)) is None
+    args=(starts,None,coverage,None,10.)
+    from custom_components.meetup import search
+    original=search.solve;calls=[]
+    def counted(*a,**kw):
+        calls.append(1);return original(*a,**kw)
+    monkeypatch.setattr(search,'solve',counted)
+    recovered,target,result=engine._last_resort(*args,cost_views=(view,view),blocked=closed,seed_point=points[-1])
+    assert result and any(s.position_assumption_uncertain for s in recovered)
+    assert all(not closed.intersection(r.arcs) for r in result.routes)
+    assert len(calls)<=2
+    count=len(calls)
+    assert engine._last_resort(*args,cost_views=(view,view),blocked=closed,seed_point=points[-1])[2] is result
+    assert len(calls)==count
 
 
 def test_fetch_uses_only_remaining_global_deadline(monkeypatch):

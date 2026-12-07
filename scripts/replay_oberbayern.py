@@ -16,7 +16,7 @@ def load_fixtures(path):
     return [r for r in cases if not failed or r['case']['case'] in failed]
 
 
-def replay(pbf,fixture,output,seed):
+def replay(pbf,fixture,output,seed,availability_only=False):
     c=fixture['case'];points=c['points'];moved=c['moved'];modes=tuple(c['modes']);zone=c.get('zone_index')
     traffic_seed=c.get('traffic_seed',seed)
     variants=[c.get('traffic_flags',[False]*len(modes))]
@@ -25,15 +25,18 @@ def replay(pbf,fixture,output,seed):
     all_rows=[]
     for flags in variants:
         data=dict(raw=None,key=point_tile(points[0]),feature=points[:2],starts=points,
-                  cold_pbf=str(pbf),audit_routes=True,replay_deadline=600.,walking_speeds=c['walking_kmh'],
+                  cold_pbf=str(pbf),audit_routes=True,walking_speeds=c['walking_kmh'],
                   traffic_seed=traffic_seed,traffic_flags=flags,
                   flight_directory=str(output/'flight'/f"{c['seed']}-{c['case']}-{int(any(flags))}"),
                   zone_indices=() if zone is None else (zone,),
                   position_phases=dict(cold=points,unchanged=points,moved=moved,restored=points),
                   region=dict(tiles=[],area=600.,goal='fixed' if 'stationary' in modes else 'free',accuracy=c['accuracy_m']))
+        if not availability_only:data['replay_deadline']=600.
         with patch.object(bench,'cases',lambda *args,**kw:iter(((modes,any(flags)),))):
             rows=bench.modern(data,c['people'])
-        for row in rows:row.update(traffic_seed=traffic_seed,traffic_flags=flags)
+        for row in rows:
+            row.update(traffic_seed=traffic_seed,traffic_flags=flags)
+            if availability_only:row['replay_accepted']=bool(row.get('route_available') and not row.get('audit_errors') and not row.get('error'))
         all_rows.extend(rows)
         if any(row.get('certification_timeout') or row.get('error') or not row.get('replay_accepted') for row in rows):break
     out=dict(case=c,rows=all_rows)
@@ -46,6 +49,7 @@ def main():
     p.add_argument('--pbf',type=Path,required=True);p.add_argument('--output',type=Path,required=True)
     p.add_argument('--fixtures',type=Path,nargs='+');p.add_argument('--shard',type=int,default=0);p.add_argument('--shards',type=int,default=1)
     p.add_argument('--seed',type=int,default=0)
+    p.add_argument('--availability-only',action='store_true',help='Use production deadlines; require an audited route rather than a certificate')
     a=p.parse_args()
     index=PBFIndex(a.pbf,a.pbf.with_suffix('.sqlite'));index.build()
     paths=a.fixtures or [Path(__file__).with_name(name) for name in ('oberbayern_failures.json','oberbayern_release_failures.json')]
@@ -53,7 +57,7 @@ def main():
     out=[];stats=Counter();rng=random.Random(a.seed)
     seeds=[rng.getrandbits(63) for _ in cases]
     for i in range(a.shard,len(cases),a.shards):
-        row=replay(a.pbf,cases[i],a.output.parent,seeds[i]);out.append(row)
+        row=replay(a.pbf,cases[i],a.output.parent,seeds[i],a.availability_only);out.append(row)
         for r in row['rows']:
             stats['calculations']+=1;stats['available']+=bool(r.get('route_available'))
             stats['audit_errors']+=bool(r.get('audit_errors') or r.get('error'))
@@ -62,9 +66,9 @@ def main():
             stats['accepted']+=bool(r.get('replay_accepted'))
             stats['uncertain_estimates']+=bool(r.get('replay_accepted') and not r.get('certified'))
         a.output.write_text(json.dumps(dict(results=out,stats=stats)))
-        if stats['audit_errors'] or stats['accepted']!=stats['calculations']:break
+        if not a.availability_only and (stats['audit_errors'] or stats['accepted']!=stats['calculations']):break
     print('REPLAY_SUMMARY',json.dumps(stats),flush=True)
-    if stats['audit_errors'] or stats['accepted']!=stats['calculations']:raise SystemExit('Replay failed: no certified route or valid uncertain-position estimate within 600 seconds, or invalid route')
+    if stats['audit_errors'] or stats['accepted']!=stats['calculations']:raise SystemExit('Replay failed: availability/certification gate or route audit')
 
 
 if __name__=='__main__':main()
