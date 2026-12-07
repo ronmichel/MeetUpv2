@@ -366,15 +366,17 @@ class SearchEngine:
         optional_stop=False;pending=True;result=None;meta={};sources=();target=None;traffic=None;views=None;blocked=False;recovered_traffic=()
         connected=False;best_route=None;retained=False;traffic_missing=False;fallback_snap=False
         fallback_meta=dict(within_tolerance=False,conditional_map_within_tolerance=False,proof_scope='physical_lower_only',conditional_lower_seconds=0.)
-        def remember():
+        def remember(checkpoint=None):
             nonlocal best_route
-            mark_route(result,tiles=len(self.records))
+            candidate=result if checkpoint is None else checkpoint.nominal
+            mark_route(candidate,tiles=len(self.records))
             snapshot=frozenset(session.run.snapshot) if session else None
-            if (best_route is None or result.seconds<=best_route[0].seconds
+            if (best_route is None or candidate.seconds<=best_route[0].seconds
                     or not _witness_current(best_route[7],self.network,best_route[0],best_route[8],self._compiled_records)
                     or best_route[9]!=snapshot):
-                best_route=(result,sources,target,dict(meta),traffic,views,recovered_traffic,self.network,
-                            dict(self._compiled_records),snapshot)
+                best_route=(candidate,sources,target,dict(meta if checkpoint is None else fallback_meta),
+                            traffic if checkpoint is None else checkpoint,views if checkpoint is None else checkpoint.nominal_views,
+                            recovered_traffic,self.network,dict(self._compiled_records),snapshot)
         def update_domains():
             for i,src in zip(mobile,sources):
                 domains[i]=max(domains[i],src.free_radius,max(a.meters for a in src.roots))
@@ -441,10 +443,12 @@ class SearchEngine:
                     mark_route(result,static=True,tiles=len(self.records))
                     if session is None:
                         connected=True;meta=fallback_meta.copy();remember();hard_deadline=expansion_deadline if not cache_only else connection_deadline
-                    proof_key=(self.static_memo[0],tuple(domains[i] for i in mobile),sources,target)
-                    if self.proof_memo is None or self.proof_memo[0]!=proof_key:
-                        self.proof_memo=(proof_key,proof(self.network,self.open_index,sources,target,result,coverage,proof_key[1],tolerance,cancel))
-                    meta=dict(self.proof_memo[1])
+                    if session is not None and best_route is None:meta=fallback_meta.copy()
+                    else:
+                        proof_key=(self.static_memo[0],tuple(domains[i] for i in mobile),sources,target)
+                        if self.proof_memo is None or self.proof_memo[0]!=proof_key:
+                            self.proof_memo=(proof_key,proof(self.network,self.open_index,sources,target,result,coverage,proof_key[1],tolerance,cancel))
+                        meta=dict(self.proof_memo[1])
                     if session is None:remember()
                 elif sources and sealed_unreachable(self.network,self.open_index,sources,target,coverage,tuple(domains[i] for i in mobile),cancel):
                     sources,target,result=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline)
@@ -507,7 +511,7 @@ class SearchEngine:
                         fallback_snap=True;reason=None;continue
                 if session is not None and result and (not mandatory or terminal or best_route is None or traffic_missing):
                     traffic=evaluate(self.network,sources,target,enabled,self.client,static=result,tolerance=tolerance,
-                        session=session,cache_only=cache_only or traffic_cache_only,cancel=cancel,coverage=coverage)
+                        session=session,cache_only=cache_only or traffic_cache_only,cancel=cancel,coverage=coverage,on_validated=remember)
                     if traffic.nominal is None or traffic.reason!='time_limit' and any(f and s.mode=='car' and not r.arcs for f,s,r in zip(enabled,sources,traffic.nominal.routes)):
                         evidence_count=len(session.run.snapshot)
                         recovered,changed=recover_blocked(self.network,sources,target,enabled,tuple(positions[i].accuracy for i in mobile),car_recovery,traffic,session,self.client,previous,cancel,cache_only=cache_only or traffic_cache_only,near_radius=radius)
@@ -532,7 +536,7 @@ class SearchEngine:
                             traffic=evaluate(self.network,sources,target,enabled,self.client,static=baseline,tolerance=tolerance,session=session,cache_only=cache_only or traffic_cache_only,cancel=cancel,coverage=coverage)
                         recovered_traffic=tuple(accepted)
                     result=traffic.nominal;views=traffic.nominal_views
-                    mark_route(result,tiles=len(self.records))
+                    if result:remember(replace(traffic,lower=None,upper=None,reason='time_limit'))
                     witness=traffic.upper or traffic.nominal
                     update_domains()
                     # Re-evaluate the optimistic outside horizon against the
@@ -540,6 +544,8 @@ class SearchEngine:
                     if witness and (traffic.reason!='time_limit' or traffic.lower is not None):
                         dynamic=proof(self.network,self.open_index,sources,target,witness,coverage,tuple(domains[i] for i in mobile),tolerance,cancel,continuous=traffic.lower or False)
                         meta.update(dynamic)
+                        mandatory=bool(candidates and candidates[0][0]<2) or not meta.get('snap_covered',False)
+                        static_ready=bool(result and not mandatory and meta.get('conditional_map_within_tolerance'))
                         outside=outside_for_result(meta,witness)
                         outside_ok=meta.get('snap_covered') and meta.get('graph_outside_complete') and outside>=witness.seconds-tolerance-1e-8
                     else:outside_ok=False

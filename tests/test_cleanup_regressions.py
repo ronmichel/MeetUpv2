@@ -614,3 +614,24 @@ def test_sealed_car_island_skips_all_previously_tried_component_edges(tmp_path):
                          radius=100.,max_area=tile_area(key),cache_only=True,max_extensions=0)
     assert out['route_available'] and out['position_assumption_uncertain'] and not out['within_tolerance'],out
     assert out['snap_recovered']==[0]
+
+
+def test_traffic_witness_survives_timeout_before_map_proof(tmp_path,monkeypatch):
+    from test_traffic import FakeClient
+    from custom_components.meetup.traffic import scheduler
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a=destination(center,270.,100.);b=destination(center,90.,100.)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path),FakeClient())
+    engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{'maxspeed':'36'})])),time.time(),'test')
+    original=scheduler.evaluate
+    def interrupted(*args,**kwargs):
+        save=kwargs['on_validated']
+        def checkpoint(candidate):
+            save(candidate)
+            raise search._SearchTimeout()
+        kwargs['on_validated']=checkpoint
+        return original(*args,**kwargs)
+    monkeypatch.setattr(search,'evaluate',interrupted)
+    out=engine.calculate((Position(a,'car',1.4,0.),Position(b,'stationary',1.4,0.)),(True,False),radius=10.,max_extensions=0)
+    assert out['route_available'] and out['estimate'] and not out['within_tolerance'],out
+    assert out['map_reason']=='map_time_limit'
