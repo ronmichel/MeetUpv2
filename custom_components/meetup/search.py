@@ -7,7 +7,7 @@ from functools import lru_cache
 from itertools import combinations,chain
 from .tile_grid import Coverage,SAFETY,R,CAR_CAP,point_tile,tile_bbox,tile_area,distance,corridor
 from .tiles import records_key
-from .csr_graph import compile_network,routing_element,GPS,STOP,row
+from .csr_graph import compile_network,routing_element,FWD,GPS,STOP,row
 from .connector import ConnectorGuard
 from .snapping import Attachment,make_source,strict_car,relax_source,last_walk,safe_walk,safe_stops,walking_component,recovery_walk_roots,extend_roots,SnapError
 from .zone_approach import prepare_target
@@ -241,6 +241,73 @@ class SearchEngine:
                 if active():event('recovery_stage',stage=stage,sources=[snap_summary(x) for x in sources],target=snap_summary(target) if target else None)
                 result=route()
         row=(sources,target,result);self.static_memo=(key,row);return row
+    def _reverse_traffic_recovery(self,sources,target,views,blocked,failed,seed_point,cancel):
+        """One directed reachability pass per cost domain; solve validates any added roots."""
+        n=self.network;c=n.car;changed=list(sources)
+        if target is not None:
+            # Include direct park cuts and legal stops with a directed walk egress.
+            walk=set()
+            for root in target.walk:
+                walking_component(n,root,None,directed=True,reverse=True,seen=walk,cancel=cancel)
+            seeds={a for root in target.parking_cuts for a in c.arcs(root.edge) if c.arc_flags[a]&STOP}
+            for a in range(len(c.arc_edge)):
+                if cancel and a%256==0:cancel()
+                if c.arc_flags[a]&STOP and n.car_to_walk_node[c.arc_v[a]] in walk:seeds.add(a)
+        else:
+            walking_sets=[]
+            for src in sources:
+                if src.mode!='walking':continue
+                seen=set()
+                for root in src.roots:
+                    walking_component(n,root,None,directed=True,seen=seen,cancel=cancel)
+                walking_sets.append(seen)
+            shared=set.intersection(*walking_sets) if walking_sets else None
+            mixed=any(s.mode!='car' for s in sources)
+            preferred=max(failed.values(),key=len,default=set())
+            def anchor(e,q):
+                w=n.car_to_walk_edge[e]
+                if mixed and (w<0 or shared is not None and not shared.intersection(n.walk.endpoints(w))):return False
+                return any(a not in blocked and c.arc_flags[a]&STOP and (a in preferred if preferred else c.gps_components[c.arc_u[a]]==c.main_component_id) for a in c.arcs(e))
+            p=seed_point or sources[0].point
+            hit=n.car_index.nearest(p,pi*R,anchor,cancel)
+            if hit is None and preferred:
+                preferred=set();hit=n.car_index.nearest(p,pi*R,anchor,cancel)
+            seeds={a for a in c.arcs(hit[0]) if a not in blocked and c.arc_flags[a]&STOP and (a in preferred if preferred else c.gps_components[c.arc_u[a]]==c.main_component_id)} if hit else set()
+        if not seeds:return sources
+        reachable_by_flag={}
+        def entries(e,f):
+            u,v=c.endpoints(e)
+            if f<=0. or f>=1.:return ((a,0.) for a in c.outgoing(u if f<=0. else v))
+            return ((a,f if c.arc_flags[a]&FWD else 1.-f) for a in c.arcs(e))
+        for i,src in enumerate(sources):
+            if src.mode!='car' or target is not None and failed and i not in failed:continue
+            view=views[i];active_traffic=view is not None
+            if active_traffic not in reachable_by_flag:
+                closed=blocked if active_traffic else frozenset()
+                reachable=set(seeds)-closed;stack=list(reachable)
+                while stack:
+                    if cancel:cancel()
+                    for a in c.reverse_turns(stack.pop()):
+                        if a not in reachable and a not in closed:reachable.add(a);stack.append(a)
+                reachable_by_flag[active_traffic]=reachable
+            reachable=reachable_by_flag[active_traffic]
+            if not reachable:continue
+            def reaches(e,f):
+                # A partially closed arc can still be left from beyond its closure.
+                return any((a in reachable or view is not None and view.cost(a,start,1.)<inf and any(b in reachable for b in c.turns(a))) for a,start in entries(e,f))
+            if any(root.graph=='car' and reaches(root.edge,root.fraction) for root in src.roots):continue
+            tried={root.edge for root in src.roots if root.graph=='car'}
+            def accept(e,q):
+                if e in tried or not any(c.arc_flags[a]&GPS for a in c.arcs(e)):return False
+                u,v=c.endpoints(e)
+                if q==c.point(u):return reaches(e,0.)
+                if q==c.point(v):return reaches(e,1.)
+                return any(a in reachable for a in c.arcs(e))
+            hit=n.car_index.nearest(src.point,pi*R,accept,cancel)
+            if hit:changed[i]=replace(extend_roots(src,(Attachment('car',*hit,0.),)),free_radius=max(src.free_radius,hit[3]))
+        if tuple(changed)!=sources:event('recovery_stage',stage='reverse_traffic')
+        return tuple(changed)
+
     @traced('last_resort',lambda row:route_summary(row[2]))
     def _last_resort(self,sources,target,coverage,cancel,radius,*,deadline=inf,cost_views=None,blocked=frozenset(),seed_point=None):
         """Exhaust alternate directed entries on the loaded physical graph."""
@@ -256,31 +323,10 @@ class SearchEngine:
             if result is not None:break
             if monotonic()>=deadline:return sources,target,None
             changed=list(sources)
-            if not attempt and cost_views is not None and target is None and all(s.mode=='car' for s in sources):
-                c=self.network.car;preferred=max(failed.values(),key=len,default=set())
-                def anchor(e,q):
-                    return any(a not in blocked and c.arc_flags[a]&STOP and a in preferred for a in c.arcs(e))
-                p=seed_point or sources[0].point
-                hit=self.network.car_index.nearest(p,pi*R,anchor,cancel) if preferred else None
-                if hit is None:
-                    preferred={a for a in range(len(c.arc_edge)) if c.gps_components[c.arc_u[a]]==c.main_component_id}
-                    hit=self.network.car_index.nearest(p,pi*R,anchor,cancel)
-                if hit is not None:
-                    seed=next(a for a in c.arcs(hit[0]) if a in preferred and a not in blocked and c.arc_flags[a]&STOP)
-                    reachable={seed};stack=[seed]
-                    while stack:
-                        if cancel:cancel()
-                        for b in c.reverse_turns(stack.pop()):
-                            if b not in reachable and b not in blocked:reachable.add(b);stack.append(b)
-                    for i,src in enumerate(sources):
-                        if seed in failed.get(i,()):continue
-                        def accept(e,q):
-                            u,v=c.endpoints(e);node=u if q==c.point(u) else v if q==c.point(v) else None
-                            return any(c.arc_flags[a]&GPS for a in c.arcs(e)) and any(a in reachable for a in (c.outgoing(node) if node is not None else c.arcs(e)))
-                        h=self.network.car_index.nearest(src.point,pi*R,accept,cancel)
-                        if h:changed[i]=replace(extend_roots(src,(Attachment('car',*h,0.),)),free_radius=max(src.free_radius,h[3]))
-                    if tuple(changed)!=sources:
-                        sources=tuple(changed);failed.clear();event('recovery_stage',stage='reverse_traffic',reachable=len(reachable));continue
+            if not attempt and cost_views is not None and any(s.mode=='car' for s in sources):
+                changed=list(self._reverse_traffic_recovery(sources,target,cost_views,blocked,failed,seed_point,cancel))
+                if tuple(changed)!=sources:
+                    sources=tuple(changed);failed.clear();continue
             for i,src in enumerate(sources):
                 if isolated is not None and i!=isolated or target and failed and i not in failed:continue
                 if src.mode=='car':
@@ -643,13 +689,24 @@ class SearchEngine:
                         if closed and (terminal or island and island[2] or traffic_missing and not mandatory and traffic_expansions>=1):
                             ss,tt,alternative=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline,cost_views=views,blocked=closed,seed_point=baseline.point)
                             if alternative:
-                                baseline=solve(self.network,ss,tt,cancel=cancel,coverage=coverage)
-                                if baseline:
-                                    sources,target=ss,tt
+                                # The recovery solve already used the nominal traffic view.
+                                # Revalidate new arcs on pinned evidence; never use a traffic
+                                # estimate as the static optimistic lower bound.
+                                recovered=revalidate_witness(self.network,ss,tt,enabled,replace(traffic,nominal=alternative,reason='optimality_unproven'),session,self.client,frozenset(session.run.snapshot),cancel)
+                                if recovered is not None:
+                                    sources,target,traffic=ss,tt,recovered
                                     recovered_traffic=tuple(mobile[i] for i,s in enumerate(sources) if enabled[i] and s.position_assumption_uncertain)
-                                    traffic=evaluate(self.network,sources,target,enabled,self.client,static=baseline,tolerance=tolerance,session=session,cache_only=cache_only or traffic_cache_only,cancel=cancel,coverage=coverage,on_validated=remember,optimization_remaining=lambda:expansion_deadline-monotonic())
                                     result,views=traffic.nominal,traffic.nominal_views
-                    if result:remember(replace(traffic,lower=None,upper=None,reason='time_limit'))
+                                else:
+                                    # Newly observed closure: the prior nominal view was
+                                    # insufficient (notably lazy raster evidence).
+                                    baseline=solve(self.network,ss,tt,cancel=cancel,coverage=coverage)
+                                    if baseline:
+                                        sources,target=ss,tt
+                                        recovered_traffic=tuple(mobile[i] for i,s in enumerate(sources) if enabled[i] and s.position_assumption_uncertain)
+                                        traffic=evaluate(self.network,sources,target,enabled,self.client,static=baseline,tolerance=tolerance,session=session,cache_only=cache_only or traffic_cache_only,cancel=cancel,coverage=coverage,on_validated=remember,optimization_remaining=lambda:expansion_deadline-monotonic())
+                                        result,views=traffic.nominal,traffic.nominal_views
+                    if result:remember(replace(traffic,lower=None,upper=None))
                     witness=traffic.upper or traffic.nominal
                     update_domains()
                     # Re-evaluate the optimistic outside horizon against the

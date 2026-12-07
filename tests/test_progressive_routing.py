@@ -61,3 +61,29 @@ def test_matcher_append_keeps_only_unaffected_feature_domains():
     assert after.indices[far] is before_far
     assert after._index(near,near_features,run) is not before_near
     assert after.size==sum(entry[2] for entry in after.indices.values())
+
+
+import pytest
+
+
+@pytest.mark.parametrize('kind',['free','fixed','mixed'])
+def test_reverse_recovery_does_not_move_reachable_car(kind):
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.connector import ConnectorGuard
+    from custom_components.meetup.zone_approach import prepare_target
+    from custom_components.meetup.traffic.matching import TrafficCostView
+    from custom_components.meetup.search import SearchEngine
+    from test_core import xy,osm,src
+    points=[xy(0),xy(1000),xy(2000,2000),xy(2100,2000)]
+    n=compile_network(osm(points,[((1,2),{}),((3,4),{})]))
+    engine=SearchEngine(None,None);engine.network=n
+    healthy=src(n,xy(100),'car');isolated=src(n,xy(2050,2000),'car')
+    sources=(healthy,isolated)+( (src(n,xy(700),'walking'),) if kind=='mixed' else () )
+    view=TrafficCostView(n.car)
+    views=(view,view)+( (None,) if kind=='mixed' else () )
+    target=prepare_target(n,ConnectorGuard(n),xy(900),10.) if kind=='fixed' else None
+    changed=engine._reverse_traffic_recovery(sources,target,views,frozenset(),{},xy(500),None)
+    assert changed[0] is healthy
+    assert len(changed[1].roots)>len(isolated.roots)
+    assert changed[1].position_assumption_uncertain
+    if kind=='mixed':assert changed[2] is sources[2]
