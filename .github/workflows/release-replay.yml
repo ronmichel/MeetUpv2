@@ -33,7 +33,7 @@ jobs:
         run: |
           set -euo pipefail
           (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
-          python -u scripts/replay_oberbayern.py --recent --snap-only --pbf "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" --shard "$SHARD" --shards 3 --output "$RUNNER_TEMP/replay.json" | tee "$RUNNER_TEMP/replay.log"
+          python -u scripts/replay_oberbayern.py --recent --pbf "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" --shard "$SHARD" --shards 3 --output "$RUNNER_TEMP/replay.json" | tee "$RUNNER_TEMP/replay.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

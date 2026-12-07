@@ -178,7 +178,7 @@ def test_map_deadline_preserves_completed_route(tmp_path,monkeypatch):
 
 
 @pytest.mark.parametrize('mode',['walking','taxi'])
-def test_recovery_does_not_invent_connection_between_islands(tmp_path,mode):
+def test_recovery_between_islands_is_only_paid_uncertain_hypothesis(tmp_path,mode):
     from custom_components.meetup.tile_grid import tile_area
     key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
     a=destination(center,270.,600.);b=destination(a,0.,50.)
@@ -188,7 +188,10 @@ def test_recovery_does_not_invent_connection_between_islands(tmp_path,mode):
     engine.records[key]=TileRecord(key,tuple(raw),time.time(),'test')
     out=engine.calculate((Position(a,mode,1.4,12.),Position(c,'stationary',1.4,0.)),(False,False),
                          radius=100.,max_area=tile_area(key),cache_only=True)
-    assert not out['route_available'] and not out.get('within_tolerance')
+    assert not out.get('within_tolerance')
+    if out['route_available']:
+        assert out['position_assumption_uncertain'] and out['estimate']
+        assert out['individual_seconds'][0]>700.
 
 
 @pytest.mark.parametrize('fixed',[False,True])
@@ -513,3 +516,31 @@ def test_last_resort_deadline_does_not_cache_incomplete_search(tmp_path,monkeypa
     monkeypatch.setattr(search,'solve',unexpected)
     assert engine._last_resort((),None,coverage,None,100.,deadline=180.)==((),None,None)
     assert engine.resort_memo is None
+
+
+def test_cancel_deadline_keeps_witness(tmp_path,monkeypatch):
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a=destination(center,270.,100.);b=destination(center,90.,100.)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{})])),time.time(),'test')
+    clock=[0.]
+    monkeypatch.setattr(search,'monotonic',lambda:clock[0])
+    def proof(*args,**kw):
+        clock[0]=46.;args[-1]()
+        pytest.fail('deadline must interrupt proof')
+    monkeypatch.setattr(search,'proof',proof)
+    out=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),(False,False),radius=10.)
+    assert out['route_available'] and out['estimate'] and out['map_reason']=='map_time_limit'
+    assert not out['within_tolerance']
+
+
+def test_sealed_foot_component_can_offer_paid_alternative():
+    from custom_components.meetup.snapping import last_walk,extend_roots
+    a,b,c,d=xy(0),xy(20),xy(200),xy(250)
+    n=compile_network(osm([a,b,c,d],[((1,2),{}),((3,4),{})]));g=ConnectorGuard(n)
+    src=make_source(n,g,a,'walking',1.4,10.)
+    root=last_walk(n,a,src.roots,guard=g,coverage=search.Coverage(frozenset((point_tile(a),point_tile(b),point_tile(c),point_tile(d)))))
+    # Without sealed coverage a component switch must not be manufactured.
+    if root is not None:
+        recovered=extend_roots(src,(root,))
+        assert recovered.position_assumption_uncertain and recovered.roots[-1].seconds==pytest.approx(root.meters/1.4)

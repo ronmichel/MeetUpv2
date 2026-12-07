@@ -184,11 +184,11 @@ def recovery_walk_roots(network,guard,attachment,p,radius,coverage,cancel=None,*
 
 
 
-def last_walk(network,p,roots,cancel=None,*,reverse=False):
+def last_walk(network,p,roots,cancel=None,*,reverse=False,guard=None,coverage=None):
     """Nearest new directed entry on an already connected physical network.
 
-    Do not jump between sealed physical islands simply to manufacture a route.
-    The off-network connector remains a paid, uncertain position hypothesis.
+    A sealed component may be left only as an explicit paid snap hypothesis.
+    An open component still needs map expansion, not a speculative jump.
     """
     g=network.walk;physical=set();reached=set()
     for a in roots:
@@ -202,4 +202,8 @@ def last_walk(network,p,roots,cancel=None,*,reverse=False):
             a not in reached and (f&(FWD if reverse else BWD) or q==g.point(a)) or
             b not in reached and (f&(BWD if reverse else FWD) or q==g.point(b)))
     hit=network.walk_index.nearest(p,pi*R,accept,cancel)
+    if hit is None and coverage is not None and all(strictly_covered(g.point(v),coverage.keys) for v in physical):
+        def outside(e,q):return all(v not in physical for v in g.endpoints(e))
+        hit=network.walk_index.nearest(p,pi*R,lambda e,q:outside(e,q) and (guard is None or guard.permits(p,q)),cancel)
+        if hit is None and guard is not None:hit=network.walk_index.nearest(p,pi*R,outside,cancel)
     return Attachment('walk',*hit,0.) if hit else None
