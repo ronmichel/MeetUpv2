@@ -287,7 +287,6 @@ class Matcher:
             lo=nom if definite else min([1.]+[rate for rate in possible if rate is not None])
             if not definite and c.arc_flags[arc]&UNRESTRICTED:lo=min(lo,.75)
             hi=max([nom]+[inf if rate is None else rate for rate in possible]) if full else inf
-            if not full:lo=min(lo,.75 if c.arc_flags[arc]&UNRESTRICTED else 1.)
             if (lo,nom,hi)!=(1.,1.,1. if full else inf):pieces.append((l,r,lo,nom,hi))
         state='partial_vector' if not full or uncertain and exact else 'ambiguous' if uncertain else 'vector_fallback' if has_gap else 'vector'
         return self._remember(signature,Observation(state,1.,1.,1. if full else inf,tuple(pieces),ambiguous_closure))

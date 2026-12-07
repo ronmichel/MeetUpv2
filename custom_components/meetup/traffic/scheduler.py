@@ -200,7 +200,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         if active():record('validated_traffic_route',seconds=nom.seconds,requests=run.requests,incomplete=incomplete)
     pending_fetch={}
     def can_fetch():
-        return not cache_only and (not session.failure or session.failure=='request_budget' and strategy in ('hybrid','raster_first')) and run.requests<max_requests and optional_remaining()>0
+        return not cache_only and (not session.failure or session.failure=='request_budget' and strategy in ('hybrid','raster_first')) and run.requests<max_requests and (saved is None or optional_remaining()>0)
     def solve_views(*,allow_fetch=True):
         nonlocal memo,timed_out,pending_fetch
         pending_fetch={}
@@ -389,7 +389,7 @@ def _start_evidence(network,root,matcher,run,probe=None):
         o=matcher.observe(a,run)
         rate=next((v for l,r,_,v,_ in o.pieces if l<=f<r),o.nominal)
         if o.state=='closed' or any(r>f and v==inf for _,r,_,v,_ in o.pieces):rate=inf
-        if o.state not in ('vector','vector_fallback','unmonitored','closed') or rate is None:states.append('unknown')
+        if not o.known or o.state=='raster_green' or rate is None:states.append('unknown')
         else:states.append('blocked' if rate==inf else 'open')
     return 'open' if 'open' in states else 'blocked' if states and all(x=='blocked' for x in states) else 'unknown'
 

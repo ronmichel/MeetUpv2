@@ -520,7 +520,7 @@ class SearchEngine:
                 if session is not None and result and (not mandatory or terminal or best_route is None or traffic_missing):
                     traffic=evaluate(self.network,sources,target,enabled,self.client,static=result,tolerance=tolerance,
                         session=session,cache_only=cache_only or traffic_cache_only,cancel=cancel,coverage=coverage,on_validated=remember,optimization_remaining=lambda:expansion_deadline-monotonic())
-                    if traffic.nominal is None or traffic.reason!='time_limit' and any(f and s.mode=='car' and not r.arcs for f,s,r in zip(enabled,sources,traffic.nominal.routes)):
+                    if traffic.nominal is None or monotonic()<expansion_deadline and traffic.reason!='time_limit' and any(f and s.mode=='car' and not r.arcs for f,s,r in zip(enabled,sources,traffic.nominal.routes)):
                         evidence_count=len(session.run.snapshot)
                         recovered,changed=recover_blocked(self.network,sources,target,enabled,tuple(positions[i].accuracy for i in mobile),car_recovery,traffic,session,self.client,previous,cancel,cache_only=cache_only or traffic_cache_only,near_radius=radius)
                         # No Cartesian recovery search. Compare the single
@@ -541,7 +541,9 @@ class SearchEngine:
                             traffic=evaluate(self.network,sources,target,enabled,self.client,static=baseline,tolerance=tolerance,session=session,cache_only=cache_only or traffic_cache_only,cancel=cancel,coverage=coverage,optimization_remaining=lambda:expansion_deadline-monotonic())
                         recovered_traffic=tuple(accepted)
                     result=traffic.nominal;views=traffic.nominal_views
-                    if result:remember(replace(traffic,lower=None,upper=None,reason='time_limit'))
+                    if result:
+                        remember(replace(traffic,lower=None,upper=None,reason='time_limit'))
+                        hard_deadline=expansion_deadline if not cache_only else connection_deadline
                     witness=traffic.upper or traffic.nominal
                     update_domains()
                     # Re-evaluate the optimistic outside horizon against the
@@ -567,7 +569,7 @@ class SearchEngine:
                         proof_scope=('conditional_stable_snap_traffic_restriction_model' if self.network.issues else 'conditional_stable_snap_traffic') if certified else 'physical_lower_only')
                     if recovered_traffic:meta['proof_scope']='traffic_gps_recovery_assumed'
                     if result:
-                        if certified and traffic.reason not in TRAFFIC_ERRORS and not retained and not any(x.position_assumption_uncertain for x in sources) and not (target and target.air_fallback):mark_route(result,optimal=True,tiles=len(self.records))
+                        if certified and traffic.reason not in TRAFFIC_ERRORS and traffic.reason!='time_limit' and not retained and not any(x.position_assumption_uncertain for x in sources) and not (target and target.air_fallback):mark_route(result,optimal=True,tiles=len(self.records))
                         connected=True;traffic_missing=False;remember();hard_deadline=expansion_deadline if not cache_only else connection_deadline
                     elif not traffic_missing and (best_route is None or best_route[9]!=frozenset(session.run.snapshot)):
                         # A confirmed traffic blockage is a new connectivity
