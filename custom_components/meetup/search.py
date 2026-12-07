@@ -453,6 +453,37 @@ class SearchEngine:
             except SnapError:pass
         return result,traffic,held
 
+    def _evaluate_and_recover_traffic(self,sources,target,result,enabled,accuracy,mobile,car_recovery,radius,previous,tolerance,coverage,session,cache_only,cancel,expansion_deadline,failed_traffic,on_validated):
+        baseline=result;recovered_traffic=()
+        failure_key=(self.key,sources,target,frozenset(session.run.snapshot))
+        reuse_failure=failed_traffic is not None and failed_traffic[0]==failure_key
+        traffic=failed_traffic[1] if reuse_failure else evaluate(self.network,sources,target,enabled,self.client,static=result,tolerance=tolerance,
+            session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,on_validated=on_validated,optimization_remaining=lambda:expansion_deadline-monotonic())
+        if not reuse_failure and (traffic.nominal is None or monotonic()<expansion_deadline and traffic.reason!='time_limit' and any(f and s.mode=='car' and not r.arcs for f,s,r in zip(enabled,sources,traffic.nominal.routes))):
+            evidence_count=len(session.run.snapshot)
+            recovered,changed=recover_blocked(self.network,sources,target,enabled,accuracy,car_recovery,traffic,session,self.client,previous,cancel,cache_only=cache_only,near_radius=radius)
+            # No Cartesian recovery search. Compare the single
+            # candidate against the actual fixed or flexible objective.
+            accepted=[];baseline=result
+            # If the joint result is absent, apply all independently
+            # confirmed corrections once. Otherwise try each alone.
+            trials=(changed,) if changed and traffic.nominal is None else tuple((i,) for i in changed)
+            for trial in trials:
+                candidate=tuple(recovered[i] if i in trial else src for i,src in enumerate(sources))
+                alternative=solve(self.network,candidate,target,cancel=cancel,coverage=coverage)
+                if alternative:
+                    retry=evaluate(self.network,candidate,target,enabled,self.client,static=alternative,tolerance=tolerance,session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,optimization_remaining=lambda:expansion_deadline-monotonic())
+                    if retry.nominal and (traffic.nominal is None or (retry.nominal.seconds<traffic.nominal.seconds-1e-8 if target is None else all(retry.nominal.individual_seconds[i]<traffic.nominal.individual_seconds[i]-1e-8 for i in trial))):
+                        sources,traffic,baseline=candidate,retry,alternative;accepted.extend(mobile[i] for i in trial)
+                        evidence_count=len(session.run.snapshot)
+                        continue
+                c=self.network.car
+                session.tried_starts.update((i,c.edge_way[e],c.point(c.edge_u[e]),c.point(c.edge_v[e])) for i in trial for a in candidate[i].roots if a.graph=='car' for e in (a.edge,))
+            if len(session.run.snapshot)!=evidence_count:
+                traffic=evaluate(self.network,sources,target,enabled,self.client,static=baseline,tolerance=tolerance,session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,optimization_remaining=lambda:expansion_deadline-monotonic())
+            recovered_traffic=tuple(accepted)
+        return sources,traffic,baseline,recovered_traffic
+
     def calculate(self,positions,flags,*,radius=100.,car_recovery=500.,target_recovery=500.,max_area=600.,tolerance=10.,cache_only=False,cancel=None,max_extensions=36,source_ids=(),traffic_cache_only=False,max_driving_speed=160.,on_progress=None):
         if cancel:cancel()
         if not 50<=max_driving_speed<=250:raise ValueError('invalid driving speed')
@@ -685,34 +716,7 @@ class SearchEngine:
                     sources,target,result=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline)
                     if accept_fallback() and session is None:break
                 if session is not None and result and (not mandatory or terminal or not saved_routes or traffic_missing):
-                    baseline=result
-                    failure_key=(self.key,sources,target,frozenset(session.run.snapshot))
-                    reuse_failure=failed_traffic is not None and failed_traffic[0]==failure_key
-                    traffic=failed_traffic[1] if reuse_failure else evaluate(self.network,sources,target,enabled,self.client,static=result,tolerance=tolerance,
-                        session=session,cache_only=cache_only or traffic_cache_only,cancel=cancel,coverage=coverage,on_validated=remember,optimization_remaining=lambda:expansion_deadline-monotonic())
-                    if not reuse_failure and (traffic.nominal is None or monotonic()<expansion_deadline and traffic.reason!='time_limit' and any(f and s.mode=='car' and not r.arcs for f,s,r in zip(enabled,sources,traffic.nominal.routes))):
-                        evidence_count=len(session.run.snapshot)
-                        recovered,changed=recover_blocked(self.network,sources,target,enabled,tuple(positions[i].accuracy for i in mobile),car_recovery,traffic,session,self.client,previous,cancel,cache_only=cache_only or traffic_cache_only,near_radius=radius)
-                        # No Cartesian recovery search. Compare the single
-                        # candidate against the actual fixed or flexible objective.
-                        accepted=[];baseline=result
-                        # If the joint result is absent, apply all independently
-                        # confirmed corrections once. Otherwise try each alone.
-                        trials=(changed,) if changed and traffic.nominal is None else tuple((i,) for i in changed)
-                        for trial in trials:
-                            candidate=tuple(recovered[i] if i in trial else src for i,src in enumerate(sources))
-                            alternative=solve(self.network,candidate,target,cancel=cancel,coverage=coverage)
-                            if alternative:
-                                retry=evaluate(self.network,candidate,target,enabled,self.client,static=alternative,tolerance=tolerance,session=session,cache_only=cache_only or traffic_cache_only,cancel=cancel,coverage=coverage,optimization_remaining=lambda:expansion_deadline-monotonic())
-                                if retry.nominal and (traffic.nominal is None or (retry.nominal.seconds<traffic.nominal.seconds-1e-8 if target is None else all(retry.nominal.individual_seconds[i]<traffic.nominal.individual_seconds[i]-1e-8 for i in trial))):
-                                    sources,traffic,baseline=candidate,retry,alternative;accepted.extend(mobile[i] for i in trial)
-                                    evidence_count=len(session.run.snapshot)
-                                    continue
-                            c=self.network.car
-                            session.tried_starts.update((i,c.edge_way[e],c.point(c.edge_u[e]),c.point(c.edge_v[e])) for i in trial for a in candidate[i].roots if a.graph=='car' for e in (a.edge,))
-                        if len(session.run.snapshot)!=evidence_count:
-                            traffic=evaluate(self.network,sources,target,enabled,self.client,static=baseline,tolerance=tolerance,session=session,cache_only=cache_only or traffic_cache_only,cancel=cancel,coverage=coverage,optimization_remaining=lambda:expansion_deadline-monotonic())
-                        recovered_traffic=tuple(accepted)
+                    sources,traffic,baseline,recovered_traffic=self._evaluate_and_recover_traffic(sources,target,result,enabled,tuple(positions[i].accuracy for i in mobile),mobile,car_recovery,radius,previous,tolerance,coverage,session,cache_only or traffic_cache_only,cancel,expansion_deadline,failed_traffic,remember)
                     result=traffic.nominal;views=traffic.nominal_views
                     if result is None:
                         if restore_saved():break
