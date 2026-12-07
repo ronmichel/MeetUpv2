@@ -921,3 +921,69 @@ def test_tile_matching_parallel_alternatives_and_sixty_second_refresh(tmp_path,m
     assert not second.incomplete and calls.count('nominal')<=2 and opener.calls>before
     assert second.nominal.seconds<first.nominal.seconds
     assert first_session.run.snapshot.keys()==fresh.run.snapshot.keys()
+
+
+@pytest.mark.parametrize('zoom',[12,13,14,15])
+def test_bulk_coverage_matches_exact_halo_on_tile_seams(zoom):
+    from custom_components.meetup.tile_grid import tile_bbox,point_tile,destination
+    y,x=point_tile(xy(0),zoom);s,w,n,e=tile_bbox((y,x),zoom)
+    middle=(s+n)/2;points=[]
+    for lon in (w,(w+e)/2,e):
+        for meters in (-90.,-20.,0.,20.,90.):
+            a=destination((middle,lon),90.,meters)
+            points.extend((a,destination(a,90.,80.)))
+    ways=[((i+1,i+2),{'oneway':'yes'}) for i in range(0,len(points),2)]
+    net=compile_network(osm(points,ways));matcher=Matcher(net,zoom);run=FakeRun()
+    run.snapshot['vector',(zoom,x,y)]=()
+    bulk=matcher.bulk(run)
+    for a in range(len(net.car.arc_edge)):
+        assert (bulk.get(a) is not None)==(matcher.tiles(a)<={(zoom,x,y)})
+        upper=TrafficCostView(net.car,bulk,'upper')
+        assert upper.complete([a])==(matcher.tiles(a)<={(zoom,x,y)})
+
+
+def test_missing_speed_and_missing_neighbor_never_certify():
+    from custom_components.meetup.tile_grid import tile_bbox,point_tile,destination
+    y,x=point_tile(xy(0));s,w,n,e=tile_bbox((y,x));mid=((s+n)/2,w)
+    a,b=destination(mid,270.,20.),destination(mid,90.,20.)
+    net=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
+    m=Matcher(net);run=FakeRun();keys=m.tiles(0)
+    assert len(keys)>1
+    key=next(iter(keys))
+    run.snapshot['vector',key]=(Feature((a,b),'residential',.5,18.,False),)
+    obs=m.bulk(run);assert not obs.get(0).known
+    assert TrafficCostView(net.car,obs,'upper').cost(0)==inf
+    for k in keys:run.snapshot['vector',k]=(Feature((a,b),'residential',None,None,False),)
+    obs=m.bulk(run);assert not obs.get(0).known
+    assert TrafficCostView(net.car,obs,'upper').cost(0)==inf
+    for k in keys:run.snapshot['vector',k]=(Feature((a,b),'residential',0.,None,False),)
+    obs=m.bulk(run);assert obs.get(0).known
+    assert TrafficCostView(net.car,obs,'nominal').cost(0)==pytest.approx(50*net.car.arc_base_time[0])
+
+
+def test_implicit_free_upper_matches_explicit_costs():
+    a,b,c=xy(0),xy(1000),xy(2000)
+    net=compile_network(osm([a,b,c],[((1,2,3),{'maxspeed':'90'})]))
+    matcher=Matcher(net);run=FakeRun()
+    for arc in range(len(net.car.arc_edge)):
+        for k in matcher.tiles(arc):run.snapshot['vector',k]=()
+    implicit=TrafficCostView(net.car,matcher.bulk(run),'upper')
+    explicit=TrafficCostView(net.car,{a:Observation('unmonitored',1.,1.,1.) for a in range(len(net.car.arc_edge))},'upper')
+    assert implicit.costs==explicit.costs and not implicit.states
+    sources=(src(net,a,'car'),src(net,c,'car'))
+    r1=solve(net,sources,cost_views=(implicit,implicit));r2=solve(net,sources,cost_views=(explicit,explicit),reuse=False)
+    assert r1 and r2 and r1.seconds==pytest.approx(r2.seconds)
+
+
+def test_overlapping_definite_closure_dominates_ambiguous_speed():
+    a,b,c,d=xy(0),xy(100),xy(0,5),xy(100,5)
+    net=compile_network(osm([a,b,c,d],[((1,2),{'oneway':'yes','highway':'residential'}),((3,4),{'oneway':'yes','highway':'unclassified'})]))
+    m=Matcher(net);run=FakeRun()
+    # Speed can match both categories. A closure is compatible only with
+    # the residential arc, even where an ambiguous speed also overlaps.
+    features=(Feature((a,b),'residential',.5,None,False),Feature((a,b),'residential',None,None,True))
+    for k in m.tiles(0)|m.tiles(1):run.snapshot['vector',k]=features
+    obs=m.bulk(run)
+    for kind in ('lower','nominal','upper'):
+        view=TrafficCostView(net.car,obs,kind)
+        assert view.cost(0)==inf and view.cost(1)<inf

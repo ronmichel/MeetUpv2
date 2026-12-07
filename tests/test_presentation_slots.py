@@ -62,3 +62,15 @@ def test_cleanup_frontier_ranking_not_published():
     out=publish(result,[None],[0],{'frontier_scores':{(1,2):3.},'frontier_hints':{(1,2):4.},'target_frontier':(), 'target_frontier_tiles':()})
     assert not {'frontier_scores','frontier_hints','target_frontier','target_frontier_tiles'} & out.keys()
     json.dumps(out,allow_nan=False)
+
+
+def test_time_limit_is_estimate_not_request_limit():
+    from types import SimpleNamespace
+    from custom_components.meetup.presentation import publish
+    route=SimpleNamespace(seconds=20.,geojson={},meters=100.)
+    result=SimpleNamespace(routes=(route,),point=(48.,11.),seconds=20.,settled_phase1=0,settled_phase2=0,grid_cells=None)
+    traffic=SimpleNamespace(reason='time_limit',incomplete=True,requests=3,lower=None,upper=None,nominal=result,nominal_views=())
+    out=publish(result,(None,),(0,),dict(within_tolerance=False),traffic)
+    assert out['status']=='estimate' and out['traffic_reason']=='time_limit' and out['route_available'] and not out['within_tolerance']
+    traffic.reason='refresh_limit'
+    assert publish(result,(None,),(0,),dict(within_tolerance=False),traffic)['status']=='waiting_for_traffic_limit'

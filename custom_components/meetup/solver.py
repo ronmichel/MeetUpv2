@@ -781,7 +781,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                 speeds=(network.car.arc_len[a]/rate for a in view.states
                         for rate in (view.costs[a],*(x[2] for x in view.pieces.get(a,())))
                         if 0<rate<inf)
-                return min(cap,max(src.walking_mps,max(speeds,default=0.))*(1+1e-9))
+                return min(cap,max(src.walking_mps,vmax if view.covered else 0.,max(speeds,default=0.))*(1+1e-9))
             if view is None or not view.faster:return min(cap,max(src.walking_mps,vmax)*(1+1e-9))
             return cap
         caps=tuple(local_cap(src,v,cap) for src,v,cap in zip(sources,views,caps))

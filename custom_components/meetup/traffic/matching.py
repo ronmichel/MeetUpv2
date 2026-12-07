@@ -154,8 +154,8 @@ class _SegmentIndex:
                                            and project(middle,x,y,length=c.arc_len[b])[2]<=12. for b,x,y,_,_ in hits)
                     base=c.arc_len[a]/c.arc_base_time[a]*3.6
                     if feature.closed:rate=inf
-                    elif feature.absolute is not None and isfinite(feature.absolute) and feature.absolute>0:rate=max(.75 if c.arc_flags[a]&UNRESTRICTED else 1.,base/max(1.,feature.absolute))
-                    elif feature.relative is not None and isfinite(feature.relative) and feature.relative>0:rate=max(1.,1/max(.02,feature.relative))
+                    elif feature.absolute is not None and isfinite(feature.absolute) and feature.absolute>=0:rate=max(.75 if c.arc_flags[a]&UNRESTRICTED else 1.,base/max(1.,feature.absolute))
+                    elif feature.relative is not None and isfinite(feature.relative) and feature.relative>=0:rate=max(1.,1/max(.02,feature.relative))
                     else:rate=None
                     self.rows[a].append((l,r,rate,ambiguous,feature.closed))
 
