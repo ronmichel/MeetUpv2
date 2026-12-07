@@ -834,7 +834,7 @@ def test_traffic_proof_budget_excludes_time_between_graph_generations(monkeypatc
     original=scheduler.solve;roles=[]
     def measured(*args,**kwargs):
         role=kwargs['cost_views'][0].kind;roles.append(role)
-        kwargs['cancel']()
+        if kwargs['cancel']:kwargs['cancel']()
         clock[0]+=1.
         return original(*args,**kwargs)
     monkeypatch.setattr(scheduler,'solve',measured)
