@@ -19,7 +19,7 @@ def slot_settings(settings):
 def pending_data(status='gps_changed_recalculating',**attrs):
     return dict(status=status,route_available=False,search_pending=True,**attrs)
 
-TRAFFIC_ERRORS={'no_api_key':'traffic_api_key_missing','auth_disabled':'traffic_auth_failed','http_401':'traffic_auth_failed','http_403':'traffic_auth_failed','request_budget':'waiting_for_traffic_budget','download_budget':'waiting_for_traffic_budget','backoff':'waiting_for_traffic_retry','http_429':'waiting_for_traffic_retry','cache_only':'waiting_for_traffic_cache','refresh_limit':'waiting_for_traffic_limit','time_limit':'waiting_for_traffic_limit','budget_ledger_error':'traffic_budget_error','fetch_error':'traffic_download_failed','invalid_traffic_payload':'traffic_download_failed','cache_not_permitted':'traffic_cache_not_permitted'}
+TRAFFIC_ERRORS={'no_api_key':'traffic_api_key_missing','auth_disabled':'traffic_auth_failed','http_401':'traffic_auth_failed','http_403':'traffic_auth_failed','request_budget':'waiting_for_traffic_budget','download_budget':'waiting_for_traffic_budget','backoff':'waiting_for_traffic_retry','http_429':'waiting_for_traffic_retry','cache_only':'waiting_for_traffic_cache','refresh_limit':'waiting_for_traffic_limit','budget_ledger_error':'traffic_budget_error','fetch_error':'traffic_download_failed','invalid_traffic_payload':'traffic_download_failed','cache_not_permitted':'traffic_cache_not_permitted'}
 STATUS_OPTIONS=sorted(set(TRAFFIC_ERRORS.values())|{'optimal_model','within_tolerance','estimate','co_located','stationary_conflict','unsupported_geography','waiting_for_sources','waiting_for_gps','gps_changed_recalculating','waiting_for_osm_tiles','waiting_for_osm_budget','traffic_route_unavailable','search_area_exhausted','no_common_path','traffic_data_incomplete'})
 
 
@@ -60,6 +60,7 @@ def publish(result,positions,mobile,proof,traffic=None):
             gap=max(0.,traffic.upper.seconds-traffic.lower.seconds);out['traffic_model_gap_seconds']=gap
             out['traffic_model_within_tolerance']=reason=='local_within_tolerance'
         if reason in TRAFFIC_ERRORS:out['status']=TRAFFIC_ERRORS[reason]
+        elif reason=='time_limit':out['status']='estimate'
         elif traffic.incomplete:out['status']='traffic_data_incomplete'
-        if traffic.incomplete or reason in TRAFFIC_ERRORS:out.update(within_tolerance=False,estimate=True)
+        if traffic.incomplete or reason in TRAFFIC_ERRORS or reason=='time_limit':out.update(within_tolerance=False,estimate=True)
     return out
