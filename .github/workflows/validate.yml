@@ -86,7 +86,9 @@ jobs:
           notes="release_notes/RELEASE_NOTES_$version.md"
           if [[ ! -f "$notes" ]]; then exit 0; fi
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release already exists; leaving it unchanged."
+            if [[ -z "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""')" ]]; then
+              gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$notes"
+            fi
             exit 0
           fi
           python3 scripts/review_bundle.py
