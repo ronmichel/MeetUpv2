@@ -112,11 +112,32 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         key=previous[0]
         if key[1:3]!=memo_key[1:3] or key[-2:]!=memo_key[-2:] or len(key[0])!=len(sources) or any(a.mode!=b.mode or distance(a.point,b.point)>100. for a,b in zip(key[0],sources)):previous=None
     memo=previous[1] if previous is not None and previous[0]==memo_key else None
+    witnesses={}
     def route(costs,**kwargs):
-        # Nominal route validation is mandatory; only proof work is optional.
-        callback=cancel if next((v.kind for v in costs if v is not None),None)=='nominal' else check
+        # A previous exact optimum survives a finite monotone cost
+        # increase outside its own route, provided the split and stopping
+        # domains are unchanged. Strict parking is a separate objective.
+        role=next((v.kind for v in costs if v is not None),None)
+        prior=witnesses.get(role)
+        if not strict_fixed and not kwargs.get('parking_reference') and prior:
+            old,result,old_limit=prior
+            if result is None and kwargs.get('max_seconds',inf)<=old_limit and same_costs(old,costs):return None
+            if result is not None and result.group_lower is None:
+                valid=True
+                for a,b,r in zip(old,costs,result.routes):
+                    if a is None:continue
+                    changed={k for k in a.states.keys()|b.states.keys()
+                             if a.costs[k]!=b.costs[k] or a.pieces.get(k)!=b.pieces.get(k)}
+                    if changed.intersection(r.arcs) or any(not isfinite(b.costs[k]) or b.costs[k]<a.costs[k] or a.pieces.get(k)!=b.pieces.get(k) for k in changed):
+                        valid=False;break
+                if valid and result.seconds<=kwargs.get('max_seconds',inf)+1e-8:return result
+        # A legal nominal route is mandatory; only additional proof work
+        # may be interrupted by the refresh budget.
+        callback=cancel if role=='nominal' else check
         if callback:callback()
-        return solve(network,sources,target,cost_views=costs,cancel=callback,coverage=coverage,**kwargs)
+        result=solve(network,sources,target,cost_views=costs,cancel=callback,coverage=coverage,**kwargs)
+        witnesses[role]=(costs,result,kwargs.get('max_seconds',inf))
+        return result
     def solve_views():
         nonlocal memo,timed_out
         if memo is not None and memo[0]==observations:return memo[1]
