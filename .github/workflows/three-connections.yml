@@ -69,7 +69,7 @@ jobs:
         run: |
           set -euo pipefail
           git worktree add --detach "$RUNNER_TEMP/main" 2534bb2a1f79cd789f7908a1601f3d5ee19c0aa6
-          git worktree add --detach "$RUNNER_TEMP/pr" 4414672767281b73f81aed1eab3a6b819dd10295
+          git worktree add --detach "$RUNNER_TEMP/pr" 1d3c0348aa88cbd820c2de58a40541e677b4ac44
           for variant in main pr; do
             mkdir -p "$RUNNER_TEMP/results/$variant"
             echo "PAIR_VARIANT $variant"
