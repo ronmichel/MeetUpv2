@@ -2,7 +2,6 @@
 from dataclasses import replace
 from array import array
 from math import inf,radians,pi
-from hashlib import sha256
 from types import SimpleNamespace
 from time import monotonic
 from functools import lru_cache
@@ -67,7 +66,7 @@ def _retry_car(network,src,radius,wide,seen,cancel,*,previous=None,last=False,co
     return replace(extend_roots(src,alt.roots),free_radius=max(src.free_radius,alt.free_radius))
 
 
-def _witness_rank(result,traffic,sources=(),target=None,recovered=()):
+def _witness_rank(result,traffic,sources=(),target=None):
     uncertain=bool(target and target.air_fallback or any(s.position_assumption_uncertain for s in sources))
     return (bool(traffic and traffic.incomplete),uncertain,result.seconds) if result is not None else (True,True,inf)
 
@@ -158,10 +157,15 @@ class SearchEngine:
         labels=cache[kinds]
         if any(k not in labels for group in entries for k,_ in group):return None
         components=[{labels[k][v] for k,v in group} for group in entries]
-        if set.intersection(*components):return None
+        if target is not None:
+            # Independent arrivals may legitimately use different target cuts.
+            separated=[i for i,ids in enumerate(components[:-1]) if not ids & components[-1]]
+        else:
+            separated=[i for i,ids in enumerate(components) if any(not ids & other for j,other in enumerate(components) if i!=j)]
+        if not separated:return None
         opened={labels[k][v] for k in kinds for v in getattr(self.open_index,k)}
-        for i,ids in enumerate(components):
-            if all(ids & other for j,other in enumerate(components) if i!=j):continue
+        for i in separated:
+            ids=components[i]
             src=sources[i] if i<len(sources) else target
             domain=max(radius,max(a.meters for a in groups[i]),src.free_radius if i<len(sources) else target.radius)
             sealed=not ids & opened and coverage.clearance(src.point)>domain+SAFETY
@@ -416,10 +420,16 @@ class SearchEngine:
         if result is None:
             components.update(car.gps_components[car.edge_u[a.edge]] for s in sources for a in s.roots if a.graph=='car')
             if self.open_index.walk:
-                nodes=set()
-                for a in [a for src in sources for a in src.roots if a.graph=='walk']+list(target.walk+target.taxi_walk if target else ()):
-                    walking_component(self.network,a,None,cancel=cancel,seen=nodes)
-                component_tiles.update(point_tile(self.network.walk.point(n)) for n in nodes.intersection(self.open_index.walk))
+                roots=[a for src in sources for a in src.roots if a.graph=='walk']+list(target.walk+target.taxi_walk if target else ())
+                labels=getattr(self.network,'_meetup_components',{}).get(('walk',))
+                if labels:
+                    ids={labels['walk'][v] for a in roots for v in self.network.walk.endpoints(a.edge)}
+                    nodes=(v for v in self.open_index.walk if labels['walk'][v] in ids)
+                else:
+                    nodes=set()
+                    for a in roots:walking_component(self.network,a,None,cancel=cancel,seen=nodes)
+                    nodes=nodes.intersection(self.open_index.walk)
+                component_tiles.update(point_tile(self.network.walk.point(n)) for n in nodes)
         component_tiles.update(point_tile(car.point(n)) for n in self.open_index.car if car.gps_components[n] in components)
         candidates=[]
         snap_needed=[(not snap_failed or failed_slot is None or i==failed_slot) and coverage.clearance(p.point)<=r+SAFETY
@@ -479,13 +489,15 @@ class SearchEngine:
         traffic=failed_traffic[1] if reuse_failure else evaluate(self.network,sources,target,enabled,self.client,static=result,tolerance=tolerance,
             session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,on_validated=lambda tr:on_validated(tr,sources,target,()),optimization_remaining=lambda:expansion_deadline-monotonic())
         if not reuse_failure and (traffic.nominal is None or monotonic()<expansion_deadline and traffic.reason!='time_limit' and any(f and s.mode=='car' and not r.arcs for f,s,r in zip(enabled,sources,traffic.nominal.routes))):
-            evidence_count=len(session.run.snapshot)
+            pinned=frozenset(session.run.snapshot);evidence_count=len(pinned)
             recovered,changed=recover_blocked(self.network,sources,target,enabled,accuracy,car_recovery,traffic,session,self.client,previous,cancel,cache_only=cache_only,near_radius=radius)
             # No Cartesian recovery search. Compare the single
             # candidate against the actual fixed or flexible objective.
             accepted=[]
             def improves(tr,trial):
-                return tr.nominal and (traffic.nominal is None or (tr.nominal.seconds<traffic.nominal.seconds-1e-8 if target is None else all(tr.nominal.individual_seconds[i]<traffic.nominal.individual_seconds[i]-1e-8 for i in trial)))
+                if tr.nominal is None:return False
+                prior=traffic if len(session.run.snapshot)==evidence_count else revalidate_witness(self.network,sources,target,enabled,traffic,session,self.client,pinned,cancel)
+                return prior is None or prior.nominal is None or (tr.nominal.seconds<prior.nominal.seconds-1e-8 if target is None else all(tr.nominal.individual_seconds[i]<prior.nominal.individual_seconds[i]-1e-8 for i in trial))
             # If the joint result is absent, apply all independently
             # confirmed corrections once. Otherwise try each alone.
             trials=(changed,) if changed and traffic.nominal is None else tuple((i,) for i in changed)
@@ -498,7 +510,7 @@ class SearchEngine:
                     retry=evaluate(self.network,candidate,target,enabled,self.client,static=alternative,tolerance=tolerance,session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,on_validated=checkpoint,optimization_remaining=lambda:expansion_deadline-monotonic())
                     if improves(retry,trial):
                         sources,traffic,baseline=candidate,retry,alternative;accepted.extend(mobile[i] for i in trial)
-                        evidence_count=len(session.run.snapshot)
+                        pinned=frozenset(session.run.snapshot);evidence_count=len(pinned)
                         continue
                 c=self.network.car
                 session.tried_starts.update((i,c.edge_way[e],c.point(c.edge_u[e]),c.point(c.edge_v[e])) for i in trial for a in candidate[i].roots if a.graph=='car' for e in (a.edge,))
@@ -585,7 +597,7 @@ class SearchEngine:
         failed_traffic=None;traffic_expansions=0;force_recovery=False
         fallback_meta=dict(within_tolerance=False,conditional_map_within_tolerance=False,proof_scope='physical_lower_only',conditional_lower_seconds=0.)
         last_progress=None
-        def rank(row):return _witness_rank(row[0],row[4],row[1],row[2],row[6])
+        def rank(row):return _witness_rank(row[0],row[4],row[1],row[2])
         def refresh_saved():
             snapshot=frozenset(session.run.snapshot) if session else None
             entries=tuple(saved_routes.values())
@@ -614,25 +626,26 @@ class SearchEngine:
             incomplete=rank(entry)[0];best_route=saved_routes.get(incomplete)
             if not connected:mark_route(candidate,tiles=len(self.records))
             connected=True
-            if best_route is None or rank(entry)<=rank(best_route):
-                saved_routes[incomplete]=entry
-                if on_progress is not None:
-                    now=monotonic();quality=rank(entry)
-                    # New evidence can reprice/invalidate a previous estimate.
-                    # Never advertise a certificate before the proof finishes.
-                    if last_progress is None or now-last_progress[0]>=1. and (quality<last_progress[1] or snapshot!=last_progress[2]):
-                        preview_traffic=replace(tr,lower=None,upper=None) if tr else None
-                        if preview_traffic is None and any(enabled):
-                            preview_traffic=SimpleNamespace(nominal=candidate,lower=None,upper=None,incomplete=True,reason='no_api_key',requests=0)
-                        preview=publish(candidate,positions,mobile,_incomplete_proof(fallback_meta),preview_traffic)
-                        uncertain=bool(rr) or quality[1]
-                        preview.update(unavailable('position_assumption_uncertain' if uncertain else 'map_incomplete'))
-                        preview.update(status='estimate',estimate=True,search_pending=True,position_assumption_uncertain=uncertain,
-                                       near_groups=list(self.near_groups),loaded_tiles=len(self.records),target_air_fallback=bool(tt and tt.air_fallback),
-                                       snap_recovered=[i for i,x in zip(mobile,ss) if x.recovered],traffic_gps_recovery_sources=list(rr),
-                                       traffic_gps_recovery_assumed=bool(rr),traffic_model_within_tolerance=False)
-                        last_progress=now,quality,snapshot
-                        on_progress(preview)
+            if best_route is None or rank(entry)<=rank(best_route):saved_routes[incomplete]=entry
+            if on_progress is not None:
+                entry=min(saved_routes.values(),key=rank)
+                candidate,ss,tt,_,tr,_,rr=entry[:7]
+                now=monotonic();quality=rank(entry)
+                # New evidence can reprice/invalidate a previous estimate.
+                # Never advertise a certificate before the proof finishes.
+                if last_progress is None or now-last_progress[0]>=1. and (quality<last_progress[1] or snapshot!=last_progress[2]):
+                    preview_traffic=replace(tr,lower=None,upper=None) if tr else None
+                    if preview_traffic is None and any(enabled):
+                        preview_traffic=SimpleNamespace(nominal=candidate,lower=None,upper=None,incomplete=True,reason='no_api_key',requests=0)
+                    preview=publish(candidate,positions,mobile,_incomplete_proof(fallback_meta),preview_traffic)
+                    uncertain=bool(rr) or quality[1]
+                    preview.update(unavailable('position_assumption_uncertain' if uncertain else 'map_incomplete'))
+                    preview.update(status='estimate',estimate=True,search_pending=True,position_assumption_uncertain=uncertain,
+                                   near_groups=list(self.near_groups),loaded_tiles=len(self.records),target_air_fallback=bool(tt and tt.air_fallback),
+                                   snap_recovered=[i for i,x in zip(mobile,ss) if x.recovered],traffic_gps_recovery_sources=list(rr),
+                                   traffic_gps_recovery_assumed=bool(rr),traffic_model_within_tolerance=False)
+                    last_progress=now,quality,snapshot
+                    on_progress(preview)
         def update_domains():
             for i,src in zip(mobile,sources):
                 domains[i]=max(domains[i],src.free_radius,max(a.meters for a in src.roots))
@@ -648,7 +661,7 @@ class SearchEngine:
             nonlocal result,sources,target,traffic,views,recovered_traffic,meta,retained,pending,reason
             refresh_saved()
             best=min(saved_routes.values(),key=rank,default=None)
-            if best is not None and rank(best)<_witness_rank(result,traffic,sources,target,recovered_traffic):
+            if best is not None and rank(best)<_witness_rank(result,traffic,sources,target):
                 result,sources,target,mm,traffic,views,recovered_traffic=best[:7]
                 meta=_incomplete_proof(mm);retained=True;pending=pending and not optional_stop;reason=reason or 'retained_route'
                 saved_routes.clear()
@@ -674,6 +687,7 @@ class SearchEngine:
                 can_expand=not force_recovery and not blocked and max_extensions>0 and len(self.records)<connection_tiles and sum(len(r.elements) for r in self.records.values())<connection_elements and any(k not in unavailable_tiles and coverage.area+tile_area(k)<=connection_area+1e-8 for k in coverage.frontier())
                 try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel,previous,tolerance,last_loaded=fallback_snap,can_expand=can_expand)
                 except SnapError as e:result=None;snap_failed=True;failed_slot=getattr(e,'slot',None);failed_radius=getattr(e,'radius',None);reason=str(e)
+                if result is not None:retained=False
                 domains=[radius+car_recovery if p.mode=='car' and not p.stationary else max(radius,car_recovery) if snap_failed and not p.stationary else radius for p in positions]
                 if anchor is not None:domains[anchor]=max(radius,target_recovery if positions[anchor].zone else radius)
                 update_domains()
@@ -888,10 +902,10 @@ class SearchEngine:
         if uncertain or retained:meta=_incomplete_proof(meta)
         data=publish(result,positions,mobile,meta,traffic)
         data['near_groups']=list(self.near_groups)
-        data['graph_evidence']=self.key
+        data['graph_evidence']=self.key.hex()
         if session:
             data['traffic_evidence_tiles']=len(session.run.snapshot)
-            data['traffic_evidence']=sha256(repr(tuple((k,session.run.get(*k)) for k in sorted(session.run.snapshot))).encode()).hexdigest()
+            data['traffic_evidence']=hash(tuple((k,session.run.get(*k)) for k in sorted(session.run.snapshot)))
         data['grouped_route_approximation']=result.group_lower is not None
         data['grouped_route_gap_seconds']=max(0.,result.seconds-result.group_lower) if result.group_lower is not None else 0.
         data['held_previous_point']=held

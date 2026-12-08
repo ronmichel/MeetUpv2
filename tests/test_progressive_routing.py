@@ -127,3 +127,21 @@ def test_large_disconnected_components_skip_weighted_solver():
     cached=n._meetup_components
     assert engine._isolated_walk(sources,None,coverage,None,100.) is not None
     assert n._meetup_components is cached
+
+
+def test_fixed_target_can_join_independent_components():
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.search import SearchEngine
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.tile_grid import Coverage,point_tile
+    from custom_components.meetup.zone_approach import Target
+    from test_core import xy,osm,src
+    points=[xy(0),xy(100),xy(0,100),xy(100,100)]
+    n=compile_network(osm(points,[((1,2),{}),((3,4),{})]))
+    engine=SearchEngine(None,None);engine.network=n
+    coverage=Coverage(frozenset(point_tile(p) for p in points))
+    engine.open_index=OpenIndex.build(n,coverage)
+    sources=(src(n,points[0],'taxi'),src(n,points[2],'taxi'))
+    target=Target(xy(100,50),100.,(src(n,points[1],'walking').roots[0],),(),
+                  taxi_walk=(src(n,points[3],'walking').roots[0],))
+    assert engine._isolated_walk(sources,target,coverage,None,100.) is None

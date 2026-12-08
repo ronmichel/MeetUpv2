@@ -365,3 +365,25 @@ def test_progress_and_followup_guard_against_superseded_snapshots(monkeypatch):
         await c._async_update_data()
         assert len(updates)==1
     asyncio.run(run())
+
+
+def test_followup_uses_evidence_content_not_tile_count(monkeypatch):
+    module=load_coordinator(monkeypatch)
+    c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
+    snap=((Position(xy(0),'walking',1.4,0.),Position(xy(100),'walking',1.4,0.)),(False,False))
+    result=dict(route_available=True,search_pending=True,travel_seconds=100.,graph_evidence='a',traffic_evidence=1)
+    async def run():
+        loop=asyncio.get_running_loop()
+        c._plan_followup(result,snap,0,loop)
+        assert c._followup is not None
+        c._cancel_followup();c._plan_followup(result,snap,0,loop)
+        assert c._followup is None
+        c._plan_followup(dict(result,graph_evidence='b'),snap,0,loop)
+        assert c._followup is not None
+        c._cancel_followup()
+        c._plan_followup(dict(result,graph_evidence='b',traffic_evidence=2),snap,0,loop)
+        assert c._followup is not None
+        c._cancel_followup()
+        c._plan_followup(dict(result,within_tolerance=True),snap,0,loop)
+        assert c._followup is None
+    asyncio.run(run())
