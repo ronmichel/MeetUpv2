@@ -233,3 +233,25 @@ def test_component_rejection_matches_solver_on_random_mixed_graphs():
             valid+=result is not None
             assert island is None or result is None,(modes,target,island[0] if island else None)
     assert rejected and valid
+
+
+def test_static_success_reused_across_recovery_flags(monkeypatch):
+    from custom_components.meetup import search
+    from custom_components.meetup.proximity import Position
+    from custom_components.meetup.tile_grid import Coverage,point_tile
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.connector import ConnectorGuard
+    from custom_components.meetup.bounds import OpenIndex
+    from test_core import xy,osm
+    a,b=xy(0),xy(100)
+    n=compile_network(osm([a,b],[((1,2),{})]));engine=search.SearchEngine(None,None)
+    engine.network=n;engine.guard=ConnectorGuard(n);engine.near_groups=(None,None)
+    coverage=Coverage(frozenset(point_tile(p) for p in (a,b)));engine.open_index=OpenIndex.build(n,coverage)
+    positions=(Position(a,'walking',1.4,5.),Position(b,'walking',1.4,5.))
+    args=(positions,(0,1),None,10.,500.,500.,coverage,None)
+    first=engine._static(*args,can_expand=True)
+    assert first[2] is not None
+    def forbidden(*args,**kwargs):raise AssertionError('identical prepared sources must reuse static solve')
+    monkeypatch.setattr(search,'solve',forbidden)
+    second=engine._static(*args,previous=tuple(s.roots[0].point for s in first[0]),can_expand=False)
+    assert second[2] is first[2]

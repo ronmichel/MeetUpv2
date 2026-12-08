@@ -502,10 +502,12 @@ class SearchEngine:
             recovered,changed=recover_blocked(self.network,sources,target,enabled,accuracy,car_recovery,traffic,session,self.client,previous,cancel,cache_only=cache_only,near_radius=radius)
             # No Cartesian recovery search. Compare the single
             # candidate against the actual fixed or flexible objective.
-            accepted=[]
+            accepted=[];prior=traffic;prior_count=evidence_count
             def improves(tr,trial):
+                nonlocal prior,prior_count
                 if tr.nominal is None:return False
-                prior=traffic if len(session.run.snapshot)==evidence_count else revalidate_witness(self.network,sources,target,enabled,traffic,session,self.client,pinned,cancel)
+                if prior_count!=len(session.run.snapshot):
+                    prior=revalidate_witness(self.network,sources,target,enabled,traffic,session,self.client,pinned,cancel);prior_count=len(session.run.snapshot)
                 return prior is None or prior.nominal is None or (tr.nominal.seconds<prior.nominal.seconds-1e-8 if target is None else all(tr.nominal.individual_seconds[i]<prior.nominal.individual_seconds[i]-1e-8 for i in trial))
             # If the joint result is absent, apply all independently
             # confirmed corrections once. Otherwise try each alone.
@@ -519,7 +521,7 @@ class SearchEngine:
                     retry=evaluate(self.network,candidate,target,enabled,self.client,static=alternative,tolerance=tolerance,session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,on_validated=checkpoint,optimization_remaining=lambda:expansion_deadline-monotonic())
                     if improves(retry,trial):
                         sources,traffic,baseline=candidate,retry,alternative;accepted.extend(mobile[i] for i in trial)
-                        pinned=frozenset(session.run.snapshot);evidence_count=len(pinned)
+                        pinned=frozenset(session.run.snapshot);prior_count=evidence_count=len(pinned);prior=traffic
                         continue
                 c=self.network.car
                 session.tried_starts.update((i,c.edge_way[e],c.point(c.edge_u[e]),c.point(c.edge_v[e])) for i in trial for a in candidate[i].roots if a.graph=='car' for e in (a.edge,))
@@ -815,7 +817,7 @@ class SearchEngine:
                                         recovered_traffic=tuple(mobile[i] for i,s in enumerate(sources) if enabled[i] and s.position_assumption_uncertain)
                                         traffic=evaluate(self.network,sources,target,enabled,self.client,static=baseline,tolerance=tolerance,session=session,cache_only=traffic_only,cancel=cancel,coverage=coverage,on_validated=lambda tr:remember(tr,sources,target,recovered_traffic),optimization_remaining=lambda:expansion_deadline-monotonic())
                                         result,views=traffic.nominal,traffic.nominal_views
-                    if result:remember(replace(traffic,lower=None,upper=None),sources,target,recovered_traffic)
+                    if result:remember(traffic,sources,target,recovered_traffic)
                     witness=traffic.upper or traffic.nominal
                     update_domains()
                     # Re-evaluate the optimistic outside horizon against the

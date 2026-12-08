@@ -1202,3 +1202,39 @@ def test_holdover_does_not_cross_incompatible_speed_models(holdover_client):
     other=Matcher(compile_network(raw,max_speed_mps=100./3.6))
     assert first.road_key(0)!=other.road_key(0)
     assert not other.observe(0,client.begin()).pieces
+
+
+def test_bulk_cache_hit_and_history_change(monkeypatch,holdover_client):
+    client,clock,tc=holdover_client
+    a,b=xy(0),xy(100);n=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
+    m=Matcher(n);keys=m.tiles(0);key=m.road_key(0)
+    client.cache.update({('vector',k):tc.Tile((),160.,100.) for k in keys})
+    calls=[];original=m.observe
+    def counted(*args):
+        calls.append(args[0]);return original(*args)
+    monkeypatch.setattr(m,'observe',counted)
+    blank=client.begin();base=m.bulk(blank);assert base.get(0).state=='unmonitored'
+    cached=m._bulk[1]
+    assert m.bulk(client.begin())==base and m._bulk[1] is cached
+    client.account.road_history[key]=(((0.,1.,2.),),400.)
+    carried=m.bulk(client.begin())
+    assert calls==[0] and carried[0].state=='vector_carried'
+    carried.clear()
+    assert m.bulk(client.begin())[0].state=='vector_carried' and calls==[0]
+    clock[0]=401.;assert not m.bulk(client.begin())
+    
+
+def test_moved_prefetch_includes_preferred_tiles_before_nominal_solve(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    a,b=xy(0),xy(100);n=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
+    starts=(src(n,a,'car'),);goal=prepare_target(n,ConnectorGuard(n),b,1.)
+    static=solve(n,starts,goal);client=FakeClient();session=scheduler.TrafficSession(client.begin())
+    preferred=(13,1,1);session.preferred.add(preferred)
+    mock_observations(monkeypatch,lambda *args:Observation('vector',2.,2.,2.))
+    original=scheduler.solve
+    def checked(*args,**kwargs):
+        assert session.run.get('vector',preferred) is not None
+        return original(*args,**kwargs)
+    monkeypatch.setattr(scheduler,'solve',checked)
+    out=evaluate(n,starts,goal,[True],client,static=static,session=session)
+    assert out.nominal and session.run.get('vector',preferred) is not None

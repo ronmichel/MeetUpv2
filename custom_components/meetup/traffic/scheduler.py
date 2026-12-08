@@ -7,7 +7,7 @@ from ..overpass import FetchDeferred
 from ..solver import solve,continuous_relaxation
 from ..csr_graph import FWD,GPS,ROADS,STOP
 from ..snapping import Attachment,snap_rank
-from ..tile_grid import distance,project
+from ..tile_grid import project
 from ..flightlog import active,record,traced
 
 
@@ -181,7 +181,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
             if result is not None and result.seconds<=limit+1e-8 and (result.group_lower is None or
                     role=='nominal' and result.seconds-result.group_lower<=kwargs.get('group_tolerance',0.)+1e-8):
                 if same:return result
-                if not strict_fixed and all(a is None or a.covered==b.covered for a,b in zip(old,costs)):
+                if reference is None and not strict_fixed and all(a is None or a.covered==b.covered for a,b in zip(old,costs)):
                     for a,b,r in zip(old,costs,result.routes):
                         if a is None:continue
                         changed={k for k in a.states.keys()|b.states.keys() if a.costs[k]!=b.costs[k] or a.pieces.get(k)!=b.pieces.get(k)}
@@ -213,6 +213,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         pending_fetch={}
         if memo is not None and memo[0]==observations and (strategy=='vector' or all(observations.get(a) is not None for a in arcs_of(memo[1][1]))):
             uv=memo[2];record('traffic_solve_cache_hit');checkpoint(memo[1][1],memo[1][3]);return memo[1]
+        witnesses.pop('complete',None);memo=None
         while True:
             nv=views('nominal')
             same=all(o.lo==o.nominal and all(l==n for _,_,l,n,_ in o.pieces) for o in observations.values())
