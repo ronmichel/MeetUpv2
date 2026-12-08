@@ -618,7 +618,8 @@ def test_sealed_car_island_skips_all_previously_tried_component_edges(tmp_path):
     key=point_tile(xy(0));s,w,n,e=tile_bbox(key);p=((s+n)/2,(w+e)/2)
     a=destination(p,0.,20.);b=destination(a,0.,20.);c=destination(b,0.,20.)
     d=destination(p,90.,750.);q=destination(p,90.,1000.)
-    raw=osm([a,b,c,d,q],[((1,2,3),{}),((4,5),{})])
+    e=destination(d,90.,80.);f=destination(e,90.,80.)
+    raw=osm([a,b,c,d,e,f,q],[((1,2,3),{}),((4,5,6,7),{})])
     engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
     engine.records[key]=TileRecord(key,tuple(raw),time.time(),'test')
     out=engine.calculate((Position(p,'car',1.4,5.),Position(q,'car',1.4,5.)),(False,False),

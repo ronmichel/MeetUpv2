@@ -191,8 +191,14 @@ class SearchEngine:
         opened={labels[k][v] for k in kinds for v in getattr(self.open_index,k)}
         def rank(i):
             ids=components[i];return bool(ids & opened) or not sealed(i),sum(counts[c] for c in ids),i
-        open_,size,i=min(map(rank,separated));ids=components[i]
-        seen=frozenset() if open_ else {(k,v) for k in kinds for v,c in enumerate(labels[k]) if c in ids}
+        open_,size,i=min(map(rank,separated))
+        seen=set()
+        if not open_:
+            seen.update(entries[i]);stack=list(seen)
+            while stack:
+                if cancel:cancel()
+                for z in neighbors(*stack.pop()):
+                    if z not in seen:seen.add(z);stack.append(z)
         event('isolated_component',slot=i,size=size,sealed=not open_);return i,seen,not open_
 
     @traced('static_routing',lambda row:route_summary(row[2]))
