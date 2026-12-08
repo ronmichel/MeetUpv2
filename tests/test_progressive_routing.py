@@ -329,3 +329,24 @@ def test_local_traffic_isolation_does_not_change_physical_components():
     island=engine._isolated_walk(sources,None,coverage,None,1.,blocked)
     assert island is not None and island[2] and len(island[1])<=2048
     assert engine._isolated_walk(sources,None,coverage,None,1.) is None
+
+
+def test_blocked_fixed_car_isolation_does_not_transfer_to_walk():
+    from custom_components.meetup import search
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.connector import ConnectorGuard
+    from custom_components.meetup.zone_approach import prepare_target
+    from custom_components.meetup.tile_grid import Coverage,point_tile,tile_bbox,destination
+    from test_core import xy,osm,src
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    points=[destination(center,90.,i*40.) for i in range(4)]
+    net=compile_network(osm(points,[((1,2,3,4),{'oneway':'yes'})]))
+    engine=search.SearchEngine(None,None);engine.network=net
+    coverage=Coverage(frozenset((key,)));engine.open_index=OpenIndex.build(net,coverage)
+    sources=(src(net,points[0],'car'),)
+    target=prepare_target(net,ConnectorGuard(net),points[-1],1.)
+    assert engine._isolated_walk(sources,target,coverage,None,1.) is None
+    island=engine._isolated_walk(sources,target,coverage,None,1.,set(net.car.arcs(1)))
+    assert island is not None and island[0]==0 and island[2]
+    assert all(k=='car' for k,v in island[1])

@@ -581,3 +581,17 @@ def test_configured_cap_used_in_geographic_and_exit_bounds():
     assert physical_lower((car,),target,(0.,),car_cap=cap)==pytest.approx(distance(a,target.point)/cap)
     idx=OpenIndex((),(n.car.osm_id.index(2),))
     assert first_exit_lower(n,idx,[car],target,1000.,max_visits=0)==pytest.approx(distance(a,target.point)/cap)
+
+
+def test_open_interior_lower_only_counts_root_edges():
+    from custom_components.meetup.bounds import OpenIndex,open_interior_lower
+    from custom_components.meetup.csr_graph import compile_network
+    from test_core import xy,osm,src
+    n=compile_network(osm([xy(i*100.) for i in range(4)], [((1,2,3,4),{})]))
+    s=src(n,xy(0),'walking')
+    # Non-root overhang cannot be reached without crossing an open node.
+    e=next(e for e in range(len(n.walk.edge_u)) if e!=s.roots[0].edge and not set(n.walk.endpoints(e))&set(n.walk.endpoints(s.roots[0].edge)))
+    index=OpenIndex(tuple(n.walk.endpoints(e)),())
+    assert open_interior_lower(n,index,(s,),None,(0.,),False)==float('inf')
+    index=OpenIndex(tuple(n.walk.endpoints(s.roots[0].edge)),())
+    assert open_interior_lower(n,index,(s,),None,(0.,),False)<float('inf')

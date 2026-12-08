@@ -199,15 +199,15 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         nonlocal saved
         if nom is None:return
         if saved is not None and saved[0] is nom and saved[1]==len(run.snapshot):return
-        saved=(nom,len(run.snapshot))
+        incomplete=any(f and not v.complete(evidence(src,r)) for f,src,v,r in zip(flags,sources,nv,nom.routes))
+        saved=(nom,len(run.snapshot),incomplete)
         witnesses['checkpoint']=nom
         matcher.record_history(arcs_of(nom,static),observations,run)
-        incomplete=any(f and not v.complete(evidence(src,r)) for f,src,v,r in zip(flags,sources,nv,nom.routes))
         if on_validated:on_validated(TrafficResult(nom,None,None,observations.copy(),nv,incomplete,'time_limit',run.requests))
         if active():record('validated_traffic_route',seconds=nom.seconds,requests=run.requests,incomplete=incomplete)
     pending_fetch={}
     def can_fetch():
-        return not cache_only and (not session.failure or session.failure=='request_budget' and strategy in ('hybrid','raster_first')) and run.requests<max_requests and (saved is None or optional_remaining()>0)
+        return not cache_only and (not session.failure or session.failure=='request_budget' and strategy in ('hybrid','raster_first')) and run.requests<max_requests and (saved is None or saved[2] or optional_remaining()>0)
     def evidence_key():
         return (tuple(sorted(run.snapshot.items())),dict(getattr(run,'history',{}))) if strategy=='vector' else observations
     def solve_views():
@@ -297,7 +297,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
             try:
                 session.attempted.add((kind,k))
                 start=monotonic()
-                try:session.fetch(client,kind,k,cache_only=cache_only,remaining=optional_remaining if saved else None)
+                try:session.fetch(client,kind,k,cache_only=cache_only,remaining=optional_remaining if saved and not saved[2] else None)
                 finally:fetch_seconds+=max(0.,monotonic()-start)
                 if run.get(kind,k) is None:raise FetchDeferred('no_tile_progress')
                 changed=True
@@ -334,7 +334,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         needed=pending_fetch or needs(lower,nominal,upper)
         if not needed:reason=session.failure or 'unobserved_or_ambiguous_path';break
         if run.requests>=max_requests:reason='refresh_limit';break
-        if optional_remaining()<=0 and saved is not None:reason='time_limit';break
+        if optional_remaining()<=0 and saved is not None and not saved[2]:reason='time_limit';break
         if not can_fetch():reason=session.failure or 'cache_only';break
         if acquire(needed):refresh()
         elif session.failure and not can_fetch():reason=session.failure;break
