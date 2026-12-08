@@ -91,7 +91,7 @@ def test_reverse_recovery_does_not_move_reachable_car(kind):
     if kind=='mixed':assert changed[2] is sources[2]
 
 
-def test_traffic_preview_precedes_first_fetch():
+def test_traffic_checkpoint_follows_first_fetch():
     from custom_components.meetup.csr_graph import compile_network
     from custom_components.meetup.connector import ConnectorGuard
     from custom_components.meetup.zone_approach import prepare_target
@@ -104,7 +104,7 @@ def test_traffic_preview_precedes_first_fetch():
     static=solve(n,sources,target);previews=[]
     class Client(FakeClient):
         def fetch(self,*args,**kwargs):
-            assert previews and previews[0].nominal is not None and previews[0].upper is None
+            assert not previews  # no unobserved static-route checkpoint before HTTP
             return super().fetch(*args,**kwargs)
     result=evaluate(n,sources,target,(True,),Client(),static=static,on_validated=previews.append)
     assert previews and result.nominal and not result.incomplete

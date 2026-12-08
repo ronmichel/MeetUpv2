@@ -132,6 +132,7 @@ class SearchEngine:
         if len(entries)<2 or not all(entries):return None
         mixed=any(s.mode!='walking' for s in sources) and (target is not None or any(s.mode!='car' for s in sources))
         kinds=('walk','car') if mixed else ('car',) if all(s.mode=='car' for s in sources) else ('walk',)
+        if any(k not in kinds for group in entries for k,_ in group):return None
         def neighbors(k,u):
             g=graphs[k]
             if k=='car':
@@ -157,6 +158,7 @@ class SearchEngine:
                     if u in getattr(self.open_index,k):break
                     for z in neighbors(k,u):
                         if z not in seen:seen.add(z);stack.append(z)
+                        if len(seen)>2048:break
                 else:
                     if not stack and len(seen)<=2048 and any(not seen & group for j,group in enumerate(entries) if i!=j and (target is None or i==len(sources) or j==len(sources))):return i,seen,True
             return None
