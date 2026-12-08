@@ -18,7 +18,7 @@ from custom_components.meetup.solver import solve
 
 y,x=point_tile((48.14,11.57))
 points=[];ways=[];features={}
-N=53
+N=70
 for dx,dy in ((0,0),(1,0),(0,1),(1,1)):
     s,w,n,e=tile_bbox((y+dy,x+dx))
     start=len(points)+1
@@ -41,17 +41,20 @@ static=solve(net,sources,target);assert static
 client=FakeClient();client.run.snapshot.update({('vector',k):v for k,v in features.items()})
 m=Matcher.shared(net,client)
 rows=[]
-for phase in ('cold','warm','warm'):
-    if phase=='warm':
-        copy=FakeClient();copy.run.snapshot.update(client.run.snapshot);client=copy
+for phase in ('cold','warm','changed_history','warm'):
+    if phase!='cold':
+        copy=FakeClient();copy.run.snapshot.update(client.run.snapshot);copy.run.history=dict(getattr(client.run,'history',{}));client=copy
+        if phase=='changed_history':client.run.history[m.road_key(static.routes[0].arcs[0])]=((0.,1.,2.),)
+    old_indices={k:id(entry[1]) for k,entry in m.indices.items()}
     start=time.perf_counter()
     out=evaluate(net,sources,target,[True],client,static=static,tolerance=.01)
     elapsed=time.perf_counter()-start
     row=dict(phase=phase,seconds=elapsed,eta=out.nominal.seconds if out.nominal else None,requests=client.run.requests,
-             observations=len(out.observations),indices=len(m.indices),memo='complete' in net._traffic_memo[1],reason=out.reason)
+             observations=len(out.observations),indices=len(m.indices),index_reused=sum(old_indices.get(k)==id(entry[1]) for k,entry in m.indices.items()),memo='complete' in net._traffic_memo[1],reason=out.reason)
     rows.append(row);print('DENSE_WARM',json.dumps(row),flush=True)
 assert rows[0]['observations']>20000 and all(r['requests']==0 for r in rows)
 assert all(r['eta']==rows[0]['eta'] for r in rows)
 if sys.argv[1]=='new':
     assert all(r['indices']==4 and r['memo'] for r in rows),rows
-    assert max(r['seconds'] for r in rows[1:])<.5,rows
+    assert max(r['seconds'] for r in rows if r['phase']=='warm')<.5,rows
+    assert rows[2]['index_reused']==4,rows

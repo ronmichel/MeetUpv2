@@ -20,7 +20,7 @@ jobs:
           set -euo pipefail
           cp scripts/dense_warm_bench.py "$RUNNER_TEMP/bench.py"
           git worktree add --detach "$RUNNER_TEMP/base" fdae9a27d9d48755012545934aee1822107abd01
-          git worktree add --detach "$RUNNER_TEMP/new" c81f24ede13cfd746513fe359efff769b521dce2
+          git worktree add --detach "$RUNNER_TEMP/new" 56ecbd21ad874eaf26920989b5136a82cf5363ea
           for variant in base new; do
             echo "DENSE_VARIANT $variant"
             (cd "$RUNNER_TEMP/$variant" && python "$RUNNER_TEMP/bench.py" "$variant") | tee "$RUNNER_TEMP/$variant.log"
