@@ -973,7 +973,8 @@ def test_tile_matching_parallel_alternatives_and_sixty_second_refresh(tmp_path,m
     before=opener.calls;clock[0]+=61.
     assert first_session.run.snapshot and all(first_session.run.get(kind,key) is not None for kind,key in first_session.run.snapshot)
     # A new generation of the same tile changes which alternative is fastest.
-    payload[0]=(Feature((points[-2],points[-1]),'residential',None,None,True),)
+    # The seven formerly congested roads now explicitly report free flow.
+    payload[0]=tuple(Feature((points[2+2*i],points[3+2*i]),'residential',1.,36.,False) for i in range(7))+(Feature((points[-2],points[-1]),'residential',None,None,True),)
     fresh=scheduler.TrafficSession(client.begin());assert not fresh.run.snapshot
     calls.clear()
     second=evaluate(net,starts,goal,[True],client,static=static,session=fresh,tolerance=.01)
@@ -1047,3 +1048,128 @@ def test_overlapping_definite_closure_dominates_ambiguous_speed():
     for kind in ('lower','nominal','upper'):
         view=TrafficCostView(net.car,obs,kind)
         assert view.cost(0)==inf and view.cost(1)<inf
+
+
+@pytest.fixture
+def holdover_client(tmp_path,monkeypatch):
+    from custom_components.meetup.traffic import client as tc
+    clock=[100.];monkeypatch.setattr(tc,'monotonic',lambda:clock[0])
+    client=tc.TrafficClient.shared('holdover-test',tmp_path)
+    return client,clock,tc
+
+
+def test_holdover_pins_slowdown_after_http_expiry_and_missing_segments(holdover_client):
+    client,clock,tc=holdover_client
+    a,b=xy(0),xy(100)
+    elements=osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})])
+    network=compile_network(elements);matcher=Matcher(network)
+    keys=matcher.tiles(0);key=matcher.road_key(0)
+    def load(features):
+        client.cache.update({('vector',k):tc.Tile(features,clock[0]+60.,clock[0]) for k in keys})
+        return client.begin()
+    initial=load((Feature((a,b),'residential',.5,18.,False),))
+    measured=matcher.observe(0,initial)
+    assert measured.known and TrafficCostView(network.car,{0:measured}).cost(0)==pytest.approx(20.)
+    assert client.account.road_history[key][1]==400.
+    clock[0]=155.
+    matcher.observe(0,client.begin())
+    assert client.account.road_history[key][1]==400.  # repeated matching cannot prolong TTL
+    clock[0]=161.
+    missing=client.begin();assert not missing.snapshot and key in missing.history
+    unknown=matcher.observe(0,missing)
+    assert unknown.state=='unknown' and not unknown.known
+    for kind,expected in [('nominal',20.),('lower',10.),('upper',inf)]:
+        assert TrafficCostView(network.car,matcher.bulk(missing),kind).cost(0)==pytest.approx(expected)
+    # Graph rebuild retains the stable directed road identity.
+    rebuilt=compile_network(elements);assert Matcher(rebuilt).observe(0,missing)==unknown
+    blank=load(());carried=matcher.observe(0,blank)
+    assert carried.state=='vector_carried' and carried.known
+    assert matcher.bulk(blank)[0]==carried
+    assert TrafficCostView(network.car,{0:carried}).cost(0)==pytest.approx(20.)
+    assert client.account.road_history[key][1]==400.
+    clock[0]=399.;assert matcher.observe(0,load(())).state=='vector_carried'
+    clock[0]=401.;expired=client.begin()
+    assert key not in expired.history and matcher.observe(0,expired).state=='unmonitored'
+    # Earlier run remains deterministic even when global history expires.
+    assert matcher.observe(0,blank)==carried
+
+
+@pytest.mark.parametrize('closed',[False,True])
+def test_explicit_free_or_closure_clears_holdover(holdover_client,closed):
+    client,clock,tc=holdover_client
+    a,b=xy(0),xy(100);network=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
+    matcher=Matcher(network);key=matcher.road_key(0);keys=matcher.tiles(0)
+    def load(features):
+        client.cache.update({('vector',k):tc.Tile(features,clock[0]+60.,clock[0]) for k in keys})
+        return client.begin()
+    old=load((Feature((a,b),'residential',.5,18.,False),))
+    matcher.observe(0,old);assert key in client.account.road_history
+    clock[0]+=61.
+    current=load((Feature((a,b),'residential',1.,36.,closed),))
+    obs=matcher.observe(0,current)
+    assert TrafficCostView(network.car,{0:obs}).cost(0)==pytest.approx(inf if closed else 10.)
+    assert key not in client.account.road_history
+    matcher.observe(0,old)  # superseded pinned payload cannot resurrect history
+    assert key not in client.account.road_history
+    clock[0]+=61.
+    missing=client.begin();assert key not in missing.history
+    assert matcher.observe(0,missing).state=='unknown'
+    assert TrafficCostView(network.car,matcher.bulk(missing)).cost(0)==pytest.approx(10.)
+
+
+def test_holdover_is_directional_bounded_and_clearable(holdover_client):
+    client,clock,tc=holdover_client
+    a,b=xy(0),xy(100);network=compile_network(osm([a,b],[((1,2),{'maxspeed':'36'})]))
+    matcher=Matcher(network)
+    keys=matcher.tiles(0)|matcher.tiles(1)
+    client.cache.update({('vector',k):tc.Tile((Feature((a,b),'residential',.5,18.,False),),160.,100.) for k in keys})
+    run=client.begin();matcher.observe(0,run);matcher.observe(1,run)
+    assert len(client.account.road_history)==1
+    old_key=next(iter(client.account.road_history))
+    for i in range(4096):run.remember_road(('fixture',i),((0.,1.,2.),),keys)
+    assert len(client.account.road_history)==4096 and old_key not in client.account.road_history
+    pinned=client.begin()
+    with pytest.raises(TypeError):pinned.history['new']=()
+    client.clear_cache()
+    assert not client.cache and not client.account.road_history and not client.begin().history
+    assert len(pinned.history)==4096
+
+
+def test_offline_holdover_preview_then_fresh_traffic(holdover_client,monkeypatch,tmp_path):
+    from custom_components.meetup.tile_grid import tile_bbox,point_tile,destination
+    from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
+    from custom_components.meetup.prepared import PreparedDisk
+    from custom_components.meetup.search import SearchEngine
+    from custom_components.meetup.proximity import Position
+    from time import time
+    client,clock,tc=holdover_client
+    tile=point_tile(xy(0));s,w,n,e=tile_bbox(tile);a=((s+n)/2,(w+e)/2);b=destination(a,90.,100.)
+    raw=osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})])
+    disk=TileDisk(tmp_path);disk.write(TileRecord(tile,tuple(raw),time(),'test'))
+    engine=SearchEngine(TileProvider(disk),PreparedDisk(tmp_path),client)
+    positions=(Position(a,'car',1.4,0.),Position(b,'stationary',1.4,0.,True))
+    flags=(True,False)
+    payload=[(Feature((a,b),'residential',.5,18.,False),)]
+    class Response:
+        headers={'Cache-Control':'max-age=60'}
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+        def read(self,n):return b'fixture'
+    class Opener:
+        calls=0
+        def open(self,*args,**kw):self.calls+=1;return Response()
+    opener=Opener();client.account.opener=opener
+    monkeypatch.setattr(tc.mvt,'decode',lambda *_:payload[0])
+    first=engine.calculate(positions,flags,radius=1.,max_extensions=0)
+    assert first['route_available'] and first['travel_seconds']==pytest.approx(20.,abs=.001)
+    calls=opener.calls;clock[0]+=61.
+    previews=[]
+    offline=engine.calculate(positions,flags,radius=1.,max_extensions=0,cache_only=True,on_progress=previews.append)
+    assert opener.calls==calls and offline['traffic_data_incomplete']
+    assert offline['travel_seconds']==pytest.approx(20.,abs=.001) and not offline['within_tolerance']
+    assert previews[0]['travel_seconds']==pytest.approx(20.,abs=.001)
+    payload[0]=(Feature((a,b),'residential',1.,36.,False),)
+    fresh=engine.calculate(positions,flags,radius=1.,max_extensions=0,cache_only=True,traffic_cache_only=False)
+    assert opener.calls>calls and fresh['route_available'] and not fresh['traffic_data_incomplete']
+    assert fresh['travel_seconds']==pytest.approx(10.,abs=.001)
+    assert not client.account.road_history

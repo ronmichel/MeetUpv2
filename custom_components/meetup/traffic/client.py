@@ -35,7 +35,10 @@ class Run:
     def __init__(self,client):
         self.started=monotonic()
         self.snapshot={k:v for k,v in client.cache.items() if client.valid(k,v,self.started)}
-        self.history=MappingProxyType({k:pieces for k,(pieces,expires) in client.account.road_history.items() if expires>self.started})
+        history=client.account.road_history
+        for k,(_,expires) in tuple(history.items()):
+            if expires<=self.started:del history[k]
+        self.history=MappingProxyType({k:pieces for k,(pieces,_) in history.items()})
         self._account=client.account;self.requests=0
         if active():record('traffic_cache_start',pinned=len(self.snapshot),expired=len(client.cache)-len(self.snapshot))
     def get(self,kind,key):
