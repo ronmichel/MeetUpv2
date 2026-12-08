@@ -11,7 +11,6 @@ from itertools import combinations,chain
 from functools import cache,lru_cache
 from .tile_grid import CAR_CAP,R,N,SAFETY,distance,interpolate,strictly_covered,point_tile,tile_bbox,vector
 from .flightlog import traced
-from .csr_graph import row
 
 
 def speed_caps(sources,car_cap=CAR_CAP):return tuple(s.walking_mps if s.mode=='walking' else max(s.walking_mps,car_cap) for s in sources)
