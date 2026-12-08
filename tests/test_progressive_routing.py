@@ -108,3 +108,22 @@ def test_traffic_preview_precedes_first_fetch():
             return super().fetch(*args,**kwargs)
     result=evaluate(n,sources,target,(True,),Client(),static=static,on_validated=previews.append)
     assert previews and result.nominal and not result.incomplete
+
+
+def test_large_disconnected_components_skip_weighted_solver():
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.search import SearchEngine
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.tile_grid import Coverage,point_tile
+    from test_core import xy,osm,src
+    points=[xy(i) for i in range(2100)]+[xy(i,1000) for i in range(2100)]
+    n=compile_network(osm(points,[(tuple(range(1,2101)),{}),(tuple(range(2101,4201)),{})]))
+    engine=SearchEngine(None,None);engine.network=n
+    coverage=Coverage(frozenset(point_tile(p) for p in points))
+    engine.open_index=OpenIndex.build(n,coverage)
+    sources=(src(n,points[0],'taxi'),src(n,points[-1],'taxi'))
+    island=engine._isolated_walk(sources,None,coverage,None,100.)
+    assert island is not None and len(island[1])>2048
+    cached=n._meetup_components
+    assert engine._isolated_walk(sources,None,coverage,None,100.) is not None
+    assert n._meetup_components is cached

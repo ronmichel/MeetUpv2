@@ -198,7 +198,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         try:
             stationary=self._last_input is not None and not self.changed(self._last_input,snap)
             pause=not self.settings.get('traffic_refresh_stationary',False)
-            completed=stationary and self.data and self.data.get('route_available') and not self.data.get('search_pending') and (self.data.get('within_tolerance') or self.data.get('map_reason') in ('area_limit_or_no_frontier','loaded_model_gap','conditional_map_bound','traffic_map_bound') or self.data.get('status')=='co_located')
+            completed=stationary and self.data and self.data.get('route_available') and not self.data.get('search_pending') and self.data.get('map_reason')!='retained_route'
             active_traffic=any(f and p.mode in ('car','taxi') for p,f in zip(*snap))
             if completed and active_traffic:
                 completed=not self.data.get('traffic_data_incomplete') and self.data.get('traffic_reason') not in TRAFFIC_ERRORS.keys()|{'time_limit','no_tile_progress'}

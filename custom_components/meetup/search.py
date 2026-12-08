@@ -170,8 +170,8 @@ class SearchEngine:
         return None
 
     @traced('static_routing',lambda row:route_summary(row[2]))
-    def _static(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.,*,last_loaded=False):
-        key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous,self.near_groups,tolerance,last_loaded,self.network.max_speed_mps)
+    def _static(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.,*,last_loaded=False,can_expand=False):
+        key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous,self.near_groups,tolerance,last_loaded,can_expand,self.network.max_speed_mps)
         if self.static_memo and self.static_memo[0]==key:
             event('static_cache_hit');return self.static_memo[1]
         sources=[]
@@ -220,6 +220,8 @@ class SearchEngine:
             return solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance,proof_index=self.open_index,
                          _failed_car=failed if target or any(s.mode=='car' for s in sources) else None)
         result=route()
+        if result is None and can_expand and isolated is not None and not isolated[2]:
+            row=(sources,target,None);self.static_memo=(key,row,isolated);return row
         if result is None:
             # Add independent roots rather than replace them in a joint
             # branch ledger. A sealed normal component remains admissible.
@@ -580,7 +582,7 @@ class SearchEngine:
         profile='walk' if modes=={'walking'} else 'car' if anchor is None and modes=={'car'} else 'both'
         optional_stop=False;pending=True;result=None;meta={};sources=();target=None;traffic=None;views=None;blocked=False;recovered_traffic=()
         saved_routes={};retained=False;traffic_missing=False;fallback_snap=False
-        failed_traffic=None;traffic_expansions=0
+        failed_traffic=None;traffic_expansions=0;force_recovery=False
         fallback_meta=dict(within_tolerance=False,conditional_map_within_tolerance=False,proof_scope='physical_lower_only',conditional_lower_seconds=0.)
         last_progress=None
         def rank(row):return _witness_rank(row[0],row[4],row[1],row[2],row[6])
@@ -669,7 +671,8 @@ class SearchEngine:
                         if r is not None:self.records[k]=r
                     self.activate(cancel,profile=profile,max_speed_mps=car_cap)
                 sources=();target=None;meta={};snap_failed=False;failed_slot=None;failed_radius=None
-                try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel,previous,tolerance,last_loaded=fallback_snap)
+                can_expand=not force_recovery and not blocked and max_extensions>0 and len(self.records)<connection_tiles and sum(len(r.elements) for r in self.records.values())<connection_elements and any(k not in unavailable_tiles and coverage.area+tile_area(k)<=connection_area+1e-8 for k in coverage.frontier())
+                try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel,previous,tolerance,last_loaded=fallback_snap,can_expand=can_expand)
                 except SnapError as e:result=None;snap_failed=True;failed_slot=getattr(e,'slot',None);failed_radius=getattr(e,'radius',None);reason=str(e)
                 domains=[radius+car_recovery if p.mode=='car' and not p.stationary else max(radius,car_recovery) if snap_failed and not p.stationary else radius for p in positions]
                 if anchor is not None:domains[anchor]=max(radius,target_recovery if positions[anchor].zone else radius)
@@ -683,6 +686,7 @@ class SearchEngine:
                 budget=connecting or remaining>0
                 memory_ok=len(self.records)<connection_tiles and sum(len(r.elements) for r in self.records.values())<connection_elements
                 island=self.static_memo[2] if result is None and sources else None
+                deferred=can_expand and island is not None and not island[2]
                 if island is not None and island[2]:
                     sources,target,result=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline)
                     if result is None:update_domains()
@@ -712,7 +716,7 @@ class SearchEngine:
                         if self.proof_memo is None or self.proof_memo[0]!=proof_key:
                             self.proof_memo=(proof_key,proof(self.network,self.open_index,sources,target,result,coverage,proof_key[1],tolerance,cancel))
                         meta=dict(self.proof_memo[1]);remember(None,sources,target,recovered_traffic)
-                elif sources and sealed_unreachable(self.network,self.open_index,sources,target,coverage,tuple(domains[i] for i in mobile),cancel):
+                elif sources and not deferred and sealed_unreachable(self.network,self.open_index,sources,target,coverage,tuple(domains[i] for i in mobile),cancel):
                     sources,target,result=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline)
                     if result is None:
                         pending=self.resort_memo is None or self.resort_memo[2];reason=('map_time_limit' if monotonic()>=connection_deadline else 'map_step_limit') if pending else 'sealed_unreachable_conditional';break
@@ -729,6 +733,8 @@ class SearchEngine:
                 eligible=any(connecting or p<2 or area+tile_area(k)<=max_area+1e-8 for p,_,k in candidates)
                 terminal=not eligible or not budget or blocked or not memory_ok or monotonic()>=deadline
                 traffic=None;views=None;recovered_traffic=()
+                if terminal and deferred:
+                    force_recovery=True;continue
                 if terminal and snap_failed and not connected:
                     try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel,previous,tolerance,last_loaded=True)
                     except SnapError:pass
@@ -829,6 +835,7 @@ class SearchEngine:
                     if area+size>(connection_area if connecting or priority<2 else max_area)+1e-8:continue
                     batch.append(k);area+=size
                 if not batch:
+                    if deferred:force_recovery=True;continue
                     pending=False;optional_stop=True;reason=reason or 'area_limit_or_no_frontier';break
                 if not connecting and candidates[0][0]>=2:remaining-=1
                 if active():event('expansion',connecting=connecting,mandatory=mandatory,selected=[(p,score,k) for p,score,k in candidates if k in batch],deadline_remaining_seconds=deadline-monotonic())
@@ -839,7 +846,7 @@ class SearchEngine:
                     # A missing local tile must not suppress other available frontier tiles.
                     blocked=bool(error and error in ('request_budget','download_budget','overpass_cooldown','overpass_unavailable','budget_ledger_error','map_time_limit'));continue
                 traffic_expansions+=int(traffic_missing)
-                self.map_span=max(self.map_span,span);reason=None
+                self.map_span=max(self.map_span,span);reason=None;force_recovery=False
             except _SearchTimeout:
                 event('deadline',reason='map_time_limit');result=None;reason='map_time_limit';pending=True
                 if connected and monotonic()<connection_deadline and not restore_saved():
