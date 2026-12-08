@@ -1325,3 +1325,37 @@ def test_current_route_tiles_precede_old_preferred_tiles():
     result=evaluate(n,starts,goal,[True],client,static=solve(n,starts,goal),session=session,max_requests=20)
     assert required<={k for kind,k in session.run.snapshot if kind=='vector'}
     assert result.nominal and not result.incomplete
+
+
+@pytest.mark.parametrize('closed',[False,True])
+def test_short_consecutive_segments_are_not_parallel_competitors(closed):
+    points=[xy(i*5.) for i in range(7)]
+    n=compile_network(osm(points,[(tuple(range(1,8)),{'oneway':'yes','maxspeed':'36'})]))
+    m=Matcher(n);run=FakeRun()
+    feature=Feature((points[0],points[-1]),'residential',None if closed else .5,None,closed)
+    for a in range(len(n.car.arc_u)):
+        for k in m.tiles(a):run.snapshot['vector',k]=(feature,)
+    obs=m.bulk(run);view=TrafficCostView(n.car,obs)
+    assert len(obs)==6
+    assert all(o.state=='vector' and not o.ambiguous_closure for o in obs.values())
+    assert all(view.cost(a)==pytest.approx(inf if closed else 2*n.car.arc_base_time[a]) for a in obs)
+
+
+def test_large_vector_memo_survives_20000_observations(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    # Synthetic evidence count stresses memo eviction without a dense
+    # geometric benchmark; the separate dense benchmark exercises matching.
+    points=[xy(i) for i in range(20003)]
+    n=compile_network(osm(points,[(tuple(range(1,len(points)+1)),{'oneway':'yes','maxspeed':'36'})]))
+    starts=(src(n,points[0],'car'),);goal=prepare_target(n,ConnectorGuard(n),points[1],1.)
+    static=solve(n,starts,goal);client=FakeClient()
+    mock_observations(monkeypatch,lambda *args:Observation('vector',2.,2.,2.))
+    out=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01)
+    assert out.nominal and 'complete' in n._traffic_memo[1]
+    assert len(out.observations)>20000
+    memo=n._traffic_memo[1]['complete'];requests=client.run.requests
+    def forbidden(*args,**kwargs):raise AssertionError('complete solve should be reused')
+    monkeypatch.setattr(scheduler,'solve',forbidden)
+    second=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01)
+    assert second.nominal is out.nominal and client.run.requests==requests
+    assert n._traffic_memo[1]['complete'] is memo

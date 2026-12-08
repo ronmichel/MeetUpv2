@@ -92,7 +92,7 @@ def compatible(feature,road):
     return category==road or category=='street' and road in ('residential','unclassified','living_street','road') or not feature.closed and ({category,road}<={'residential','unclassified','street'} or {category,road}<={'primary','trunk'})
 
 
-def _overlap(a,b,c,d,limit=12.,*,length=None):
+def _overlap(a,b,c,d,limit=12.,*,length=None,with_span=False):
     """Directed overlap in a local tangent chart, with a conservative angle gate.
 
     This is evidence matching, not a proof of legal connectivity. Long
@@ -113,6 +113,9 @@ def _overlap(a,b,c,d,limit=12.,*,length=None):
     if high<=low:return None
     ec,ed=abs(p[0]*uy-p[1]*ux),abs(q[0]*uy-q[1]*ux)
     if max(ec,ed)>limit:return None
+    if with_span:
+        fa,fb=(((f*bx-p[0])*dx+(f*by-p[1])*dy)/(l*l) for f in (low,high))
+        return low,high,max(0.,fa),min(1.,fb)
     return low,high
 
 
@@ -142,16 +145,16 @@ class _SegmentIndex:
                 for e in edges:
                     for a in c.arcs(e):
                         if not compatible(feature,ROADS[c.arc_road[a]]):continue
-                        u,v=c.point(c.arc_u[a]),c.point(c.arc_v[a]);overlap=_overlap(u,v,p,q,length=c.arc_len[a])
+                        u,v=c.point(c.arc_u[a]),c.point(c.arc_v[a]);overlap=_overlap(u,v,p,q,length=c.arc_len[a],with_span=True)
                         if overlap is not None:hits.append((a,u,v,*overlap))
-                for a,u,v,l,r in hits:
+                for a,u,v,l,r,fa,fb in hits:
                     spill=feature.closed and (l<=1e-8 or r>=1-1e-8) and (r-l)*c.arc_len[a]<3. and length>10.
                     if spill and matcher._adjacent_closure(a,feature,l,r):continue
                     ambiguous=spill
                     if not ambiguous and len(hits)>1:
                         middle=interpolate(u,v,(l+r)/2)
                         ambiguous=any(c.arc_edge[b]!=c.arc_edge[a] and not {c.arc_u[a],c.arc_v[a]}&{c.arc_u[b],c.arc_v[b]}
-                                      and project(middle,x,y,length=c.arc_len[b])[2]<=12. for b,x,y,_,_ in hits)
+                                      and min(fb,gb)>max(fa,ga)+1e-6 and project(middle,x,y,length=c.arc_len[b])[2]<=12. for b,x,y,_,_,ga,gb in hits)
                     base=c.arc_len[a]/c.arc_base_time[a]*3.6
                     if feature.closed:rate=inf
                     elif feature.absolute is not None and isfinite(feature.absolute) and feature.absolute>=0:rate=max(1.,base/max(1.,feature.absolute))
@@ -217,7 +220,7 @@ class Matcher:
             if cached[0] is features:self.indices[key]=cached;local[key]=cached;return cached
             self.size-=cached[2]
         index=_SegmentIndex(features,self,cancel)
-        size=1024+256*len(index.rows)+192*sum(map(len,index.rows.values()))
+        size=1024+64*len(index.rows)+48*sum(map(len,index.rows.values()))
         cached=(features,index,size);local[key]=cached
         budget=3*self.limit//4
         if size<=budget:
