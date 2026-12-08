@@ -223,13 +223,15 @@ class SpatialIndex:
             elif not i<a<n or not i<b<n:raise ValueError('bad spatial child')
         return obj
     def candidates(self,p,r,cancel=None):
-        v=vector(p);r2=(r/R+1e-12)**2;stack=[self.root];visits=0
+        x,y,z=vector(p);r2=(r/R+1e-12)**2;stack=[self.root];visits=0
+        lo,hi=self.lo,self.hi
         while stack:
             node=stack.pop();visits+=1
             if cancel and visits%64==0:cancel()
             if node<0:continue
             j=node*3
-            if sum(max(0.,self.lo[j+i]-x,x-self.hi[j+i])**2 for i,x in enumerate(v))>r2:continue
+            dx=max(0.,lo[j]-x,x-hi[j]);dy=max(0.,lo[j+1]-y,y-hi[j+1]);dz=max(0.,lo[j+2]-z,z-hi[j+2])
+            if dx*dx+dy*dy+dz*dz>r2:continue
             if self.left[node]>=0:stack.extend((self.left[node],self.right[node]));continue
             yield from self.edges[self.offset[node]:self.offset[node]+self.count[node]]
     def nearest(self,p,r,accept,cancel=None,*,rank=None,tie=0.,fallback=None):
