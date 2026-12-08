@@ -420,3 +420,35 @@ def test_progressive_coordinator_followup_reaches_certificate(monkeypatch):
         await asyncio.sleep(2.1)
         assert len(calls)==2 and c.data['status']=='optimal_model' and c._followup is None
     asyncio.run(run())
+
+
+def test_accuracy_jitter_and_quality_changes(monkeypatch):
+    module=load_coordinator(monkeypatch)
+    c=module.MeetingCoordinator.__new__(module.MeetingCoordinator);c.data=None;c.settings={'movement_m':5.}
+    def snap(a):
+        return ((Position(xy(0),'car',1.4,a),Position(xy(1000),'walking',1.4,5.)),(True,False))
+    assert not c.changed(snap(10.),snap(12.))
+    assert not c.changed(snap(12.),snap(10.))
+    assert c.changed(snap(10.),snap(16.))
+    assert c.changed(snap(None),snap(10.))
+    assert c.changed(snap(10.),snap(None))
+    assert c.changed(snap(35.),snap(36.))
+
+
+def test_gps_followup_refreshes_traffic_but_not_osm(monkeypatch):
+    module=load_coordinator(monkeypatch)
+    c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
+    first=((Position(xy(0),'car',1.4,10.),Position(xy(1000),'walking',1.4,5.)),(True,False))
+    later=((Position(xy(20),'car',1.4,10.),first[0][1]),first[1])
+    c._last_input=None;c._generation=0;c._closed=False;c.slots=('a','b');c.count=2;c._engine_lock=RLock()
+    c.settings={'log_first_route_seconds':0,'log_optimal_route_seconds':0};c.data=None
+    state=[first];c.snapshot=lambda:state[0];calls=[]
+    def calculate(*args,**kw):
+        calls.append((kw['cache_only'],kw['traffic_cache_only']))
+        state[0]=later
+        return dict(route_available=True,search_pending=False,travel_seconds=100.,individual_seconds=[100.,80.])
+    c._engine=SimpleNamespace(calculate=calculate)
+    async def executor(fn,*args):return fn(*args)
+    c.hass=SimpleNamespace(async_add_executor_job=executor)
+    asyncio.run(c._async_update_data())
+    assert calls==[(False,False),(True,False)]

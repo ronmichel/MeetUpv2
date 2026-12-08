@@ -522,7 +522,8 @@ class SearchEngine:
             recovered_traffic=tuple(accepted)
         return sources,traffic,baseline,recovered_traffic
 
-    def calculate(self,positions,flags,*,radius=100.,car_recovery=500.,target_recovery=500.,max_area=600.,tolerance=10.,cache_only=False,cancel=None,max_extensions=36,source_ids=(),traffic_cache_only=False,max_driving_speed=160.,on_progress=None):
+    def calculate(self,positions,flags,*,radius=100.,car_recovery=500.,target_recovery=500.,max_area=600.,tolerance=10.,cache_only=False,cancel=None,max_extensions=36,source_ids=(),traffic_cache_only=None,max_driving_speed=160.,on_progress=None):
+        traffic_only=cache_only if traffic_cache_only is None else traffic_cache_only
         if cancel:cancel()
         if not 50<=max_driving_speed<=250:raise ValueError('invalid driving speed')
         car_cap=max_driving_speed/3.6
@@ -780,7 +781,7 @@ class SearchEngine:
                     sources,target,result=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline)
                     accept_fallback()
                 if session is not None and result and (not mandatory or terminal or not saved_routes or traffic_missing):
-                    sources,traffic,baseline,recovered_traffic=self._evaluate_and_recover_traffic(sources,target,result,enabled,tuple(positions[i].accuracy for i in mobile),mobile,car_recovery,radius,previous,tolerance,coverage,session,cache_only or traffic_cache_only,cancel,expansion_deadline,failed_traffic,remember)
+                    sources,traffic,baseline,recovered_traffic=self._evaluate_and_recover_traffic(sources,target,result,enabled,tuple(positions[i].accuracy for i in mobile),mobile,car_recovery,radius,previous,tolerance,coverage,session,traffic_only,cancel,expansion_deadline,failed_traffic,remember)
                     result=traffic.nominal;views=traffic.nominal_views
                     if result is None:
                         if restore_saved():break
@@ -806,7 +807,7 @@ class SearchEngine:
                                     if baseline:
                                         sources,target=ss,tt
                                         recovered_traffic=tuple(mobile[i] for i,s in enumerate(sources) if enabled[i] and s.position_assumption_uncertain)
-                                        traffic=evaluate(self.network,sources,target,enabled,self.client,static=baseline,tolerance=tolerance,session=session,cache_only=cache_only or traffic_cache_only,cancel=cancel,coverage=coverage,on_validated=lambda tr:remember(tr,sources,target,recovered_traffic),optimization_remaining=lambda:expansion_deadline-monotonic())
+                                        traffic=evaluate(self.network,sources,target,enabled,self.client,static=baseline,tolerance=tolerance,session=session,cache_only=traffic_only,cancel=cancel,coverage=coverage,on_validated=lambda tr:remember(tr,sources,target,recovered_traffic),optimization_remaining=lambda:expansion_deadline-monotonic())
                                         result,views=traffic.nominal,traffic.nominal_views
                     if result:remember(replace(traffic,lower=None,upper=None),sources,target,recovered_traffic)
                     witness=traffic.upper or traffic.nominal

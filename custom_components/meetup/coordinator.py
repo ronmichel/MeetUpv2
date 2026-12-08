@@ -139,10 +139,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
         return pending_data('waiting_for_gps',gps_stale_sources=stale)
     def changed(self,a,b):
         if a is None or b is None:return a is not b
+        movement=float(self.settings.get('movement_m',5))
         together=bool(self.data and self.data.get('status')=='co_located')
         return (a[1]!=b[1] or len(a[0])!=len(b[0]) or classify(a[0],together)!=classify(b[0],together)
                 or nearby_groups(a[0],a[1],(self.data or {}).get('near_groups',()))!=nearby_groups(b[0],b[1],(self.data or {}).get('near_groups',()))
-                or any(x.mode!=y.mode or x.zone!=y.zone or x.walking_mps!=y.walking_mps or x.accuracy!=y.accuracy or distance(x.point,y.point)>float(self.settings.get('movement_m',5)) for x,y in zip(a[0],b[0])))
+                or any(x.mode!=y.mode or x.zone!=y.zone or x.walking_mps!=y.walking_mps or x.accurate!=y.accurate or (x.accuracy is None)!=(y.accuracy is None) or x.accuracy is not None and y.accuracy is not None and abs(x.accuracy-y.accuracy)>max(5.,movement) or distance(x.point,y.point)>movement for x,y in zip(a[0],b[0])))
     def _snapshot_data(self,result,snap):
         result=dict(result,source_points=[p.point for p in snap[0]],travel_modes=[p.mode for p in snap[0]],
                     traffic_enabled=list(snap[1]),gps_accuracy_m=[p.accuracy for p in snap[0]],
@@ -223,7 +224,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if self.changed(snap,latest):
                 if latest is None:return self.waiting()
                 prior_reason=None if result.get('route_available') else result.get('map_reason')
-                snap=latest;result=await self.hass.async_add_executor_job(calculate,snap,True);check()
+                snap=latest;result=await self.hass.async_add_executor_job(calculate,snap,True,False);check()
                 if not result.get('route_available') and prior_reason is not None and result.get('map_reason') in (None,'osm_unavailable'):
                     result['map_reason']=prior_reason
                     if prior_reason in ('request_budget','download_budget'):result['status']='waiting_for_osm_budget'
