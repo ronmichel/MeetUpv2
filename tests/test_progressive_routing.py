@@ -350,3 +350,68 @@ def test_blocked_fixed_car_isolation_does_not_transfer_to_walk():
     island=engine._isolated_walk(sources,target,coverage,None,1.,set(net.car.arcs(1)))
     assert island is not None and island[0]==0 and island[2]
     assert all(k=='car' for k,v in island[1])
+
+
+@pytest.mark.parametrize('mode',['walking','taxi','car'])
+def test_last_resort_joins_separated_fixed_target_on_loaded_map(mode):
+    from custom_components.meetup import search
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.connector import ConnectorGuard
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.zone_approach import prepare_target
+    from custom_components.meetup.tile_grid import Coverage,point_tile
+    from custom_components.meetup.solver import solve
+    from test_core import xy,osm,src
+    points=[xy(0),xy(1000),xy(1000,30),xy(1100,30)]
+    net=compile_network(osm(points,[((1,2),{}),((3,4),{})]))
+    engine=search.SearchEngine(None,None);engine.network=net;engine.guard=ConnectorGuard(net)
+    coverage=Coverage(frozenset(point_tile(p) for p in points));engine.open_index=OpenIndex.build(net,coverage)
+    sources=(src(net,points[0],mode),);target=prepare_target(net,engine.guard,points[2],1.,taxi=mode=='taxi')
+    assert solve(net,sources,target) is None
+    ss,tt,result=engine._last_resort(sources,target,coverage,None,1.)
+    assert result is not None and tt.air_fallback and tt.radius>=29.
+    assert ss==sources and result.routes[0].steps[-1][0]=='walk'
+
+
+def test_last_resort_connects_four_disjoint_walkers():
+    from custom_components.meetup import search
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.connector import ConnectorGuard
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.tile_grid import Coverage,point_tile
+    from test_core import xy,osm,src
+    points=[xy(x,y) for y in (0,100,200,300) for x in (0,100)]
+    net=compile_network(osm(points,[((i,i+1),{}) for i in (1,3,5,7)]))
+    engine=search.SearchEngine(None,None);engine.network=net;engine.guard=ConnectorGuard(net)
+    coverage=Coverage(frozenset(point_tile(p) for p in points));engine.open_index=OpenIndex.build(net,coverage)
+    sources=tuple(src(net,p,'walking') for p in points[::2])
+    ss,_,result=engine._last_resort(sources,None,coverage,None,1.)
+    assert result is not None
+    assert any(s.position_assumption_uncertain for s in ss)
+    assert all(a.seconds==pytest.approx(a.meters/s.walking_mps) for s in ss for a in s.roots)
+
+
+
+def test_last_resort_resumes_incomplete_memo_without_restarting(monkeypatch):
+    from custom_components.meetup import search
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.tile_grid import Coverage,point_tile
+    from custom_components.meetup.snapping import extend_roots
+    from test_core import xy,osm,src
+    points=[xy(x,y) for y in range(10) for x in (0,100)]
+    net=compile_network(osm(points,[((i,i+1),{}) for i in range(1,20,2)]))
+    engine=search.SearchEngine(None,None);engine.network=net
+    coverage=Coverage(frozenset(point_tile(p) for p in points));engine.open_index=OpenIndex.build(net,coverage)
+    sources=(src(net,points[0],'walking'),src(net,points[-1],'walking'))
+    roots=[src(net,points[i],'walking').roots[0] for i in range(2,20,2)]
+    calls=[]
+    def join(ss,target,island,cancel):
+        calls.append(len(ss[0].roots))
+        return (extend_roots(ss[0],(roots[len(ss[0].roots)-1],)),ss[1]),target
+    monkeypatch.setattr(engine,'_join_components',join)
+    first=engine._last_resort(sources,None,coverage,None,1.)
+    assert first[2] is None and engine.resort_memo[2] and len(first[0][0].roots)==9
+    second=engine._last_resort(sources,None,coverage,None,1.)
+    assert second[2] is not None and not engine.resort_memo[2]
+    assert calls==list(range(1,10))

@@ -199,15 +199,16 @@ class MeetingCoordinator(DataUpdateCoordinator):
         try:
             stationary=self._last_input is not None and not self.changed(self._last_input,snap)
             pause=not self.settings.get('traffic_refresh_stationary',False)
-            completed=stationary and self.data and self.data.get('route_available') and not self.data.get('search_pending') and self.data.get('map_reason')!='retained_route'
+            exhausted=stationary and self.data and not self.data.get('route_available') and not self.data.get('search_pending') and self.data.get('map_reason')=='connection_memory_limit'
+            completed=exhausted or stationary and self.data and self.data.get('route_available') and not self.data.get('search_pending') and self.data.get('map_reason')!='retained_route'
             active_traffic=any(f and p.mode in ('car','taxi') for p,f in zip(*snap))
-            if completed and active_traffic:
+            if completed and active_traffic and not exhausted:
                 completed=not self.data.get('traffic_data_incomplete') and self.data.get('traffic_reason') not in TRAFFIC_ERRORS.keys()|{'time_limit','no_tile_progress'}
             if stationary:
                 snap=self._last_input
                 if self.data and not self.data.get('route_available') and self.data.get('map_reason') in ('request_budget','download_budget','overpass_cooldown','overpass_unavailable') and monotonic()-self._last_calculated<60:
                     return schedule(self.data,[p.stationary for p in snap[0]],self.data)
-            if completed and (pause or not active_traffic):
+            if completed and (exhausted or pause or not active_traffic):
                 current=not self.data.get('map_cache_expired')
                 if current and monotonic()-self._last_calculated>=60:
                     def check_map():
