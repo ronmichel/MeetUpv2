@@ -66,6 +66,11 @@ def _retry_car(network,src,radius,wide,seen,cancel,*,previous=None,last=False,co
     return replace(extend_roots(src,alt.roots),free_radius=max(src.free_radius,alt.free_radius))
 
 
+def _distant_car_walk(result,sources,enabled,radius):
+    return result is not None and any(f and s.mode=='car' and not r.arcs and
+        sum(d for m,_,_,d,_ in r.steps if m=='walk')>radius for f,s,r in zip(enabled,sources,result.routes))
+
+
 def _witness_rank(result,traffic,sources=(),target=None):
     uncertain=bool(target and target.air_fallback or any(s.position_assumption_uncertain for s in sources))
     return (bool(traffic and traffic.incomplete),uncertain,result.seconds) if result is not None else (True,True,inf)
@@ -149,14 +154,17 @@ class SearchEngine:
         # Traffic isolation is only a local recovery hint, not a proof of
         # infeasibility: endpoints, partial arcs and transfer states differ.
         if blocked:
+            opened={k:set(getattr(self.open_index,k)) for k in kinds}
             for i,roots in enumerate(entries):
                 if not sealed(i):continue
+                strict=i<len(sources) and sources[i].mode=='car'
                 seen=set(roots);stack=list(roots)
                 while stack and len(seen)<=2048:
                     if cancel:cancel()
                     k,u=stack.pop()
-                    if u in getattr(self.open_index,k):break
+                    if u in opened[k]:break
                     for z in neighbors(k,u):
+                        if strict and z[0]!='car':continue
                         if z not in seen:seen.add(z);stack.append(z)
                         if len(seen)>2048:break
                 else:
@@ -525,9 +533,11 @@ class SearchEngine:
         baseline=result;recovered_traffic=()
         failure_key=(self.key,sources,target,frozenset(session.run.snapshot))
         reuse_failure=failed_traffic is not None and failed_traffic[0]==failure_key
+        def checkpoint(tr,ss,rr):
+            if not _distant_car_walk(tr.nominal,ss,enabled,radius):on_validated(tr,ss,target,rr)
         traffic=failed_traffic[1] if reuse_failure else evaluate(self.network,sources,target,enabled,self.client,static=result,tolerance=tolerance,
-            session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,on_validated=lambda tr:on_validated(tr,sources,target,()),optimization_remaining=lambda:expansion_deadline-monotonic())
-        if not reuse_failure and (traffic.nominal is None or monotonic()<expansion_deadline and traffic.reason!='time_limit' and any(f and s.mode=='car' and not r.arcs for f,s,r in zip(enabled,sources,traffic.nominal.routes))):
+            session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,on_validated=lambda tr:checkpoint(tr,sources,()),optimization_remaining=lambda:expansion_deadline-monotonic())
+        if not reuse_failure and (traffic.nominal is None or _distant_car_walk(traffic.nominal,sources,enabled,radius) or monotonic()<expansion_deadline and traffic.reason!='time_limit' and any(f and s.mode=='car' and not r.arcs for f,s,r in zip(enabled,sources,traffic.nominal.routes))):
             pinned=frozenset(session.run.snapshot);evidence_count=len(pinned)
             recovered,changed=recover_blocked(self.network,sources,target,enabled,accuracy,car_recovery,traffic,session,self.client,previous,cancel,cache_only=cache_only,near_radius=radius)
             # No Cartesian recovery search. Compare the single
@@ -546,9 +556,9 @@ class SearchEngine:
                 candidate=tuple(recovered[i] if i in trial else src for i,src in enumerate(sources))
                 alternative=solve(self.network,candidate,target,cancel=cancel,coverage=coverage)
                 if alternative:
-                    def checkpoint(tr):
-                        if improves(tr,trial):on_validated(tr,candidate,target,tuple(accepted+[mobile[i] for i in trial]))
-                    retry=evaluate(self.network,candidate,target,enabled,self.client,static=alternative,tolerance=tolerance,session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,on_validated=checkpoint,optimization_remaining=lambda:expansion_deadline-monotonic())
+                    def trial_checkpoint(tr):
+                        if improves(tr,trial):checkpoint(tr,candidate,tuple(accepted+[mobile[i] for i in trial]))
+                    retry=evaluate(self.network,candidate,target,enabled,self.client,static=alternative,tolerance=tolerance,session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,on_validated=trial_checkpoint,optimization_remaining=lambda:expansion_deadline-monotonic())
                     if improves(retry,trial):
                         sources,traffic,baseline=candidate,retry,alternative;accepted.extend(mobile[i] for i in trial)
                         pinned=frozenset(session.run.snapshot);prior_count=evidence_count=len(pinned);prior=traffic
@@ -556,7 +566,7 @@ class SearchEngine:
                 c=self.network.car
                 session.tried_starts.update((i,c.edge_way[e],c.point(c.edge_u[e]),c.point(c.edge_v[e])) for i in trial for a in candidate[i].roots if a.graph=='car' for e in (a.edge,))
             if len(session.run.snapshot)!=evidence_count:
-                traffic=evaluate(self.network,sources,target,enabled,self.client,static=baseline,tolerance=tolerance,session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,on_validated=lambda tr:on_validated(tr,sources,target,tuple(accepted)),optimization_remaining=lambda:expansion_deadline-monotonic())
+                traffic=evaluate(self.network,sources,target,enabled,self.client,static=baseline,tolerance=tolerance,session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,on_validated=lambda tr:checkpoint(tr,sources,tuple(accepted)),optimization_remaining=lambda:expansion_deadline-monotonic())
             recovered_traffic=tuple(accepted)
         return sources,traffic,baseline,recovered_traffic
 
@@ -642,7 +652,10 @@ class SearchEngine:
         # An accepted, confirmed-closure correction has already beaten the
         # fallback objective. Do not restore the blocked start solely because
         # its replacement lies outside GPS accuracy; still publish uncertainty.
-        def rank(row):return _witness_rank(row[0],row[4],tuple(s for i,s in zip(mobile,row[1]) if i not in row[6]),row[2])
+        def rank_result(r,tr,ss,tt,rr):
+            return (_distant_car_walk(r,ss,enabled,radius) if r is not None else True,
+                    *_witness_rank(r,tr,tuple(s for i,s in zip(mobile,ss) if i not in rr),tt))
+        def rank(row):return rank_result(row[0],row[4],row[1],row[2],row[6])
         def current(entry,snapshot):
             old,ss,tt,mm,tr,vv,rr,net,records,pinned=entry
             if net is self.network and pinned==snapshot:return entry
@@ -663,7 +676,7 @@ class SearchEngine:
                     updated=current(entry,snapshot)
                     if published is not None and entry[0] is published[0] and entry[1:3]==published[1:3] and entry[7] is published[7] and entry[9]==published[9]:published=updated
                     if updated is None:continue
-                    key=rank(updated)[0]
+                    key=rank(updated)[:2]
                     other=saved_routes.get(key)
                     if other is None or rank(updated)<rank(other):saved_routes[key]=updated
             if last_progress is not None:
@@ -680,10 +693,10 @@ class SearchEngine:
             tr=checkpoint or traffic
             entry=(candidate,ss,tt,dict(meta if checkpoint is None else fallback_meta),tr,
                    views if checkpoint is None else tr.nominal_views,rr,self.network,self._compiled_records,snapshot)
-            incomplete=rank(entry)[0];best_route=saved_routes.get(incomplete)
+            quality=rank(entry)[:2];best_route=saved_routes.get(quality)
             if not connected:mark_route(candidate,tiles=len(self.records))
-            connected=True
-            if best_route is None or rank(entry)<=rank(best_route):saved_routes[incomplete]=entry
+            if not (tr and tr.incomplete and session and not traffic_only and not session.failure):connected=True
+            if best_route is None or rank(entry)<=rank(best_route):saved_routes[quality]=entry
             publish_preview(snapshot)
         def publish_preview(snapshot):
             nonlocal last_progress
@@ -699,7 +712,7 @@ class SearchEngine:
                 if preview_traffic is None and any(enabled):
                     preview_traffic=SimpleNamespace(nominal=candidate,lower=None,upper=None,incomplete=True,reason='no_api_key',requests=0)
                 preview=publish(candidate,positions,mobile,_incomplete_proof(fallback_meta),preview_traffic)
-                uncertain=bool(rr) or quality[1]
+                uncertain=bool(rr) or quality[2]
                 preview.update(unavailable('position_assumption_uncertain' if uncertain else 'map_incomplete'))
                 preview.update(status='estimate',estimate=True,search_pending=True,position_assumption_uncertain=uncertain,
                                near_groups=list(self.near_groups),loaded_tiles=len(self.records),target_air_fallback=bool(tt and tt.air_fallback),
@@ -722,7 +735,7 @@ class SearchEngine:
             nonlocal result,sources,target,traffic,views,recovered_traffic,meta,retained,pending,reason
             refresh_saved()
             best=min(saved_routes.values(),key=rank,default=None)
-            if best is not None and rank(best)<_witness_rank(result,traffic,tuple(s for i,s in zip(mobile,sources) if i not in recovered_traffic),target):
+            if best is not None and rank(best)<rank_result(result,traffic,sources,target,recovered_traffic):
                 result,sources,target,mm,traffic,views,recovered_traffic=best[:7]
                 meta=_incomplete_proof(mm);retained=True;pending=pending and not optional_stop;reason=reason or 'retained_route'
                 saved_routes.clear()

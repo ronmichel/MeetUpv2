@@ -11,7 +11,6 @@ from itertools import combinations,chain
 from functools import cache,lru_cache
 from .tile_grid import CAR_CAP,R,N,SAFETY,distance,interpolate,strictly_covered,point_tile,tile_bbox,vector
 from .flightlog import traced
-from .csr_graph import row
 
 
 def speed_caps(sources,car_cap=CAR_CAP):return tuple(s.walking_mps if s.mode=='walking' else max(s.walking_mps,car_cap) for s in sources)
@@ -120,21 +119,20 @@ def _edge_balls(a,b,length,fraction=1.):
 
 def open_interior_lower(network,index,sources,target,free,per_source,cancel=None):
     """Cover new interior incidences on overhanging full ways."""
-    best=(inf,)*len(sources) if per_source else inf;caps=speed_caps(sources,network.max_speed_mps);walk_open=set(index.walk)
+    best=(inf,)*len(sources) if per_source else inf;caps=speed_caps(sources,network.max_speed_mps)
+    roots=tuple(a for s in sources for a in s.roots)+(target.attachments if target else ())
+    root_edges={k:{a.edge for a in roots if a.graph==k} for k in ('walk','car')}
+    # TransferOverlay may split the matching edge in the other mode.
+    root_edges['walk'].update(network.car_to_walk_edge[e] for e in root_edges['car'] if network.car_to_walk_edge[e]>=0)
+    root_edges['car'].update(e for j in root_edges['walk'] for e in network.walk_to_car_edges.get(j,()))
     for kind,g,opens in (('walk',network.walk,index.walk),('car',network.car,index.car)):
-        opened=set(opens);seen=set()
-        for n in opens:
+        opened=set(opens)
+        for e in root_edges[kind]:
             if cancel:cancel()
-            edges=row(g.incidence_offsets,g.incidence_edges,n) if kind=='walk' else (g.arc_edge[a] for a in (*g.outgoing(n),*row(g.node_in_offsets,g.node_in_arcs,n)))
-            for e in edges:
-                if e in seen:continue
-                seen.add(e);u,v=g.endpoints(e)
-                if u not in opened or v not in opened:continue
-                if kind=='car':
-                    j=network.car_to_walk_edge[e]
-                    if j>=0 and all(n in walk_open for n in network.walk.endpoints(j)):continue
-                for p,radius in _edge_balls(g.point(u),g.point(v),g.edge_len[e]):
-                    best=_merge_lower(best,via_lower(sources,caps,free,target,p,radius,per_source=per_source),per_source)
+            u,v=g.endpoints(e)
+            if u not in opened or v not in opened:continue
+            for p,radius in _edge_balls(g.point(u),g.point(v),g.edge_len[e]):
+                best=_merge_lower(best,via_lower(sources,caps,free,target,p,radius,per_source=per_source),per_source)
     return best
 
 

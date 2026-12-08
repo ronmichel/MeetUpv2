@@ -162,7 +162,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
     memo_key=(tuple(sources),target,tuple(flags),tolerance,matcher.strategy,matcher.zoom)
     key,witnesses=getattr(network,'_traffic_memo',(None,{}))
     old_memo=witnesses.get('complete')
-    previous=old_memo[0] if old_memo is not None and key[-2:]==memo_key[-2:] else ()
+    previous=old_memo[0] if strategy!='vector' and old_memo is not None and key[-2:]==memo_key[-2:] else ()
     if key!=memo_key:
         witnesses={};network._traffic_memo=(memo_key,witnesses)
     uv=None
@@ -199,19 +199,21 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         nonlocal saved
         if nom is None:return
         if saved is not None and saved[0] is nom and saved[1]==len(run.snapshot):return
-        saved=(nom,len(run.snapshot))
+        incomplete=any(f and not v.complete(evidence(src,r)) for f,src,v,r in zip(flags,sources,nv,nom.routes))
+        saved=(nom,len(run.snapshot),incomplete)
         witnesses['checkpoint']=nom
         matcher.record_history(arcs_of(nom,static),observations,run)
-        incomplete=any(f and not v.complete(evidence(src,r)) for f,src,v,r in zip(flags,sources,nv,nom.routes))
         if on_validated:on_validated(TrafficResult(nom,None,None,observations.copy(),nv,incomplete,'time_limit',run.requests))
         if active():record('validated_traffic_route',seconds=nom.seconds,requests=run.requests,incomplete=incomplete)
     pending_fetch={}
     def can_fetch():
-        return not cache_only and (not session.failure or session.failure=='request_budget' and strategy in ('hybrid','raster_first')) and run.requests<max_requests and (saved is None or optional_remaining()>0)
+        return not cache_only and (not session.failure or session.failure=='request_budget' and strategy in ('hybrid','raster_first')) and run.requests<max_requests and (saved is None or saved[2] or optional_remaining()>0)
+    def evidence_key():
+        return (tuple(sorted(run.snapshot.items())),dict(getattr(run,'history',{}))) if strategy=='vector' else observations
     def solve_views():
         nonlocal reason,pending_fetch,uv
         pending_fetch={};memo=witnesses.get('complete')
-        if memo is not None and memo[0]==observations and (strategy=='vector' or all(observations.get(a) is not None for a in arcs_of(memo[1][1]))):
+        if memo is not None and memo[0]==evidence_key() and (strategy=='vector' or all(observations.get(a) is not None for a in arcs_of(memo[1][1]))):
             uv=memo[2];record('traffic_solve_cache_hit');checkpoint(memo[1][1],memo[1][3]);return memo[1]
         witnesses.pop('complete',None)
         while True:
@@ -265,10 +267,10 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
             if lo is None and monotone and up is not None and up.seconds<=static.seconds+tolerance+1e-8 and (not strict_fixed or nom.parked_nodes==static.parked_nodes and nom.parkings==static.parkings):
                 floor=continuous_relaxation(network,sources,target,static,cancel=check,coverage=coverage)
                 if floor is not None and up.seconds-floor.seconds<=tolerance+1e-8:
-                    witnesses['complete']=memo=(observations.copy(),(floor,nom,up,nv),uv);return memo[1]
+                    witnesses['complete']=memo=(evidence_key() if strategy=='vector' else observations.copy(),(floor,nom,up,nv),uv);return memo[1]
             if lo is None:lo=route(lv,role='lower')
             lo=continuous_relaxation(network,sources,target,lo,cost_views=lv,cancel=check,coverage=coverage)
-            witnesses['complete']=memo=(observations.copy(),(lo,nom,up,nv),uv);return memo[1]
+            witnesses['complete']=memo=(evidence_key() if strategy=='vector' else observations.copy(),(lo,nom,up,nv),uv);return memo[1]
         except TrafficTimeLimit:
             reason='time_limit';return None,nom,up,nv
     def needs(*results):
@@ -295,7 +297,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
             try:
                 session.attempted.add((kind,k))
                 start=monotonic()
-                try:session.fetch(client,kind,k,cache_only=cache_only,remaining=optional_remaining if saved else None)
+                try:session.fetch(client,kind,k,cache_only=cache_only,remaining=optional_remaining if saved and not saved[2] else None)
                 finally:fetch_seconds+=max(0.,monotonic()-start)
                 if run.get(kind,k) is None:raise FetchDeferred('no_tile_progress')
                 changed=True
@@ -332,7 +334,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         needed=pending_fetch or needs(lower,nominal,upper)
         if not needed:reason=session.failure or 'unobserved_or_ambiguous_path';break
         if run.requests>=max_requests:reason='refresh_limit';break
-        if optional_remaining()<=0 and saved is not None:reason='time_limit';break
+        if optional_remaining()<=0 and saved is not None and not saved[2]:reason='time_limit';break
         if not can_fetch():reason=session.failure or 'cache_only';break
         if acquire(needed):refresh()
         elif session.failure and not can_fetch():reason=session.failure;break
@@ -350,7 +352,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
     if reason=='local_within_tolerance' and (not nominal or not upper or not lower or incomplete or upper.seconds-lower.seconds>tolerance+1e-8):
         reason='unobserved_or_ambiguous_path'
     if saved is None or saved[0] is not nominal or saved[1]!=len(run.snapshot):matcher.record_history(arcs_of(nominal,static),observations,run)
-    if len(observations)>20000:witnesses.pop('complete',None)
+    if strategy!='vector' and len(observations)>100000:witnesses.pop('complete',None)
     if active():
         from collections import Counter
         used=arcs_of(nominal);states=Counter(o.state if o else 'unknown' for o in map(observations.get,used))
