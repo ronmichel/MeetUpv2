@@ -1,6 +1,7 @@
 """One map search, deterministic recovery and optional expansion scheduling."""
 from dataclasses import replace
 from math import inf,radians,pi
+from hashlib import sha256
 from types import SimpleNamespace
 from time import monotonic
 from functools import lru_cache
@@ -622,10 +623,10 @@ class SearchEngine:
                 domains[i]=max(domains[i],src.free_radius,max(a.meters for a in src.roots))
             if anchor is not None and target is not None:domains[anchor]=target.radius
         def accept_fallback():
-            nonlocal retained,pending,optional_stop,reason,meta
+            nonlocal retained,reason,meta
             if result is None:return False
             mark_route(result,static=True,tiles=len(self.records))
-            update_domains();retained=True;pending=False;optional_stop=True;reason='retained_route';meta=fallback_meta.copy()
+            update_domains();retained=True;reason='retained_route';meta=fallback_meta.copy()
             if session is None:remember(None,sources,target,recovered_traffic)
             return True
         def restore_saved():
@@ -672,7 +673,7 @@ class SearchEngine:
                 if island is not None and island[2]:
                     sources,target,result=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline)
                     if result is None:update_domains()
-                    if accept_fallback() and session is None:break
+                    accept_fallback()
                 if result is None and not snap_failed and warm and not blocked and budget and memory_ok and monotonic()<deadline:
                     warm=False;area=coverage.area;batch=[]
                     try:hint=corridor(tuple(p.point for p in positions),limit=64 if connecting and self.provider.pbf_ready() else 24)
@@ -703,7 +704,6 @@ class SearchEngine:
                     if result is None:
                         pending=self.resort_memo is None or self.resort_memo[2];reason=('map_time_limit' if monotonic()>=connection_deadline else 'map_step_limit') if pending else 'sealed_unreachable_conditional';break
                     accept_fallback()
-                    if session is None:break
                     connecting=False;deadline=expansion_deadline;budget=remaining>0
                 # A sealed certificate already excludes mandatory snap/target repairs.
                 if session is None and result and meta.get('conditional_map_within_tolerance'):
@@ -719,14 +719,12 @@ class SearchEngine:
                 if terminal and snap_failed and not connected:
                     try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel,previous,tolerance,last_loaded=True)
                     except SnapError:pass
-                    if accept_fallback():
-                        if session is None:break
-                    elif sources and not fallback_snap and budget and memory_ok and not blocked and monotonic()<deadline:
+                    if not accept_fallback() and sources and not fallback_snap and budget and memory_ok and not blocked and monotonic()<deadline:
                         # A distant loaded snap can require a corridor beyond the exhausted local snap frontier.
                         fallback_snap=True;reason=None;continue
                 if terminal and result is None and sources and not connected:
                     sources,target,result=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline)
-                    if accept_fallback() and session is None:break
+                    accept_fallback()
                 if session is not None and result and (not mandatory or terminal or not saved_routes or traffic_missing):
                     sources,traffic,baseline,recovered_traffic=self._evaluate_and_recover_traffic(sources,target,result,enabled,tuple(positions[i].accuracy for i in mobile),mobile,car_recovery,radius,previous,tolerance,coverage,session,cache_only or traffic_cache_only,cancel,expansion_deadline,failed_traffic,remember)
                     result=traffic.nominal;views=traffic.nominal_views
@@ -870,7 +868,10 @@ class SearchEngine:
         if uncertain or retained:meta=_incomplete_proof(meta)
         data=publish(result,positions,mobile,meta,traffic)
         data['near_groups']=list(self.near_groups)
-        if session:data['traffic_evidence_tiles']=len(session.run.snapshot)
+        data['graph_evidence']=self.key
+        if session:
+            data['traffic_evidence_tiles']=len(session.run.snapshot)
+            data['traffic_evidence']=sha256(repr(tuple((k,session.run.get(*k)) for k in sorted(session.run.snapshot))).encode()).hexdigest()
         data['grouped_route_approximation']=result.group_lower is not None
         data['grouped_route_gap_seconds']=max(0.,result.seconds-result.group_lower) if result.group_lower is not None else 0.
         data['held_previous_point']=held
