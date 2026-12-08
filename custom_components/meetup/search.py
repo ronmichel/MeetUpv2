@@ -454,12 +454,12 @@ class SearchEngine:
             except SnapError:pass
         return result,traffic,held
 
-    def _evaluate_and_recover_traffic(self,sources,target,result,enabled,accuracy,mobile,car_recovery,radius,previous,tolerance,coverage,session,cache_only,cancel,expansion_deadline,failed_traffic,on_validated,preview_first=False):
+    def _evaluate_and_recover_traffic(self,sources,target,result,enabled,accuracy,mobile,car_recovery,radius,previous,tolerance,coverage,session,cache_only,cancel,expansion_deadline,failed_traffic,on_validated):
         baseline=result;recovered_traffic=()
         failure_key=(self.key,sources,target,frozenset(session.run.snapshot))
         reuse_failure=failed_traffic is not None and failed_traffic[0]==failure_key
         traffic=failed_traffic[1] if reuse_failure else evaluate(self.network,sources,target,enabled,self.client,static=result,tolerance=tolerance,
-            session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,on_validated=on_validated,preview_first=preview_first,optimization_remaining=lambda:expansion_deadline-monotonic())
+            session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,on_validated=on_validated,optimization_remaining=lambda:expansion_deadline-monotonic())
         if not reuse_failure and (traffic.nominal is None or monotonic()<expansion_deadline and traffic.reason!='time_limit' and any(f and s.mode=='car' and not r.arcs for f,s,r in zip(enabled,sources,traffic.nominal.routes))):
             evidence_count=len(session.run.snapshot)
             recovered,changed=recover_blocked(self.network,sources,target,enabled,accuracy,car_recovery,traffic,session,self.client,previous,cancel,cache_only=cache_only,near_radius=radius)
@@ -559,19 +559,23 @@ class SearchEngine:
         modes={positions[i].mode for i in mobile}
         profile='walk' if modes=={'walking'} else 'car' if anchor is None and modes=={'car'} else 'both'
         optional_stop=False;pending=True;result=None;meta={};sources=();target=None;traffic=None;views=None;blocked=False;recovered_traffic=()
-        saved_routes={};retained=False;restored=False;traffic_missing=False;fallback_snap=False
+        saved_routes={};retained=False;traffic_missing=False;fallback_snap=False
         failed_traffic=None;traffic_expansions=0
         fallback_meta=dict(within_tolerance=False,conditional_map_within_tolerance=False,proof_scope='physical_lower_only',conditional_lower_seconds=0.)
         last_progress=None
         def remember(checkpoint=None):
             nonlocal connected,last_progress
             candidate=result if checkpoint is None else checkpoint.nominal
-            mark_route(candidate,tiles=len(self.records))
             snapshot=frozenset(session.run.snapshot) if session else None
             tr=checkpoint or traffic
             incomplete=bool(tr and tr.incomplete)
             best_route=saved_routes.get(incomplete)
             connected=True
+            # Proof completion only updates metadata for the same saved witness.
+            if checkpoint is None and best_route and best_route[0] is candidate and best_route[1:3]==(sources,target) and best_route[7] is self.network and best_route[9]==snapshot:
+                saved_routes[incomplete]=(*best_route[:3],dict(meta),traffic,views,recovered_traffic,*best_route[7:])
+                return
+            mark_route(candidate,tiles=len(self.records))
             if (best_route is None or candidate.seconds<=best_route[0].seconds
                     or not _witness_current(best_route[7],self.network,best_route[0],best_route[8],self._compiled_records)
                     or best_route[9]!=snapshot):
@@ -603,12 +607,11 @@ class SearchEngine:
             nonlocal retained,pending,optional_stop,reason,meta
             if result is None:return False
             mark_route(result,static=True,tiles=len(self.records))
-            if session is None:mark_route(result,tiles=len(self.records))
             update_domains();retained=True;pending=False;optional_stop=True;reason='retained_route';meta=fallback_meta.copy()
             if session is None:remember()
             return True
         def restore_saved():
-            nonlocal result,sources,target,traffic,views,recovered_traffic,meta,retained,restored,pending,reason
+            nonlocal result,sources,target,traffic,views,recovered_traffic,meta,retained,pending,reason
             best=None;rank=_witness_rank(result,traffic)
             for old,ss,tt,mm,tr,vv,rr,net,records,snapshot in saved_routes.values():
                 if not _witness_current(net,self.network,old,records,self._compiled_records):continue
@@ -621,7 +624,8 @@ class SearchEngine:
                     best=old,ss,tt,mm,tr,vv,rr;rank=quality
             if best is not None:
                 result,sources,target,mm,traffic,views,recovered_traffic=best
-                meta=_incomplete_proof(mm);retained=True;restored=True;pending=pending and not optional_stop;reason=reason or 'retained_route'
+                meta=_incomplete_proof(mm);retained=True;pending=pending and not optional_stop;reason=reason or 'retained_route'
+                saved_routes.clear()
                 event('best_route_retained',seconds=result.seconds,reason=reason)
             return result is not None
         cancel=timed_cancel
@@ -678,22 +682,20 @@ class SearchEngine:
                         reason=_prefer(reason,error)
                 if result:
                     mark_route(result,static=True,tiles=len(self.records))
-                    if session is None:
-                        meta=fallback_meta.copy();remember()
                     if session is not None:meta=dict(fallback_meta,**snap_metadata(self.network,self.open_index,sources,target,result,coverage,tuple(domains[i] for i in mobile)))
                     else:
+                        meta=fallback_meta.copy();remember()
                         proof_key=(self.static_memo[0],tuple(domains[i] for i in mobile),sources,target)
                         if self.proof_memo is None or self.proof_memo[0]!=proof_key:
                             self.proof_memo=(proof_key,proof(self.network,self.open_index,sources,target,result,coverage,proof_key[1],tolerance,cancel))
-                        meta=dict(self.proof_memo[1])
-                    if session is None:remember()
+                        meta=dict(self.proof_memo[1]);remember()
                 elif sources and sealed_unreachable(self.network,self.open_index,sources,target,coverage,tuple(domains[i] for i in mobile),cancel):
                     sources,target,result=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline)
                     if result is None:
                         pending=self.resort_memo is None or self.resort_memo[2];reason=('map_time_limit' if monotonic()>=connection_deadline else 'map_step_limit') if pending else 'sealed_unreachable_conditional';break
                     accept_fallback()
                     if session is None:break
-                    connecting=False;area_limit=max_area;deadline=expansion_deadline;budget=remaining>0
+                    connecting=False;deadline=expansion_deadline;budget=remaining>0
                 # A sealed certificate already excludes mandatory snap/target repairs.
                 if session is None and result and meta.get('conditional_map_within_tolerance'):
                     if not retained and not any(enabled) and not any(x.position_assumption_uncertain for x in sources) and not (target and target.air_fallback):mark_route(result,optimal=True,tiles=len(self.records))
@@ -717,7 +719,7 @@ class SearchEngine:
                     sources,target,result=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline)
                     if accept_fallback() and session is None:break
                 if session is not None and result and (not mandatory or terminal or not saved_routes or traffic_missing):
-                    sources,traffic,baseline,recovered_traffic=self._evaluate_and_recover_traffic(sources,target,result,enabled,tuple(positions[i].accuracy for i in mobile),mobile,car_recovery,radius,previous,tolerance,coverage,session,cache_only or traffic_cache_only,cancel,expansion_deadline,failed_traffic,remember,on_progress is not None)
+                    sources,traffic,baseline,recovered_traffic=self._evaluate_and_recover_traffic(sources,target,result,enabled,tuple(positions[i].accuracy for i in mobile),mobile,car_recovery,radius,previous,tolerance,coverage,session,cache_only or traffic_cache_only,cancel,expansion_deadline,failed_traffic,remember)
                     result=traffic.nominal;views=traffic.nominal_views
                     if result is None:
                         if restore_saved():break
@@ -771,8 +773,8 @@ class SearchEngine:
                     if recovered_traffic:meta['proof_scope']='traffic_gps_recovery_assumed'
                     if result:
                         if certified and traffic.reason not in TRAFFIC_ERRORS and traffic.reason!='time_limit' and not retained and not any(x.position_assumption_uncertain for x in sources) and not (target and target.air_fallback):mark_route(result,optimal=True,tiles=len(self.records))
-                        connected=True;traffic_missing=False;traffic_expansions=0;failed_traffic=None;remember()
-                        connecting=False;area_limit=max_area;deadline=hard_deadline();budget=remaining>0 or bool(max_extensions>0 and candidates and candidates[0][0]<2)
+                        traffic_missing=False;traffic_expansions=0;failed_traffic=None;remember()
+                        connecting=False;deadline=hard_deadline();budget=remaining>0 or bool(max_extensions>0 and candidates and candidates[0][0]<2)
                     elif not traffic_missing:
                         # A confirmed traffic blockage is a new connectivity
                         # problem, not an optional optimization failure.
@@ -820,7 +822,7 @@ class SearchEngine:
                 self.map_span=max(self.map_span,span);reason=None
             except _SearchTimeout:
                 event('deadline',reason='map_time_limit');result=None;reason='map_time_limit';pending=True
-                if connected and not restore_saved() and monotonic()<connection_deadline:
+                if connected and monotonic()<connection_deadline and not restore_saved():
                     connected=False;traffic_missing=bool(session);saved_routes.clear();continue
                 break
         cancel=external_cancel
@@ -830,7 +832,7 @@ class SearchEngine:
         # Keep the best still-valid witness for these exact inputs, never a
         # route from a previous GPS snapshot or invalidated traffic evidence.
         if session and (traffic is None or result is not traffic.nominal):result=None
-        if not restored:restore_saved()
+        if saved_routes:restore_saved()
         if self._prepared_dirty:
             if cancel:cancel()
             self.prepared.save(self.records,self.network);self._prepared_dirty=False

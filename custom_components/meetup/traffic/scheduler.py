@@ -96,7 +96,7 @@ def revalidate_witness(network,sources,target,flags,traffic,session,client,snaps
 
 
 @traced('traffic_eval',lambda r:dict(lower=r.lower.seconds if r.lower else None,nominal=r.nominal.seconds if r.nominal else None,upper=r.upper.seconds if r.upper else None,observed_arcs=len(r.observations),reason=r.reason,incomplete=r.incomplete,requests=r.requests))
-def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_only=False,cancel=None,max_requests=20,time_budget=None,session=None,coverage=None,on_validated=None,optimization_remaining=None,preview_first=False):
+def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_only=False,cancel=None,max_requests=20,time_budget=None,session=None,coverage=None,on_validated=None,optimization_remaining=None):
     if len(flags)!=len(sources):raise ValueError('traffic/source dimension')
     session=session or TrafficSession(client.begin());run=session.run
     started=monotonic() if time_budget is not None else None
@@ -303,12 +303,12 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
                 if session.failure=='request_budget':session.exhausted.add(kind)
                 break
         return changed
-    # HA may publish a valid estimate from pinned evidence before any HTTP
-    # fetch. This is a feasible witness, never an optimistic proof.
-    if preview_first and on_validated:
-        preview=revalidate_witness(network,sources,target,flags,TrafficResult(static,None,None,{},(),True,'optimality_unproven',run.requests),session,client,frozenset(run.snapshot),cancel)
-        if preview is not None:
-            saved=(preview.nominal,len(run.snapshot));on_validated(preview)
+    # Secure a feasible witness on pinned evidence before HTTP fetches,
+    # independently of whether a caller subscribes to checkpoints.
+    preview=revalidate_witness(network,sources,target,flags,TrafficResult(static,None,None,{},(),True,'optimality_unproven',run.requests),session,client,frozenset(run.snapshot),cancel)
+    if preview is not None:
+        saved=(preview.nominal,len(run.snapshot))
+        if on_validated:on_validated(preview)
     # Acquire the first relevant batch before expensive nominal/proof solves.
     if not session.prefetched and not cache_only and run.requests<max_requests:
         session.prefetched=True

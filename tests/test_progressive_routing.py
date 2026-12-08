@@ -104,5 +104,5 @@ def test_traffic_preview_precedes_first_fetch():
         def fetch(self,*args,**kwargs):
             assert previews and previews[0].nominal is not None and previews[0].upper is None
             return super().fetch(*args,**kwargs)
-    result=evaluate(n,sources,target,(True,),Client(),static=static,on_validated=previews.append,preview_first=True)
+    result=evaluate(n,sources,target,(True,),Client(),static=static,on_validated=previews.append)
     assert previews and result.nominal and not result.incomplete
