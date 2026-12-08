@@ -1,0 +1,36 @@
+name: Dense vector matching benchmark
+on:
+  push:
+    branches: ['replay/v093-dense-matching']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pytest aiohttp
+      - run: |
+          set -euo pipefail
+          cp scripts/dense_matching_bench.py "$RUNNER_TEMP/bench.py"
+          git worktree add --detach "$RUNNER_TEMP/base" 04eaaaa9e82980899fc350b73f208ddf5ebfbe6b
+          git worktree add --detach "$RUNNER_TEMP/new" e72ec7ecaa255626dcafc98da8bb3ddaf86a3dff
+          for variant in base new new base; do
+            echo "DENSE_VARIANT $variant"
+            (cd "$RUNNER_TEMP/$variant" && python "$RUNNER_TEMP/bench.py") | tee -a "$RUNNER_TEMP/$variant.log"
+          done
+          python - <<'PY'
+          import json, os, statistics
+          from pathlib import Path
+          root=Path(os.environ['RUNNER_TEMP'])
+          rows={v:[json.loads(line.split('DENSE_MATCHING ',1)[1]) for line in (root/(v+'.log')).read_text().splitlines() if line.startswith('DENSE_MATCHING ')] for v in ('base','new')}
+          assert len({r['sha256'] for cases in rows.values() for r in cases})==1,rows
+          medians={v:statistics.median(r['seconds'] for r in cases) for v,cases in rows.items()}
+          print('DENSE_COMPARE',json.dumps(dict(medians=medians,ratio=medians['new']/medians['base'],rows=rows)),flush=True)
+          PY
