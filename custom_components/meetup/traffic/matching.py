@@ -92,13 +92,13 @@ def compatible(feature,road):
     return category==road or category=='street' and road in ('residential','unclassified','living_street','road') or not feature.closed and ({category,road}<={'residential','unclassified','street'} or {category,road}<={'primary','trunk'})
 
 
-def _overlap(a,b,c,d,limit=12.):
+def _overlap(a,b,c,d,limit=12.,*,length=None):
     """Directed overlap in a local tangent chart, with a conservative angle gate.
 
     This is evidence matching, not a proof of legal connectivity. Long
     curved or polar segments remain ambiguous instead of invented matches.
     """
-    length=distance(a,b)
+    if length is None:length=distance(a,b)
     if length>10000 or abs(a[0])>80:return None
     scale=R*cos(radians(a[0]));y=R
     def xy(p):return radians((p[1]-a[1]+180)%360-180)*scale,radians(p[0]-a[0])*y
@@ -133,19 +133,25 @@ class _SegmentIndex:
                 # Subdivide long features to keep each candidate query local.
                 parts=max(1,ceil(length/250.));edges=set()
                 for i in range(parts):
-                    edges.update(n.car_index.candidates(interpolate(p,q,(i+.5)/parts),length/(2*parts)+30.,cancel))
+                    f=(i+.5)/parts
+                    # A metre of extra BVH radius covers local linearization error.
+                    local=length<=1000. and max(abs(p[0]),abs(q[0]))<=80. and abs(p[1]-q[1])<90.
+                    center=(p[0]+f*(q[0]-p[0]),p[1]+f*(q[1]-p[1])) if local else interpolate(p,q,f)
+                    edges.update(n.car_index.candidates(center,length/(2*parts)+30.+local,cancel))
                 hits=[]
                 for e in edges:
                     for a in c.arcs(e):
                         if not compatible(feature,ROADS[c.arc_road[a]]):continue
-                        u,v=c.point(c.arc_u[a]),c.point(c.arc_v[a]);overlap=_overlap(u,v,p,q)
+                        u,v=c.point(c.arc_u[a]),c.point(c.arc_v[a]);overlap=_overlap(u,v,p,q,length=c.arc_len[a])
                         if overlap is not None:hits.append((a,u,v,*overlap))
                 for a,u,v,l,r in hits:
-                    middle=interpolate(u,v,(l+r)/2)
                     spill=feature.closed and (l<=1e-8 or r>=1-1e-8) and (r-l)*c.arc_len[a]<3. and length>10.
                     if spill and matcher._adjacent_closure(a,feature,l,r):continue
-                    ambiguous=spill or any(c.arc_edge[b]!=c.arc_edge[a] and not {c.arc_u[a],c.arc_v[a]}&{c.arc_u[b],c.arc_v[b]}
-                                           and project(middle,x,y,length=c.arc_len[b])[2]<=12. for b,x,y,_,_ in hits)
+                    ambiguous=spill
+                    if not ambiguous and len(hits)>1:
+                        middle=interpolate(u,v,(l+r)/2)
+                        ambiguous=any(c.arc_edge[b]!=c.arc_edge[a] and not {c.arc_u[a],c.arc_v[a]}&{c.arc_u[b],c.arc_v[b]}
+                                      and project(middle,x,y,length=c.arc_len[b])[2]<=12. for b,x,y,_,_ in hits)
                     base=c.arc_len[a]/c.arc_base_time[a]*3.6
                     if feature.closed:rate=inf
                     elif feature.absolute is not None and isfinite(feature.absolute) and feature.absolute>=0:rate=max(1.,base/max(1.,feature.absolute))
@@ -213,9 +219,10 @@ class Matcher:
         index=_SegmentIndex(features,self,cancel)
         size=1024+256*len(index.rows)+192*sum(map(len,index.rows.values()))
         cached=(features,index,size);local[key]=cached
-        if size<=self.limit//2:
+        budget=3*self.limit//4
+        if size<=budget:
             self.indices[key]=cached;self.size+=size
-            while self.size>self.limit//2:
+            while self.size>budget:
                 _,entry=self.indices.popitem(last=False);self.size-=entry[2]
         return cached
     def tiles(self,arc):
@@ -238,7 +245,7 @@ class Matcher:
                 if c.arc_edge[other]==c.arc_edge[arc] or not compatible(feature,ROADS[c.arc_road[other]]):continue
                 a,b=c.point(c.arc_u[other]),c.point(c.arc_v[other])
                 for p,q in zip(feature.points,feature.points[1:]):
-                    hit=_overlap(a,b,p,q)
+                    hit=_overlap(a,b,p,q,length=c.arc_len[other])
                     if hit and (hit[1]-hit[0])*c.arc_len[other]>=3. and (c.arc_u[other]==n and hit[0]<=1e-8 or c.arc_v[other]==n and hit[1]>=1-1e-8):
                         return True
         return False
@@ -265,32 +272,40 @@ class Matcher:
             for a,e in enumerate(c.arc_edge):
                 if cancel and a%4096==0:cancel()
                 if c.edge_way[e] in ways and self.road_key(a) in history:hits.add(a)
+        # Strict interior arcs need no spherical halo enumeration. The
+        # same conservative clearance test also supplies free-flow coverage.
+        nodes=[None]*len(c.lat);covered=bytearray(len(c.arc_u)) if loaded else b''
+        if loaded:
+            edges=_latitude_edges(self.zoom);N=1<<self.zoom
+            boxes={k:tile_bbox((k[2],k[1]),self.zoom) for k in loaded}
+            south=min(b[0] for b in boxes.values());west=min(b[1] for b in boxes.values())
+            north=max(b[2] for b in boxes.values());east=max(b[3] for b in boxes.values())
+            for i,(lat,lon) in enumerate(zip(c.lat,c.lon)):
+                if cancel and i%4096==0:cancel()
+                if not south<=lat<=north and not (lat>north and any(k[2]==0 for k in loaded) or lat<south and any(k[2]==N-1 for k in loaded)):continue
+                if lon==180.:lon=-180.
+                if not west<=lon<=east:continue
+                y=max(0,min(N-1,bisect_right(edges,-lat)-1));xx=((lon+180)%360)/360*N;x=min(N-1,floor(xx))
+                k=(self.zoom,x,y)
+                if k not in boxes:continue
+                s,w,n,e=boxes[k]
+                clearance=R*radians(min(n-lat,lat-s,(xx-x)*360/N*cos(radians(max(abs(s),abs(n)))),(1-xx+x)*360/N*cos(radians(max(abs(s),abs(n))))))
+                nodes[i]=(k,clearance)
         result={}
         for a in hits:
             if cancel:cancel()
-            result[a]=self.observe(a,run)
-        if not loaded:
-            self._bulk=key,Evidence(result);return self._bulk[1].copy()
-        # Fast conservative interior test for short arcs. At seams use the
-        # exact same halo tile set as the feature matcher.
-        edges=_latitude_edges(self.zoom);N=1<<self.zoom;nodes=[];boxes={};covered=bytearray(len(c.arc_u))
-        for i,(lat,lon) in enumerate(zip(c.lat,c.lon)):
-            if cancel and i%4096==0:cancel()
-            y=max(0,min(N-1,bisect_right(edges,-lat)-1));xx=((lon+180)%360)/360*N;x=min(N-1,floor(xx))
-            k=(self.zoom,x,y)
-            if k not in loaded:nodes.append(None);continue
-            if k not in boxes:boxes[k]=tile_bbox((y,x),self.zoom)
-            s,w,n,e=boxes[k]
-            clearance=R*radians(min(n-lat,lat-s,(xx-x)*360/N*cos(radians(max(abs(s),abs(n)))),(1-xx+x)*360/N*cos(radians(max(abs(s),abs(n))))))
-            nodes.append(clearance)
-        for a,u in enumerate(c.arc_u):
-            if cancel and a%4096==0:cancel()
-            if a in result or nodes[u] is None:continue
-            if nodes[u]>2*(c.arc_len[a]+20.) or self.tiles(a)<=loaded:covered[a]=1
+            entry=nodes[c.arc_u[a]]
+            result[a]=self.observe(a,run,(entry[0],)) if entry and entry[1]>2*(c.arc_len[a]+20.) else self.observe(a,run)
+        if loaded:
+            for a,u in enumerate(c.arc_u):
+                if cancel and a%4096==0:cancel()
+                entry=nodes[u]
+                if a in result or entry is None:continue
+                if entry[1]>2*(c.arc_len[a]+20.) or self.tiles(a)<=loaded:covered[a]=1
         self._bulk=key,Evidence(result,bytes(covered));return self._bulk[1].copy()
 
-    def observe(self,arc,run):
-        required=sorted(self.tiles(arc));payload=[run.get('vector',k) for k in required];full=all(p is not None for p in payload)
+    def observe(self,arc,run,required=None):
+        required=sorted(self.tiles(arc)) if required is None else required;payload=[run.get('vector',k) for k in required];full=all(p is not None for p in payload)
         if self.strategy=='raster' and not any(p is not None for p in payload):return raster_estimate(self.network,arc,run,self.zoom)
         hits={hit for k,f in zip(required,payload) if f is not None for hit in self._index(k,f,run)[1].rows.get(arc,())}
         if not hits:
