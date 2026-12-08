@@ -238,9 +238,10 @@ class SpatialIndex:
         """Best exact projection, pruning only by conservative chord bounds."""
         from heapq import heappop,heappush
         if self.root<0:return None
-        v=vector(p);best=None;key=None;limit=r;heap=[];visits=0
+        v=vector(p);x,y,z=v;best=None;key=None;limit=r;heap=[];visits=0;lo,hi=self.lo,self.hi
         def push(n):
-            j=3*n;bound=sum(max(0.,self.lo[j+i]-x,x-self.hi[j+i])**2 for i,x in enumerate(v))
+            j=3*n;dx=max(0.,lo[j]-x,x-hi[j]);dy=max(0.,lo[j+1]-y,y-hi[j+1]);dz=max(0.,lo[j+2]-z,z-hi[j+2])
+            bound=dx*dx+dy*dy+dz*dz
             if bound<=(limit/R+1e-12)**2:heappush(heap,(bound,n))
         push(self.root)
         while heap:

@@ -618,7 +618,8 @@ def test_sealed_car_island_skips_all_previously_tried_component_edges(tmp_path):
     key=point_tile(xy(0));s,w,n,e=tile_bbox(key);p=((s+n)/2,(w+e)/2)
     a=destination(p,0.,20.);b=destination(a,0.,20.);c=destination(b,0.,20.)
     d=destination(p,90.,750.);q=destination(p,90.,1000.)
-    raw=osm([a,b,c,d,q],[((1,2,3),{}),((4,5),{})])
+    e=destination(d,90.,80.);f=destination(e,90.,80.)
+    raw=osm([a,b,c,d,e,f,q],[((1,2,3),{}),((4,5,6,7),{})])
     engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
     engine.records[key]=TileRecord(key,tuple(raw),time.time(),'test')
     out=engine.calculate((Position(p,'car',1.4,5.),Position(q,'car',1.4,5.)),(False,False),
@@ -638,7 +639,7 @@ def test_traffic_witness_survives_timeout_before_map_proof(tmp_path,monkeypatch)
     def interrupted(*args,**kwargs):
         save=kwargs['on_validated']
         def checkpoint(candidate):
-            assert candidate.reason=='optimality_unproven'  # before fetching, even without on_progress
+            assert candidate.reason=='time_limit' and candidate.requests>0  # after initial acquisition
             save(candidate)
             raise search._SearchTimeout()
         kwargs['on_validated']=checkpoint
@@ -655,3 +656,22 @@ def test_remote_car_last_resort_prefers_substantial_main_network():
     src=make_source(net,ConnectorGuard(net),p,'car',1.4,100.,500.,last_resort=True)
     assert src.position_assumption_uncertain and src.roots[0].meters==pytest.approx(950.,abs=.05)
     assert net.car.gps_components[net.car.edge_u[src.roots[0].edge]]==net.car.main_component_id
+
+
+def test_connection_after_45_seconds_still_fetches_traffic(tmp_path,monkeypatch):
+    from test_traffic import FakeClient
+    from custom_components.meetup.traffic.mvt import Feature
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a=destination(center,270.,100.);b=destination(center,90.,100.)
+    client=FakeClient((Feature((a,b),'residential',.5,18.,False),))
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path),client)
+    engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})])),time.time(),'test')
+    clock=[100.];monkeypatch.setattr(search,'monotonic',lambda:clock[0])
+    original=engine._static
+    def slow(*args,**kwargs):
+        result=original(*args,**kwargs);clock[0]=151.;return result
+    monkeypatch.setattr(engine,'_static',slow)
+    previews=[]
+    out=engine.calculate((Position(a,'car',1.4,0.),Position(b,'stationary',1.4,0.)),(True,False),radius=10.,max_extensions=0,on_progress=previews.append)
+    assert out['route_available'] and out['travel_seconds']==pytest.approx(40.,abs=.001),out
+    assert previews and all(p['route_available'] and p['travel_seconds']>=39.99 for p in previews)
