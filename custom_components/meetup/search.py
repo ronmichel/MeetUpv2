@@ -614,16 +614,18 @@ class SearchEngine:
             nonlocal last_progress
             snapshot=frozenset(session.run.snapshot) if session else None
             entries=tuple(saved_routes.values())
+            published=last_progress[3] if last_progress is not None else None
             if not all(e[7] is self.network and e[9]==snapshot for e in entries):
                 saved_routes.clear()
                 for entry in entries:
-                    entry=current(entry,snapshot)
-                    if entry is None:continue
-                    key=rank(entry)[0]
+                    updated=current(entry,snapshot)
+                    if entry is published:published=updated
+                    if updated is None:continue
+                    key=rank(updated)[0]
                     other=saved_routes.get(key)
-                    if other is None or rank(entry)<rank(other):saved_routes[key]=entry
+                    if other is None or rank(updated)<rank(other):saved_routes[key]=updated
             if last_progress is not None:
-                published=current(last_progress[3],snapshot)
+                if published is not None:published=current(published,snapshot)
                 if published is None:
                     last_progress=None
                     if saved_routes:publish_preview(snapshot)
@@ -631,7 +633,7 @@ class SearchEngine:
                 else:last_progress=(*last_progress[:3],published)
             return snapshot
         def remember(checkpoint,ss,tt,rr):
-            nonlocal connected,last_progress
+            nonlocal connected
             candidate=result if checkpoint is None else checkpoint.nominal
             snapshot=refresh_saved()
             tr=checkpoint or traffic
@@ -864,6 +866,7 @@ class SearchEngine:
                 batch_priority=None
                 for priority,_,k in candidates:
                     if len(batch)>=limit or batch and priority!=batch_priority:break
+                    if priority>=2 and not connecting and remaining<=0:continue
                     if priority>=2 and exclude and meta.get('frontier_scores',{}).get(k,-inf)>=horizon.seconds-tolerance-1e-8:continue
                     size=tile_area(k)
                     if area+size>(connection_area if connecting or priority<2 else max_area)+1e-8:continue

@@ -173,13 +173,18 @@ def test_checkpoint_reprices_old_witness_before_replacement(tmp_path,monkeypatch
         old=TrafficResult(eta(static,60.),None,None,{},(view,),not complete,'optimality_unproven',0)
         on_validated(old)
         session.run.snapshot['vector',(13,0,0)]=()
+        session.on_evidence()
+        if repriced is None:assert previews[-1]['route_available'] is False
+        else:assert previews[-1]['route_available'] is True
         new=replace(old,nominal=eta(static,70.),incomplete=not new_complete)
         on_validated(new)
         raise search._SearchTimeout()
     def revalidate(network,sources,target,flags,traffic,session,client,snapshot,cancel=None):
         return None if repriced is None else replace(traffic,nominal=eta(traffic.nominal,repriced))
     monkeypatch.setattr(search,'evaluate',evaluate);monkeypatch.setattr(search,'revalidate_witness',revalidate)
-    out=engine.calculate((Position(a,'car',1.4,0.),Position(b,'stationary',1.4,0.)),(True,False),radius=10.,max_extensions=0)
+    previews=[]
+    out=engine.calculate((Position(a,'car',1.4,0.),Position(b,'stationary',1.4,0.)),(True,False),radius=10.,max_extensions=0,on_progress=previews.append)
+    assert previews[0]['route_available']
     assert out['route_available'] and out['travel_seconds']==pytest.approx(expected)
     assert not out['within_tolerance']
 
