@@ -219,7 +219,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         snap=latest;completed=False;current=False
                     self._last_calculated=monotonic()
                 if current and not self.data.get('gps_snapshot_superseded'):return schedule(self.data,[p.stationary for p in snap[0]],self.data)
-            result=await self.hass.async_add_executor_job(calculate,snap,False,bool(completed and pause));check();latest=self.snapshot()
+            result=await self.hass.async_add_executor_job(calculate,snap,False,False);check();latest=self.snapshot()
             if generation!=self._generation:raise SearchSuperseded
             if self.changed(snap,latest):
                 if latest is None:return self.waiting()

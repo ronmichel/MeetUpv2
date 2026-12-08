@@ -640,7 +640,6 @@ class SearchEngine:
                 if published is None:
                     last_progress=None
                     if saved_routes:publish_preview(snapshot)
-                    else:on_progress(dict(status='traffic_route_unavailable' if session else 'waiting_for_osm_tiles',route_available=False,search_pending=True))
                 else:last_progress=(*last_progress[:3],published)
             return snapshot
         def remember(checkpoint,ss,tt,rr):
@@ -660,6 +659,7 @@ class SearchEngine:
             if on_progress is None:return
             entry=min(saved_routes.values(),key=rank)
             candidate,ss,tt,_,tr,_,rr=entry[:7]
+            if tr is not None and tr.incomplete and session and not traffic_only and not session.failure:return
             now=monotonic();quality=rank(entry)
             # New evidence can reprice/invalidate a previous estimate.
             # Never advertise a certificate before the proof finishes.

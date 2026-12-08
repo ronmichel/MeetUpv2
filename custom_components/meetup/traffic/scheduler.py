@@ -289,7 +289,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
     def acquire(needed):
         nonlocal fetch_seconds
         changed=False
-        for kind,k in sorted(needed,key=lambda k:(k[1] not in session.preferred,-needed[k],k))[:max(0,max_requests-run.requests)]:
+        for kind,k in sorted(needed,key=lambda k:(needed[k]<=0.,k[1] not in session.preferred,-needed[k],k))[:max(0,max_requests-run.requests)]:
             if cancel:cancel()
             try:
                 session.attempted.add((kind,k))
@@ -304,12 +304,6 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
                 break
         if changed and session.on_evidence:session.on_evidence()
         return changed
-    # Secure a feasible witness on pinned evidence before HTTP fetches,
-    # independently of whether a caller subscribes to checkpoints.
-    preview=revalidate_witness(network,sources,target,flags,TrafficResult(static,None,None,{},(),True,'optimality_unproven',run.requests),session,client,frozenset(run.snapshot),cancel)
-    if preview is not None:
-        saved=(preview.nominal,len(run.snapshot))
-        if on_validated:on_validated(preview)
     # Acquire the first relevant batch before expensive nominal/proof solves.
     if not session.prefetched and not cache_only and run.requests<max_requests:
         session.prefetched=True
