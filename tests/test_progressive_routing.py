@@ -288,3 +288,42 @@ def test_hysteresis_respects_optimization_deadline(tmp_path,monkeypatch,expires_
     out=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),(False,False),radius=5.,max_extensions=0)
     assert out['route_available'] and not out['held_previous_point']
     assert bool(calls)!=expires_before_hold
+
+
+@pytest.mark.parametrize('mode',['walking','taxi','car'])
+def test_last_resort_joins_separated_fixed_target_on_loaded_map(mode):
+    from custom_components.meetup import search
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.connector import ConnectorGuard
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.zone_approach import prepare_target
+    from custom_components.meetup.tile_grid import Coverage,point_tile
+    from custom_components.meetup.solver import solve
+    from test_core import xy,osm,src
+    points=[xy(0),xy(1000),xy(1000,30),xy(1100,30)]
+    net=compile_network(osm(points,[((1,2),{}),((3,4),{})]))
+    engine=search.SearchEngine(None,None);engine.network=net;engine.guard=ConnectorGuard(net)
+    coverage=Coverage(frozenset(point_tile(p) for p in points));engine.open_index=OpenIndex.build(net,coverage)
+    sources=(src(net,points[0],mode),);target=prepare_target(net,engine.guard,points[2],1.,taxi=mode=='taxi')
+    assert solve(net,sources,target) is None
+    ss,tt,result=engine._last_resort(sources,target,coverage,None,1.)
+    assert result is not None and tt.air_fallback and tt.radius>=29.
+    assert ss==sources and result.routes[0].steps[-1][0]=='walk'
+
+
+def test_last_resort_connects_four_disjoint_walkers():
+    from custom_components.meetup import search
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.connector import ConnectorGuard
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.tile_grid import Coverage,point_tile
+    from test_core import xy,osm,src
+    points=[xy(x,y) for y in (0,100,200,300) for x in (0,100)]
+    net=compile_network(osm(points,[((i,i+1),{}) for i in (1,3,5,7)]))
+    engine=search.SearchEngine(None,None);engine.network=net;engine.guard=ConnectorGuard(net)
+    coverage=Coverage(frozenset(point_tile(p) for p in points));engine.open_index=OpenIndex.build(net,coverage)
+    sources=tuple(src(net,p,'walking') for p in points[::2])
+    ss,_,result=engine._last_resort(sources,None,coverage,None,1.)
+    assert result is not None
+    assert any(s.position_assumption_uncertain for s in ss)
+    assert all(a.seconds==pytest.approx(a.meters/s.walking_mps) for s in ss for a in s.roots)

@@ -333,6 +333,43 @@ class SearchEngine:
         if tuple(changed)!=sources:event('recovery_stage',stage='reverse_traffic')
         return tuple(changed)
 
+    def _join_components(self,sources,target,island,cancel):
+        """Paid attachments into a useful loaded component, never an arbitrary next edge."""
+        i,seen,_=island;n=self.network;src=sources[i]
+        kinds=('walk','car') if any(s.mode!='walking' for s in sources) and (target is not None or any(s.mode!='car' for s in sources)) else ('car',) if all(s.mode=='car' for s in sources) else ('walk',)
+        labels=n._meetup_components[kinds]
+        def ids(roots):
+            return {labels[a.graph][v] for a in roots if a.graph in labels for v in getattr(n,a.graph).endpoints(a.edge)}
+        own=ids(src.roots)
+        if target:
+            destinations=ids(target.attachments)-own
+        else:
+            others=[ids(s.roots)-own for j,s in enumerate(sources) if j!=i]
+            counts={k:sum(k in group for group in others) for group in others for k in group}
+            destinations={k for k,count in counts.items() if count==max(counts.values())}
+        def allowed(kind,components):
+            return lambda e:any(labels[kind][v] in components for v in getattr(n,kind).endpoints(e))
+        def nearest(p,mode,components):
+            roots=[]
+            if mode!='car' and 'walk' in labels:
+                roots+=safe_walk(n,None,p,pi*R,cancel,nearest_only=True,allowed=allowed('walk',components))
+            if mode=='taxi' and 'car' in labels:
+                roots+=safe_stops(n,None,p,pi*R,cancel,nearest_only=True,allowed=allowed('car',components))
+            if mode=='car' and 'car' in labels:
+                c=n.car;accept=allowed('car',components)
+                hit=n.car_index.nearest(p,pi*R,lambda e,q:accept(e) and any(c.arc_flags[a]&GPS for a in c.arcs(e)),cancel)
+                if hit:roots.append(Attachment('car',*hit,0.))
+            return min(roots,key=lambda a:a.meters,default=None)
+        a=nearest(src.point,src.mode,destinations)
+        b=nearest(target.point,'walking',own) if target else None
+        if b is not None and (a is None or b.meters<a.meters):
+            return sources,replace(target,walk=target.walk+(b,),radius=max(target.radius,b.meters),recovered=True,air_fallback=True)
+        if a is not None:
+            changed=extend_roots(src,(a,))
+            if src.mode=='car':changed=replace(changed,free_radius=max(src.free_radius,a.meters))
+            return sources[:i]+(changed,)+sources[i+1:],target
+        return sources,target
+
     @traced('last_resort',lambda row:route_summary(row[2]))
     def _last_resort(self,sources,target,coverage,cancel,radius,*,deadline=inf,cost_views=None,blocked=frozenset(),seed_point=None):
         """Exhaust alternate directed entries on the loaded physical graph."""
@@ -347,6 +384,12 @@ class SearchEngine:
             result=None if island is not None else solve(self.network,sources,target,cancel=cancel,coverage=coverage,cost_views=cost_views,_failed_car=failed)
             if result is not None:break
             if monotonic()>=deadline:return sources,target,None
+            if island is not None:
+                ss,tt=self._join_components(sources,target,island,cancel)
+                if (ss,tt)!=(sources,target):
+                    sources,target=ss,tt
+                    event('recovery_stage',stage='component_join')
+                    continue
             changed=list(sources)
             if not attempt and cost_views is not None and any(s.mode=='car' for s in sources):
                 changed=list(self._reverse_traffic_recovery(sources,target,cost_views,blocked,failed,seed_point,cancel))
@@ -385,7 +428,7 @@ class SearchEngine:
                     a=last_walk(self.network,src.point,src.roots,cancel,guard=self.guard,coverage=coverage)
                     changed[i]=extend_roots(src,tuple(roots)+((a,) if a is not None else ()))
             new_target=target
-            if target and (isolated is None or isolated==len(sources)):
+            if target:
                 a=last_walk(self.network,target.point,target.walk,cancel,reverse=True,guard=self.guard,coverage=coverage)
                 if a is not None:new_target=replace(target,walk=target.walk+(a,),radius=max(target.radius,a.meters),recovered=True,air_fallback=True)
             if tuple(changed)==sources and new_target==target:break

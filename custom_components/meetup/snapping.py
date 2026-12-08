@@ -51,8 +51,8 @@ def _attachments(network,kind,guard,p,radius,cancel,nearest,allowed=None):
     return [Attachment(kind,*hit,0.) for hit in sorted(hits,key=snap_rank)]
 
 
-def safe_walk(network,guard,p,radius,cancel=None,*,nearest_only=False):
-    return _attachments(network,'walk',guard,p,radius,cancel,nearest_only)
+def safe_walk(network,guard,p,radius,cancel=None,*,nearest_only=False,allowed=None):
+    return _attachments(network,'walk',guard,p,radius,cancel,nearest_only,allowed)
 
 
 def safe_stops(network,guard,p,radius,cancel=None,*,nearest_only=False,allowed=None):
