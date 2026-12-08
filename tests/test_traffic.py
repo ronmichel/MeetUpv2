@@ -1253,7 +1253,7 @@ def test_long_zero_drive_fallback_recovers_outside_gps_radius(tmp_path,accuracy)
     from time import time
     key=point_tile((48.14,11.57));s,w,n,e=tile_bbox(key)
     a=destination(((s+n)/2,(w+e)/2),270,900.)
-    b=destination(a,90,100.);c=destination(a,0,200.);d=destination(c,90,1700.)
+    b=destination(a,90,160.);c=destination(a,0,200.);d=destination(c,90,1700.)
     raw=osm([a,b,c,d],[((1,2),{'oneway':'yes','maxspeed':'36'}),((3,4),{'oneway':'yes','maxspeed':'36'}),((2,4),{'maxspeed':'36'})])
     disk=TileDisk(tmp_path);disk.write(TileRecord(key,tuple(raw),time(),'test'))
     client=FakeClient((Feature((a,b),'residential',None,None,True),))
@@ -1263,3 +1263,34 @@ def test_long_zero_drive_fallback_recovers_outside_gps_radius(tmp_path,accuracy)
     assert result['route_available'] and result['traffic_gps_recovery_sources']==[0],result
     assert result['position_assumption_uncertain'] and not result['within_tolerance'],result
     assert result['travel_seconds']<300.,result
+
+
+@pytest.mark.parametrize('zoom',[12,13,14,15])
+def test_bulk_interior_matches_full_observation_without_tile_enumeration(zoom,monkeypatch):
+    from custom_components.meetup.tile_grid import tile_bbox,point_tile,destination
+    y,x=point_tile((48.14,11.57),zoom);s,w,n,e=tile_bbox((y,x),zoom)
+    a=((s+n)/2,(w+e)/2);b=destination(a,90.,80.)
+    net=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
+    m=Matcher(net,zoom);run=FakeRun()
+    key=(zoom,x,y);run.snapshot['vector',key]=(Feature((a,b),'residential',.5,18.,False),)
+    assert m.tiles(0)=={key}
+    expected=m.observe(0,run)
+    def forbidden(*args):raise AssertionError('interior match must not enumerate halo tiles')
+    monkeypatch.setattr(m,'tiles',forbidden)
+    assert m.bulk(run)[0]==expected
+
+
+@pytest.mark.parametrize('accuracy',[None,100.])
+def test_recovery_does_not_move_unknown_start_or_short_local_egress(accuracy):
+    from types import SimpleNamespace
+    from custom_components.meetup.traffic.scheduler import recover_blocked,TrafficSession
+    a,b,c,d=xy(0),xy(200),xy(0,200),xy(200,200)
+    n=compile_network(osm([a,b,c,d],[((1,2),{}),((3,4),{}),((2,4),{})]))
+    sources=(src(n,a,'car'),);target=prepare_target(n,ConnectorGuard(n),b,1.)
+    client=FakeClient(error='no_api_key');session=TrafficSession(client.begin())
+    traffic=SimpleNamespace(nominal=None,observations={})
+    assert not recover_blocked(n,sources,target,[True],[accuracy],500.,traffic,session,client)[1]
+    client=FakeClient((Feature((a,b),'residential',None,None,True),))
+    session=TrafficSession(client.begin())
+    traffic=SimpleNamespace(nominal=SimpleNamespace(routes=(SimpleNamespace(arcs=(),steps=(('walk',a,b,20.,None),)),)),observations={})
+    assert not recover_blocked(n,sources,target,[True],[accuracy],500.,traffic,session,client)[1]

@@ -278,18 +278,20 @@ class Matcher:
         if loaded:
             edges=_latitude_edges(self.zoom);N=1<<self.zoom
             boxes={k:tile_bbox((k[2],k[1]),self.zoom) for k in loaded}
-            south=min(b[0] for b in boxes.values());west=min(b[1] for b in boxes.values())
-            north=max(b[2] for b in boxes.values());east=max(b[3] for b in boxes.values())
+            south=-90. if any(k[2]==N-1 for k in loaded) else min(b[0] for b in boxes.values())
+            north=90. if any(k[2]==0 for k in loaded) else max(b[2] for b in boxes.values())
+            west=min(b[1] for b in boxes.values());east=max(b[3] for b in boxes.values())
+            scales={k:360/N*cos(radians(max(abs(b[0]),abs(b[2])))) for k,b in boxes.items()}
             for i,(lat,lon) in enumerate(zip(c.lat,c.lon)):
                 if cancel and i%4096==0:cancel()
-                if not south<=lat<=north and not (lat>north and any(k[2]==0 for k in loaded) or lat<south and any(k[2]==N-1 for k in loaded)):continue
+                if not south<=lat<=north:continue
                 if lon==180.:lon=-180.
                 if not west<=lon<=east:continue
                 y=max(0,min(N-1,bisect_right(edges,-lat)-1));xx=((lon+180)%360)/360*N;x=min(N-1,floor(xx))
                 k=(self.zoom,x,y)
                 if k not in boxes:continue
                 s,w,n,e=boxes[k]
-                clearance=R*radians(min(n-lat,lat-s,(xx-x)*360/N*cos(radians(max(abs(s),abs(n)))),(1-xx+x)*360/N*cos(radians(max(abs(s),abs(n))))))
+                scale=scales[k];clearance=R*radians(min(n-lat,lat-s,(xx-x)*scale,(1-xx+x)*scale))
                 nodes[i]=(k,clearance)
         result={}
         for a in hits:
