@@ -1,21 +1,7 @@
-name: Exact routing replay
+name: Rolling exact replay validation
 on:
   push:
-    branches: ['test/**']
-  workflow_run:
-    workflows: ['Random Oberbayern PBF routing']
-    types: [completed]
-    branches: [main, 'test/**']
-  workflow_dispatch:
-    inputs:
-      source_run:
-        description: Previous PBF run ID (empty = rolling latest eight failed cases)
-        required: false
-        type: string
-      case_artifact:
-        description: Optional previous PBF case artifact name, e.g. pbf-3-15-0
-        required: false
-        type: string
+    branches: ['replay/v092-rolling-check-2']
 permissions:
   contents: read
   actions: read
@@ -65,7 +51,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: bf76723f139104b6454e8d025fd6327559176d9b
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.13'
