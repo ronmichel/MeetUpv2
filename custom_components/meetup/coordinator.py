@@ -83,7 +83,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         if pool:
                             with pool.budget.lock:pool.state_path.unlink(missing_ok=True)
                         if self._engine.client:
-                            with self._engine.client.lock:self._engine.client.cache.clear()
+                            self._engine.client.clear_cache()
             await self.hass.async_add_executor_job(purge)
         await self.async_request_refresh()
     def _build(self):

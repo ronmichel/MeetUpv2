@@ -8,7 +8,7 @@ from functools import lru_cache
 from ..csr_graph import ROADS,row
 from ..tile_grid import R,point_tile,tile_bbox,interpolate,distance,project
 
-KNOWN={'vector','vector_fallback','unmonitored','raster_green'}
+KNOWN={'vector','vector_fallback','vector_carried','unmonitored','raster_green'}
 
 @dataclass(frozen=True,slots=True)
 class Observation:
@@ -242,16 +242,29 @@ class Matcher:
                         return True
         return False
 
+    def road_key(self,a):
+        c=self.network.car
+        # A rate is relative to the model's base time, so don't share it
+        # across incompatible speed models even for identical geometry.
+        return c.edge_way[c.arc_edge[a]],c.point(c.arc_u[a]),c.point(c.arc_v[a]),c.arc_base_time[a]
+
     def bulk(self,run,cancel=None):
         """All vector features plus fully covered free-flow arcs before solving."""
         loaded={k for kind,k in run.snapshot if kind=='vector'}
-        if not loaded:return Evidence()
+        history=getattr(run,'history',{}) if self.strategy!='raster' else {}
+        if not loaded and not history:return Evidence()
         c=self.network.car;hits=set()
         for k in sorted(loaded):hits.update(self._index(k,run.get('vector',k),run,cancel)[1].rows)
+        if history:
+            ways={k[0] for k in history}
+            for a,e in enumerate(c.arc_edge):
+                if cancel and a%4096==0:cancel()
+                if c.edge_way[e] in ways and self.road_key(a) in history:hits.add(a)
         result={}
         for a in hits:
             if cancel:cancel()
             result[a]=self.observe(a,run)
+        if not loaded:return Evidence(result)
         # Fast conservative interior test for short arcs. At seams use the
         # exact same halo tile set as the feature matcher.
         edges=_latitude_edges(self.zoom);N=1<<self.zoom;nodes=[];boxes={};covered=bytearray(len(c.arc_u))
@@ -272,11 +285,17 @@ class Matcher:
 
     def observe(self,arc,run):
         required=sorted(self.tiles(arc));payload=[run.get('vector',k) for k in required];full=all(p is not None for p in payload)
-        if not any(p is not None for p in payload):
-            if self.strategy=='raster':return raster_estimate(self.network,arc,run,self.zoom)
-            return green_observation(self.network,arc,run,self.zoom) or Observation('unknown')
+        if self.strategy=='raster':return raster_estimate(self.network,arc,run,self.zoom)
         hits={hit for k,f in zip(required,payload) if f is not None for hit in self._index(k,f,run)[1].rows.get(arc,())}
-        if not hits:return _FREE if full else Observation('unknown')
+        if not hits:
+            history=getattr(run,'history',{})
+            carried=history.get(self.road_key(arc)) if history else None
+            if carried:
+                return Observation('vector_carried' if full else 'unknown',1.,1.,1. if full else inf,
+                                   tuple((l,r,rate if full else 1.,rate,rate if full else inf) for l,r,rate in carried))
+            if full:return _FREE
+            if not any(p is not None for p in payload):return green_observation(self.network,arc,run,self.zoom) or Observation('unknown')
+            return Observation('unknown')
         cuts=sorted({0.,1.}|{x for l,r,*_ in hits for x in (l,r)});pieces=[];has_gap=False;uncertain=False;exact=False
         ambiguous_closure=any(closed and amb for _,_,_,amb,closed in hits)
         for l,r in zip(cuts,cuts[1:]):
@@ -288,6 +307,11 @@ class Matcher:
             hi=max([nom]+[inf if rate is None else rate for rate in possible]) if full else inf
             if (nom,hi)!=(1.,1. if full else inf):pieces.append((l,r,nom,nom,hi))
         state='partial_vector' if not full or uncertain and exact else 'ambiguous' if uncertain else 'vector_fallback' if has_gap else 'vector'
+        remember=getattr(run,'remember_road',None)
+        if remember:
+            if any(nom==inf for _,_,_,nom,_ in pieces):remember(self.road_key(arc),(),required)
+            elif full and not uncertain and exact:
+                remember(self.road_key(arc),tuple((l,r,nom) for l,r,_,nom,_ in pieces if 1.<nom<inf),required)
         return Observation(state,1.,1.,1. if full else inf,tuple(pieces),ambiguous_closure)
 
 

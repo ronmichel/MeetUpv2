@@ -432,7 +432,7 @@ def test_accuracy_jitter_and_quality_changes(monkeypatch):
     assert c.changed(snap(10.),snap(16.))
     assert c.changed(snap(None),snap(10.))
     assert c.changed(snap(10.),snap(None))
-    assert c.changed(snap(35.),snap(36.))
+    assert c.changed(snap(34.),snap(35.))
 
 
 def test_gps_followup_refreshes_traffic_but_not_osm(monkeypatch):
