@@ -199,3 +199,32 @@ def test_proof_without_traffic_lower_keeps_geographic_frontier(monkeypatch):
     monkeypatch.setattr(bounds,'open_interior_lower',forbidden);monkeypatch.setattr(bounds,'closed_walk_lower',forbidden)
     data=bounds.proof(network,index,sources,None,result,coverage,(10.,10.),10.,continuous=False)
     assert data['snap_covered'] and data['frontier_scores'] and not data['graph_outside_complete']
+
+
+def test_component_rejection_matches_solver_on_random_mixed_graphs():
+    import random
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.search import SearchEngine
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.connector import ConnectorGuard
+    from custom_components.meetup.zone_approach import prepare_target
+    from custom_components.meetup.solver import solve
+    from custom_components.meetup.tile_grid import Coverage,point_tile
+    from test_core import xy,osm,src
+    rng=random.Random(901)
+    rejected=valid=0
+    for _ in range(32):
+        points=[xy(0),xy(100),xy(200),xy(0,200),xy(100,200),xy(200,200)]
+        ways=[((1,2,3),{'oneway':rng.choice(('yes','no'))}),((4,5,6),{'oneway':rng.choice(('yes','no'))})]
+        if rng.randrange(2):ways.append(((2,5),{'highway':rng.choice(('footway','residential'))}))
+        n=compile_network(osm(points,ways));engine=SearchEngine(None,None);engine.network=n
+        coverage=Coverage(frozenset(point_tile(p) for p in points));engine.open_index=OpenIndex.build(n,coverage)
+        modes=tuple(rng.choice(('walking','car','taxi')) for _ in range(rng.randrange(2,5)))
+        sources=tuple(src(n,rng.choice(points),mode) for mode in modes)
+        for target in (None,prepare_target(n,ConnectorGuard(n),rng.choice(points),10.,taxi='taxi' in modes)):
+            island=engine._isolated_walk(sources,target,coverage,None,10.)
+            result=solve(n,sources,target)
+            rejected+=island is not None
+            valid+=result is not None
+            assert island is None or result is None,(modes,target,island[0] if island else None)
+    assert rejected and valid
