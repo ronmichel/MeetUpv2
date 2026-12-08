@@ -254,7 +254,7 @@ class Matcher:
         loaded={k for kind,k in run.snapshot if kind=='vector'}
         history=getattr(run,'history',{}) if self.strategy!='raster' else {}
         # Hybrid observations can fall back to raster when vectors are missing.
-        key=({k:v for k,v in run.snapshot.items() if k[0]=='vector' or self.strategy!='vector'},history)
+        key=({k:v for k,v in run.snapshot.items() if k[0]=='vector' or self.strategy!='vector'},dict(history))
         cached=getattr(self,'_bulk',None)
         if cached is not None and cached[0]==key:return cached[1].copy()
         if not loaded and not history:return Evidence()

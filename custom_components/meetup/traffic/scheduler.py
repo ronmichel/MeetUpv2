@@ -165,7 +165,6 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
     previous=old_memo[0] if old_memo is not None and key[-2:]==memo_key[-2:] else ()
     if key!=memo_key:
         witnesses={};network._traffic_memo=(memo_key,witnesses)
-    memo=witnesses.get('complete')
     uv=None
     def route(costs,role=None,**kwargs):
         # A previous exact optimum survives a finite monotone cost
@@ -209,23 +208,22 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
     def can_fetch():
         return not cache_only and (not session.failure or session.failure=='request_budget' and strategy in ('hybrid','raster_first')) and run.requests<max_requests and (saved is None or optional_remaining()>0)
     def solve_views():
-        nonlocal memo,reason,pending_fetch,uv
-        pending_fetch={}
+        nonlocal reason,pending_fetch,uv
+        pending_fetch={};memo=witnesses.get('complete')
         if memo is not None and memo[0]==observations and (strategy=='vector' or all(observations.get(a) is not None for a in arcs_of(memo[1][1]))):
             uv=memo[2];record('traffic_solve_cache_hit');checkpoint(memo[1][1],memo[1][3]);return memo[1]
-        witnesses.pop('complete',None);memo=None
+        witnesses.pop('complete',None)
         while True:
             nv=views('nominal')
-            same=all(o.lo==o.nominal and all(l==n for _,_,l,n,_ in o.pieces) for o in observations.values())
-            lv=nv if same else views('lower')
+            lv=nv if all(o.lo==o.nominal and all(l==n for _,_,l,n,_ in o.pieces) for o in observations.values()) else views('lower')
+            same=lv is nv
             # When costs only increase, a static lower remains valid. Strict
             # Car parking selection additionally requires an unchanged domain.
             monotone=static.group_lower is None
             if strict_fixed:
                 monotone=monotone and all(v is None or finite_domain(v) for v in nv)
-            lo=static if static.group_lower is None and static_usable(lv) else None
-            nom=lo if lo is not None and same else static if static_usable(nv) else route(nv,group_tolerance=0. if same and not monotone else tolerance)
-            if lo is None and nom is not None and nom.group_lower is None and same:lo=nom
+            nom=static if static_usable(nv) else route(nv,group_tolerance=0. if same and not monotone else tolerance)
+            lo=nom if same and nom is not None and nom.group_lower is None else static if not same and static.group_lower is None and static_usable(lv) else None
             if strategy=='vector':break
             unseen={a for a in arcs_of(nom) if observations.get(a) is None}
             if not unseen:break
@@ -251,10 +249,8 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
             else:
                 # A fully verified nominal optimum is also an upper optimum if
                 # every used arc has identical pessimistic cost.
-                verified=verified_route(network,nom,nv,uv) and not zero_stop(nom)
-                if verified:up=nom
+                if not zero_stop(nom) and (verified_route(network,nom,nv,uv) or same_costs(nv,uv)):up=nom
                 elif lo is not None and same_costs(lv,uv) and not zero_stop(lo):up=lo
-                elif same_costs(nv,uv) and not zero_stop(nom):up=nom
                 elif static_usable(uv):up=static
                 elif target is None:
                     # A verified route beyond nominal optimum + tolerance cannot
@@ -358,7 +354,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
             nominal=upper;incomplete=False;reason='local_within_tolerance'
     if reason=='local_within_tolerance' and (not nominal or not upper or not lower or incomplete or upper.seconds-lower.seconds>tolerance+1e-8):
         reason='unobserved_or_ambiguous_path'
-    if memo is not None and len(memo[0])>20000:witnesses.pop('complete',None)
+    if len(observations)>20000:witnesses.pop('complete',None)
     if active():
         from collections import Counter
         used=arcs_of(nominal);states=Counter(o.state if o else 'unknown' for o in map(observations.get,used))

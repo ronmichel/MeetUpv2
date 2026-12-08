@@ -211,7 +211,7 @@ class SearchEngine:
             target=self.target_memo[1]
             if active():event('snap_target',slot=anchor,**snap_summary(target))
         solve_key=(sources,target,tolerance,self.network.max_speed_mps)
-        if self.static_memo and len(self.static_memo)>3 and self.static_memo[3]==solve_key:
+        if self.static_memo and self.static_memo[3]==solve_key:
             self.static_memo=(key,self.static_memo[1],None,solve_key)
             event('static_cache_hit');return self.static_memo[1]
         failed={};isolated=None
@@ -225,10 +225,9 @@ class SearchEngine:
             return solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance,proof_index=self.open_index,
                          _failed_car=failed if target or any(s.mode=='car' for s in sources) else None)
         result=route()
-        if result is not None:
-            row=(sources,target,result);self.static_memo=(key,row,None,solve_key);return row
-        if can_expand and isolated is not None and not isolated[2]:
-            row=(sources,target,None);self.static_memo=(key,row,isolated);return row
+        normal=result is not None
+        if not normal and can_expand and isolated is not None and not isolated[2]:
+            row=(sources,target,None);self.static_memo=(key,row,isolated,None);return row
         if result is None:
             # Add independent roots rather than replace them in a joint
             # branch ledger. A sealed normal component remains admissible.
@@ -266,7 +265,7 @@ class SearchEngine:
                 sources=tuple(changed);target=new_target
                 if active():event('recovery_stage',stage=stage,sources=[snap_summary(x) for x in sources],target=snap_summary(target) if target else None)
                 result=route()
-        row=(sources,target,result);self.static_memo=(key,row,isolated);return row
+        row=(sources,target,result);self.static_memo=(key,row,isolated,solve_key if normal else None);return row
     def _reverse_traffic_recovery(self,sources,target,views,blocked,failed,seed_point,cancel):
         """One directed reachability pass per cost domain; solve validates any added roots."""
         n=self.network;c=n.car;changed=list(sources)
@@ -628,7 +627,7 @@ class SearchEngine:
                 saved_routes.clear()
                 for entry in entries:
                     updated=current(entry,snapshot)
-                    if entry is published:published=updated
+                    if published is not None and entry[0] is published[0] and entry[1:3]==published[1:3] and entry[7] is published[7] and entry[9]==published[9]:published=updated
                     if updated is None:continue
                     key=rank(updated)[0]
                     other=saved_routes.get(key)
@@ -756,7 +755,7 @@ class SearchEngine:
                     if session is not None:meta=dict(fallback_meta,**snap_metadata(self.network,self.open_index,sources,target,result,coverage,tuple(domains[i] for i in mobile)))
                     else:
                         meta=fallback_meta.copy();remember(None,sources,target,recovered_traffic)
-                        proof_key=(self.static_memo[0],tuple(domains[i] for i in mobile),sources,target)
+                        proof_key=(tolerance,tuple(domains[i] for i in mobile),sources,target,result)
                         if self.proof_memo is None or self.proof_memo[0]!=proof_key:
                             self.proof_memo=(proof_key,proof(self.network,self.open_index,sources,target,result,coverage,proof_key[1],tolerance,cancel))
                         meta=dict(self.proof_memo[1]);remember(None,sources,target,recovered_traffic)
