@@ -395,14 +395,17 @@ def test_progressive_coordinator_followup_reaches_certificate(monkeypatch):
     snap=((Position(xy(0),'walking',1.4,0.),Position(xy(100),'walking',1.4,0.)),(False,False))
     c._last_input=None;c._generation=0;c._closed=False;c.slots=('a','b');c.count=2;c._engine_lock=RLock()
     c.settings={'log_first_route_seconds':0,'log_optimal_route_seconds':0};c.data=None;c.snapshot=lambda:snap
-    updates=[];calls=[]
-    def publish(data):c.data=data;updates.append(data)
+    from threading import Event
+    updates=[];calls=[];ack=Event()
+    def publish(data):c.data=data;updates.append(data);ack.set()
     c.async_set_updated_data=publish
     def calculate(*args,**kw):
         calls.append(1)
         if len(calls)==1:
             for eta in (100.,80.):
+                ack.clear()
                 kw['on_progress'](dict(status='estimate',route_available=True,search_pending=True,travel_seconds=eta,individual_seconds=[eta,eta]))
+                assert ack.wait(2.),'preview was not delivered on the HA event loop'
             return dict(status='estimate',route_available=True,search_pending=True,travel_seconds=80.,individual_seconds=[80.,80.],graph_evidence='a')
         return dict(status='optimal_model',route_available=True,search_pending=False,within_tolerance=True,travel_seconds=70.,individual_seconds=[70.,70.],graph_evidence='b')
     c._engine=SimpleNamespace(calculate=calculate)
