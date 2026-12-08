@@ -327,3 +327,28 @@ def test_last_resort_connects_four_disjoint_walkers():
     assert result is not None
     assert any(s.position_assumption_uncertain for s in ss)
     assert all(a.seconds==pytest.approx(a.meters/s.walking_mps) for s in ss for a in s.roots)
+
+
+def test_last_resort_resumes_incomplete_memo_without_restarting(monkeypatch):
+    from custom_components.meetup import search
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.tile_grid import Coverage,point_tile
+    from custom_components.meetup.snapping import extend_roots
+    from test_core import xy,osm,src
+    points=[xy(x,y) for y in range(10) for x in (0,100)]
+    net=compile_network(osm(points,[((i,i+1),{}) for i in range(1,20,2)]))
+    engine=search.SearchEngine(None,None);engine.network=net
+    coverage=Coverage(frozenset(point_tile(p) for p in points));engine.open_index=OpenIndex.build(net,coverage)
+    sources=(src(net,points[0],'walking'),src(net,points[-1],'walking'))
+    roots=[src(net,points[i],'walking').roots[0] for i in range(2,20,2)]
+    calls=[]
+    def join(ss,target,island,cancel):
+        calls.append(len(ss[0].roots))
+        return (extend_roots(ss[0],(roots[len(ss[0].roots)-1],)),ss[1]),target
+    monkeypatch.setattr(engine,'_join_components',join)
+    first=engine._last_resort(sources,None,coverage,None,1.)
+    assert first[2] is None and engine.resort_memo[2] and len(first[0][0].roots)==9
+    second=engine._last_resort(sources,None,coverage,None,1.)
+    assert second[2] is not None and not engine.resort_memo[2]
+    assert calls==list(range(1,10))
