@@ -127,7 +127,7 @@ class SearchEngine:
         n=self.network
         if not n.clean:return None
         graphs={'walk':n.walk,'car':n.car}
-        groups=[s.roots for s in sources]+([target.attachments] if target else [])
+        groups=[s.roots for s in sources]+([target.walk if all(s.mode=='walking' for s in sources) else target.attachments] if target else [])
         entries=[{(a.graph,v) for a in roots for v in graphs[a.graph].endpoints(a.edge)} for roots in groups]
         if len(entries)<2 or not all(entries):return None
         mixed=any(s.mode!='walking' for s in sources) and (target is not None or any(s.mode!='car' for s in sources))
@@ -160,6 +160,8 @@ class SearchEngine:
         if target is not None:
             # Independent arrivals may legitimately use different target cuts.
             separated=[i for i,ids in enumerate(components[:-1]) if not ids & components[-1]]
+        elif kinds==('car',):
+            separated=[i for i,ids in enumerate(components) if any(not ids & other for j,other in enumerate(components) if i!=j)]
         else:
             counts={k:sum(k in group for group in components) for group in components for k in group}
             common=max(counts,key=lambda k:(counts[k],-k))
@@ -364,7 +366,7 @@ class SearchEngine:
             return min(roots,key=lambda a:a.meters,default=None)
         a=nearest(src.point,src.mode,destinations)
         b=nearest(target.point,'walking',own) if target else None
-        if b is not None and (a is None or b.meters<a.meters):
+        if b is not None and (a is None or b.meters+SAFETY<a.meters):
             return sources,replace(target,walk=target.walk+(b,),radius=max(target.radius,b.meters),recovered=True,air_fallback=True)
         if a is not None:
             changed=extend_roots(src,(a,))
