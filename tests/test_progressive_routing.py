@@ -11,6 +11,8 @@ def test_complete_traffic_witness_precedes_faster_incomplete():
     assert _witness_rank(SimpleNamespace(seconds=843),complete)<_witness_rank(SimpleNamespace(seconds=674),incomplete)
     assert _witness_rank(SimpleNamespace(seconds=600),complete)<_witness_rank(SimpleNamespace(seconds=843),complete)
     assert _witness_rank(None,None)>_witness_rank(SimpleNamespace(seconds=843),incomplete)
+    uncertain=(SimpleNamespace(position_assumption_uncertain=True),)
+    assert _witness_rank(SimpleNamespace(seconds=843),complete)<_witness_rank(SimpleNamespace(seconds=600),complete,uncertain)
 
 
 def test_network_error_codes_do_not_leak_details():

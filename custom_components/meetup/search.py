@@ -65,8 +65,9 @@ def _retry_car(network,src,radius,wide,seen,cancel,*,previous=None,last=False,co
     return replace(extend_roots(src,alt.roots),free_radius=max(src.free_radius,alt.free_radius))
 
 
-def _witness_rank(result,traffic):
-    return (bool(traffic and traffic.incomplete),result.seconds) if result is not None else (True,inf)
+def _witness_rank(result,traffic,sources=(),target=None,recovered=()):
+    uncertain=bool(recovered or target and target.air_fallback or any(s.position_assumption_uncertain for s in sources))
+    return (bool(traffic and traffic.incomplete),uncertain,result.seconds) if result is not None else (True,True,inf)
 
 
 def _incomplete_proof(meta):
@@ -564,26 +565,41 @@ class SearchEngine:
         failed_traffic=None;traffic_expansions=0
         fallback_meta=dict(within_tolerance=False,conditional_map_within_tolerance=False,proof_scope='physical_lower_only',conditional_lower_seconds=0.)
         last_progress=None
+        def rank(row):return _witness_rank(row[0],row[4],row[1],row[2],row[6])
+        def refresh_saved():
+            snapshot=frozenset(session.run.snapshot) if session else None
+            for key,entry in tuple(saved_routes.items()):
+                if saved_routes.get(key) is not entry:continue
+                old,ss,tt,mm,tr,vv,rr,net,records,pinned=entry
+                if net is self.network and pinned==snapshot:continue
+                del saved_routes[key]
+                if not _witness_current(net,self.network,old,records,self._compiled_records):continue
+                if session:
+                    tr=revalidate_witness(self.network,ss,tt,enabled,tr,session,self.client,pinned,external_cancel)
+                    if tr is None:continue
+                    old,vv=tr.nominal,tr.nominal_views
+                entry=(old,ss,tt,_incomplete_proof(mm),tr,vv,rr,self.network,self._compiled_records,snapshot)
+                key=rank(entry)[0]
+                other=saved_routes.get(key)
+                if other is None or rank(entry)<rank(other):saved_routes[key]=entry
+            return snapshot
         def remember(checkpoint=None):
             nonlocal connected,last_progress
             candidate=result if checkpoint is None else checkpoint.nominal
-            snapshot=frozenset(session.run.snapshot) if session else None
+            snapshot=refresh_saved()
             tr=checkpoint or traffic
-            incomplete=bool(tr and tr.incomplete)
-            best_route=saved_routes.get(incomplete)
+            entry=(candidate,sources,target,dict(meta if checkpoint is None else fallback_meta),tr,
+                   views if checkpoint is None else tr.nominal_views,recovered_traffic,self.network,self._compiled_records,snapshot)
+            incomplete=rank(entry)[0];best_route=saved_routes.get(incomplete)
             if not connected:mark_route(candidate,tiles=len(self.records))
             connected=True
-            if (best_route is None or candidate.seconds<=best_route[0].seconds
-                    or not _witness_current(best_route[7],self.network,best_route[0],best_route[8],self._compiled_records)
-                    or best_route[9]!=snapshot):
-                saved_routes[incomplete]=(candidate,sources,target,dict(meta if checkpoint is None else fallback_meta),
-                            tr,views if checkpoint is None else tr.nominal_views,
-                            recovered_traffic,self.network,self._compiled_records,snapshot)
+            if best_route is None or rank(entry)<=rank(best_route):
+                saved_routes[incomplete]=entry
                 if on_progress is not None:
-                    now=monotonic();rank=_witness_rank(candidate,tr)
+                    now=monotonic();quality=rank(entry)
                     # New evidence can reprice/invalidate a previous estimate.
                     # Never advertise a certificate before the proof finishes.
-                    if last_progress is None or now-last_progress[0]>=1. and (rank<last_progress[1] or snapshot!=last_progress[2]):
+                    if last_progress is None or now-last_progress[0]>=1. and (quality<last_progress[1] or snapshot!=last_progress[2]):
                         preview_traffic=replace(tr,lower=None,upper=None) if tr else None
                         if preview_traffic is None and any(enabled):
                             preview_traffic=SimpleNamespace(nominal=candidate,lower=None,upper=None,incomplete=True,reason='no_api_key',requests=0)
@@ -594,7 +610,7 @@ class SearchEngine:
                                        near_groups=list(self.near_groups),loaded_tiles=len(self.records),target_air_fallback=bool(target and target.air_fallback),
                                        snap_recovered=[i for i,x in zip(mobile,sources) if x.recovered],traffic_gps_recovery_sources=list(recovered_traffic),
                                        traffic_gps_recovery_assumed=bool(recovered_traffic),traffic_model_within_tolerance=False)
-                        last_progress=now,rank,snapshot
+                        last_progress=now,quality,snapshot
                         on_progress(preview)
         def update_domains():
             for i,src in zip(mobile,sources):
@@ -609,18 +625,10 @@ class SearchEngine:
             return True
         def restore_saved():
             nonlocal result,sources,target,traffic,views,recovered_traffic,meta,retained,pending,reason
-            best=None;rank=_witness_rank(result,traffic)
-            for old,ss,tt,mm,tr,vv,rr,net,records,snapshot in saved_routes.values():
-                if not _witness_current(net,self.network,old,records,self._compiled_records):continue
-                if session and (net is not self.network or snapshot!=frozenset(session.run.snapshot)):
-                    tr=revalidate_witness(self.network,ss,tt,enabled,tr,session,self.client,snapshot,external_cancel)
-                    if tr is None:continue
-                    old,vv=tr.nominal,tr.nominal_views
-                quality=_witness_rank(old,tr)
-                if quality[0]<rank[0] or quality[0]==rank[0] and quality[1]<rank[1]-1e-8:
-                    best=old,ss,tt,mm,tr,vv,rr;rank=quality
-            if best is not None:
-                result,sources,target,mm,traffic,views,recovered_traffic=best
+            refresh_saved()
+            best=min(saved_routes.values(),key=rank,default=None)
+            if best is not None and rank(best)<_witness_rank(result,traffic,sources,target,recovered_traffic):
+                result,sources,target,mm,traffic,views,recovered_traffic=best[:7]
                 meta=_incomplete_proof(mm);retained=True;pending=pending and not optional_stop;reason=reason or 'retained_route'
                 saved_routes.clear()
                 event('best_route_retained',seconds=result.seconds,reason=reason)
