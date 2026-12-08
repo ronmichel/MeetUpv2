@@ -201,6 +201,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         if saved is not None and saved[0] is nom and saved[1]==len(run.snapshot):return
         saved=(nom,len(run.snapshot))
         witnesses['checkpoint']=nom
+        matcher.record_history(arcs_of(nom,static),observations,run)
         incomplete=any(f and not v.complete(evidence(src,r)) for f,src,v,r in zip(flags,sources,nv,nom.routes))
         if on_validated:on_validated(TrafficResult(nom,None,None,observations.copy(),nv,incomplete,'time_limit',run.requests))
         if active():record('validated_traffic_route',seconds=nom.seconds,requests=run.requests,incomplete=incomplete)
@@ -348,6 +349,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
             nominal=upper;incomplete=False;reason='local_within_tolerance'
     if reason=='local_within_tolerance' and (not nominal or not upper or not lower or incomplete or upper.seconds-lower.seconds>tolerance+1e-8):
         reason='unobserved_or_ambiguous_path'
+    if saved is None or saved[0] is not nominal or saved[1]!=len(run.snapshot):matcher.record_history(arcs_of(nominal,static),observations,run)
     if len(observations)>20000:witnesses.pop('complete',None)
     if active():
         from collections import Counter

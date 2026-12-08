@@ -330,12 +330,19 @@ class Matcher:
             hi=max([nom]+[inf if rate is None else rate for rate in possible]) if full else inf
             if (nom,hi)!=(1.,1. if full else inf):pieces.append((l,r,nom,nom,hi))
         state='partial_vector' if not full or uncertain and exact else 'ambiguous' if uncertain else 'vector_fallback' if has_gap else 'vector'
-        remember=getattr(run,'remember_road',None)
-        if remember and self.strategy!='raster':
-            if any(nom==inf for _,_,_,nom,_ in pieces):remember(self.road_key(arc),(),required)
-            elif full and not uncertain and exact:
-                remember(self.road_key(arc),tuple((l,r,nom) for l,r,_,nom,_ in pieces if 1.<nom<inf),required)
         return Observation(state,1.,1.,1. if full else inf,tuple(pieces),ambiguous_closure)
+
+    def record_history(self,arcs,observations,run):
+        remember=getattr(run,'remember_road',None)
+        if remember is None or self.strategy=='raster':return
+        for a in arcs:
+            o=observations.get(a)
+            if o is None:continue
+            if o.state=='closed' or o.nominal==inf or any(n==inf for _,_,_,n,_ in o.pieces):pieces=()
+            elif o.state in ('vector','vector_fallback'):
+                pieces=tuple((l,r,n) for l,r,_,n,_ in o.pieces if 1.<n<inf)
+            else:continue
+            remember(self.road_key(a),pieces,self.tiles(a))
 
 
 def _pixel(point,tile,size):

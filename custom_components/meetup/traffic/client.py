@@ -48,6 +48,7 @@ class Run:
         # Only actual vector measurements, never carried data or repeated
         # matching, can extend the five-minute lifetime.
         account=self._account
+        if not pieces and key not in account.road_history:return
         with account.lock:
             entries=[(k,self.snapshot['vector',k]) for k in tiles if ('vector',k) in self.snapshot]
             if not entries or any(account.cache.get(('vector',k)) is not tile for k,tile in entries):return

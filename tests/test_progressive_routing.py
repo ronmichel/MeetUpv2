@@ -176,8 +176,7 @@ def test_checkpoint_reprices_old_witness_before_replacement(tmp_path,monkeypatch
         session.run.snapshot['vector',(13,0,0)]=()
         session.on_evidence()
         assert repricings==[60.]  # published and saved wrappers share the repricing
-        if repriced is None:assert previews[-1]['route_available'] is False
-        else:assert previews[-1]['route_available'] is True
+        assert all(p['route_available'] for p in previews)  # no transient unavailable publication
         new=replace(old,nominal=eta(static,70.),incomplete=not new_complete)
         on_validated(new)
         raise search._SearchTimeout()
@@ -187,7 +186,7 @@ def test_checkpoint_reprices_old_witness_before_replacement(tmp_path,monkeypatch
         return None if repriced is None else replace(traffic,nominal=eta(traffic.nominal,repriced))
     monkeypatch.setattr(search,'evaluate',evaluate);monkeypatch.setattr(search,'revalidate_witness',revalidate)
     previews=[]
-    out=engine.calculate((Position(a,'car',1.4,0.),Position(b,'stationary',1.4,0.)),(True,False),radius=10.,max_extensions=0,on_progress=previews.append)
+    out=engine.calculate((Position(a,'car',1.4,0.),Position(b,'stationary',1.4,0.)),(True,False),radius=10.,max_extensions=0,traffic_cache_only=True,on_progress=previews.append)
     assert previews[0]['route_available']
     assert out['route_available'] and out['travel_seconds']==pytest.approx(expected)
     assert not out['within_tolerance']

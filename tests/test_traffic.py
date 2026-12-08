@@ -1077,9 +1077,11 @@ def test_holdover_pins_slowdown_after_http_expiry_and_missing_segments(holdover_
     initial=load((Feature((a,b),'residential',.5,18.,False),))
     measured=matcher.observe(0,initial)
     assert measured.known and TrafficCostView(network.car,{0:measured}).cost(0)==pytest.approx(20.)
+    assert not client.account.road_history
+    matcher.record_history({0},{0:measured},initial)
     assert client.account.road_history[key][1]==400.
     clock[0]=155.
-    matcher.observe(0,client.begin())
+    run=client.begin();matcher.record_history({0},{0:matcher.observe(0,run)},run)
     assert client.account.road_history[key][1]==400.  # repeated matching cannot prolong TTL
     clock[0]=161.
     missing=client.begin();assert not missing.snapshot and key in missing.history
@@ -1110,13 +1112,14 @@ def test_explicit_free_or_closure_clears_holdover(holdover_client,closed):
         client.cache.update({('vector',k):tc.Tile(features,clock[0]+60.,clock[0]) for k in keys})
         return client.begin()
     old=load((Feature((a,b),'residential',.5,18.,False),))
-    matcher.observe(0,old);assert key in client.account.road_history
+    matcher.record_history({0},{0:matcher.observe(0,old)},old);assert key in client.account.road_history
     clock[0]+=61.
     current=load((Feature((a,b),'residential',1.,36.,closed),))
     obs=matcher.observe(0,current)
     assert TrafficCostView(network.car,{0:obs}).cost(0)==pytest.approx(inf if closed else 10.)
+    matcher.record_history({0},{0:obs},current)
     assert key not in client.account.road_history
-    matcher.observe(0,old)  # superseded pinned payload cannot resurrect history
+    matcher.record_history({0},{0:matcher.observe(0,old)},old)  # superseded pinned payload cannot resurrect history
     assert key not in client.account.road_history
     clock[0]+=61.
     missing=client.begin();assert key not in missing.history
@@ -1130,7 +1133,7 @@ def test_holdover_is_directional_bounded_and_clearable(holdover_client):
     matcher=Matcher(network)
     keys=matcher.tiles(0)|matcher.tiles(1)
     client.cache.update({('vector',k):tc.Tile((Feature((a,b),'residential',.5,18.,False),),160.,100.) for k in keys})
-    run=client.begin();matcher.observe(0,run);matcher.observe(1,run)
+    run=client.begin();matcher.record_history({0,1},{a:matcher.observe(a,run) for a in (0,1)},run)
     assert len(client.account.road_history)==1
     old_key=next(iter(client.account.road_history))
     for i in range(4096):run.remember_road(('fixture',i),((0.,1.,2.),),keys)
@@ -1189,7 +1192,7 @@ def test_ambiguous_measurements_do_not_create_holdover(holdover_client):
     matcher=Matcher(network)
     keys=matcher.tiles(0)|matcher.tiles(1)
     client.cache.update({('vector',k):tc.Tile((Feature((a,b),'residential',.5,18.,False),),160.,100.) for k in keys})
-    run=client.begin();obs=matcher.bulk(run)
+    run=client.begin();obs=matcher.bulk(run);matcher.record_history(set(obs),obs,run)
     assert any(o.state in ('ambiguous','partial_vector') for o in obs.values())
     assert not client.account.road_history
 
@@ -1199,7 +1202,7 @@ def test_holdover_does_not_cross_incompatible_speed_models(holdover_client):
     a,b=xy(0),xy(100);raw=osm([a,b],[((1,2),{'highway':'motorway','oneway':'yes','maxspeed':'none'})])
     first=Matcher(compile_network(raw,max_speed_mps=160./3.6))
     client.cache.update({('vector',k):tc.Tile((Feature((a,b),'motorway',.5,80.,False),),160.,100.) for k in first.tiles(0)})
-    first.observe(0,client.begin())
+    run=client.begin();first.record_history({0},{0:first.observe(0,run)},run)
     assert client.account.road_history
     clock[0]+=61.
     other=Matcher(compile_network(raw,max_speed_mps=100./3.6))
@@ -1294,3 +1297,18 @@ def test_recovery_does_not_move_unknown_start_or_short_local_egress(accuracy):
     session=TrafficSession(client.begin())
     traffic=SimpleNamespace(nominal=SimpleNamespace(routes=(SimpleNamespace(arcs=(),steps=(('walk',a,b,20.,None),)),)),observations={})
     assert not recover_blocked(n,sources,target,[True],[accuracy],500.,traffic,session,client)[1]
+
+
+def test_route_history_excludes_thousands_of_unrelated_slow_arcs(holdover_client):
+    client,clock,tc=holdover_client
+    # More distinct directed segments than the account's entire LRU.
+    points=[xy(i*0.1) for i in range(5002)]
+    n=compile_network(osm(points,[(tuple(range(1,5003)),{'oneway':'yes','maxspeed':'36'})]))
+    m=Matcher(n);keys=m.tiles(0)
+    client.cache.update({('vector',k):tc.Tile((),160.,100.) for k in keys})
+    run=client.begin();slow=Observation('vector',1.,1.,1.,((0.,1.,2.,2.,2.),))
+    observations={a:slow for a in range(len(n.car.arc_u))}
+    assert len(observations)>5000
+    m.record_history({0},observations,run)
+    assert list(client.account.road_history)==[m.road_key(0)]
+    assert client.begin().history[m.road_key(0)]==((0.,1.,2.),)
