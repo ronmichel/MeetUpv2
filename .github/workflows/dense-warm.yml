@@ -1,0 +1,27 @@
+name: Dense traffic cache cold and warm
+on:
+  push:
+    branches: ['replay/v095-dense-warm']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pytest aiohttp
+      - run: |
+          set -euo pipefail
+          cp scripts/dense_warm_bench.py "$RUNNER_TEMP/bench.py"
+          git worktree add --detach "$RUNNER_TEMP/base" fdae9a27d9d48755012545934aee1822107abd01
+          git worktree add --detach "$RUNNER_TEMP/new" c81f24ede13cfd746513fe359efff769b521dce2
+          for variant in base new; do
+            echo "DENSE_VARIANT $variant"
+            (cd "$RUNNER_TEMP/$variant" && python "$RUNNER_TEMP/bench.py" "$variant") | tee "$RUNNER_TEMP/$variant.log"
+          done
