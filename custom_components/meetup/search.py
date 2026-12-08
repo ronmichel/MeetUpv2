@@ -411,7 +411,7 @@ class SearchEngine:
     @staticmethod
     def _frontier_order(row,meta,result):
         priority,rank,k=row;hint=meta.get('frontier_hints',{}).get(k,inf)
-        plausible=priority==2 and result and hint<result.seconds
+        plausible=priority>=2 and result and hint<result.seconds
         return priority,not plausible,hint if plausible else rank,k
 
     def _rank_frontier(self,positions,sources,target,coverage,domains,snap_failed,failed_slot,result,traffic_missing,pairs,meta,unavailable_tiles,connection_area,cancel):
@@ -419,12 +419,18 @@ class SearchEngine:
         component_tiles={point_tile(p) for p in meta.get('target_frontier',())}
         if result is None:
             components.update(car.gps_components[car.edge_u[a.edge]] for s in sources for a in s.roots if a.graph=='car')
-            if self.open_index.walk:
+            labels=getattr(self.network,'_meetup_components',{})
+            mixed=labels.get(('walk','car'))
+            if mixed and self.static_memo and self.static_memo[2] is not None:
+                roots=[a for src in sources for a in src.roots]+list(target.attachments if target else ())
+                ids={mixed[a.graph][v] for a in roots for v in getattr(self.network,a.graph).endpoints(a.edge)}
+                component_tiles.update(point_tile(getattr(self.network,k).point(v)) for k in mixed for v in getattr(self.open_index,k) if mixed[k][v] in ids)
+            elif self.open_index.walk:
                 roots=[a for src in sources for a in src.roots if a.graph=='walk']+list(target.walk+target.taxi_walk if target else ())
-                labels=getattr(self.network,'_meetup_components',{}).get(('walk',))
-                if labels:
-                    ids={labels['walk'][v] for a in roots for v in self.network.walk.endpoints(a.edge)}
-                    nodes=(v for v in self.open_index.walk if labels['walk'][v] in ids)
+                walk=labels.get(('walk',))
+                if walk:
+                    ids={walk['walk'][v] for a in roots for v in self.network.walk.endpoints(a.edge)}
+                    nodes=(v for v in self.open_index.walk if walk['walk'][v] in ids)
                 else:
                     nodes=set()
                     for a in roots:walking_component(self.network,a,None,cancel=cancel,seen=nodes)
@@ -443,16 +449,16 @@ class SearchEngine:
             if snap_failed and not snap:continue
             repair_distance=min((max(0.,tile_distance(_tile_ball(t)[0],k)-_tile_ball(t)[1]) for t in component_tiles),default=inf)
             repair_distances[k]=repair_distance
-            repair=k in target_tiles or repair_distance<=SAFETY
+            repair=repair_distance<=SAFETY
             rank=scores[k] if distances is None else min(distances)
             if snap_failed and failed_slot is not None:rank=distance(positions[failed_slot].point,_tile_ball(k)[0])
             elif result is None or traffic_missing:
                 center=_tile_ball(k)[0];d=tuple(distance(p.point,center) for p in positions)
                 rank=min((d[a]+d[b]-span for a,b,span in pairs),default=rank)+.1*max(d)
-            candidates.append((0 if repair else 1 if snap else 2,rank,k))
+            candidates.append((0 if snap or k in target_tiles else 1 if repair else 2 if result is None or traffic_missing else 3,rank,k))
         if component_tiles and candidates:
             nearest=min(repair_distances.values())
-            candidates=[(0 if repair_distances[k]<=nearest+SAFETY else priority,rank,k) for priority,rank,k in candidates]
+            candidates=[(min(priority,1) if repair_distances[k]<=nearest+SAFETY else priority,rank,k) for priority,rank,k in candidates]
         candidates.sort(key=lambda row:self._frontier_order(row,meta,result))
         return candidates
 
@@ -844,7 +850,7 @@ class SearchEngine:
                 exclude=horizon is not None and meta.get('snap_covered') and all(s.mode!='taxi' for s in sources)
                 for priority,_,k in candidates:
                     if len(batch)>=limit or priority!=candidates[0][0]:break
-                    if priority==2 and exclude and meta.get('frontier_scores',{}).get(k,-inf)>=horizon.seconds-tolerance-1e-8:continue
+                    if priority>=2 and exclude and meta.get('frontier_scores',{}).get(k,-inf)>=horizon.seconds-tolerance-1e-8:continue
                     size=tile_area(k)
                     if area+size>(connection_area if connecting or priority<2 else max_area)+1e-8:continue
                     batch.append(k);area+=size

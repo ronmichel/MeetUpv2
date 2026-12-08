@@ -145,3 +145,57 @@ def test_fixed_target_can_join_independent_components():
     target=Target(xy(100,50),100.,(src(n,points[1],'walking').roots[0],),(),
                   taxi_walk=(src(n,points[3],'walking').roots[0],))
     assert engine._isolated_walk(sources,target,coverage,None,100.) is None
+
+
+@pytest.mark.parametrize('repriced,complete,new_complete,expected',[
+    (60.,True,True,60.),(80.,True,True,70.),(None,True,True,70.),
+    (60.,False,True,70.),(60.,True,False,60.),(60.,False,False,60.),
+])
+def test_checkpoint_reprices_old_witness_before_replacement(tmp_path,monkeypatch,repriced,complete,new_complete,expected):
+    import time
+    from dataclasses import replace
+    from custom_components.meetup import search
+    from custom_components.meetup.traffic.scheduler import TrafficResult
+    from custom_components.meetup.traffic.matching import TrafficCostView
+    from custom_components.meetup.tile_grid import point_tile,tile_bbox,destination
+    from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
+    from custom_components.meetup.prepared import PreparedDisk
+    from custom_components.meetup.proximity import Position
+    from test_traffic import FakeClient
+    from test_core import xy,osm
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);a=((s+n)/2,(w+e)/2);b=destination(a,90.,100.)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path),FakeClient())
+    engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{'maxspeed':'36'})])),time.time(),'test')
+    def eta(result,seconds):
+        return replace(result,routes=(replace(result.routes[0],seconds=seconds),))
+    def evaluate(network,sources,target,flags,client,*,static,session,on_validated,**kw):
+        view=TrafficCostView(network.car)
+        old=TrafficResult(eta(static,60.),None,None,{},(view,),not complete,'optimality_unproven',0)
+        on_validated(old)
+        session.run.snapshot['vector',(13,0,0)]=()
+        new=replace(old,nominal=eta(static,70.),incomplete=not new_complete)
+        on_validated(new)
+        raise search._SearchTimeout()
+    def revalidate(network,sources,target,flags,traffic,session,client,snapshot,cancel=None):
+        return None if repriced is None else replace(traffic,nominal=eta(traffic.nominal,repriced))
+    monkeypatch.setattr(search,'evaluate',evaluate);monkeypatch.setattr(search,'revalidate_witness',revalidate)
+    out=engine.calculate((Position(a,'car',1.4,0.),Position(b,'stationary',1.4,0.)),(True,False),radius=10.,max_extensions=0)
+    assert out['route_available'] and out['travel_seconds']==pytest.approx(expected)
+    assert not out['within_tolerance']
+
+
+def test_proof_without_traffic_lower_keeps_geographic_frontier(monkeypatch):
+    from custom_components.meetup import bounds
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.solver import solve
+    from custom_components.meetup.tile_grid import Coverage,point_tile,tile_bbox,destination
+    from test_core import xy,osm,src
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);a=((s+n)/2,(w+e)/2);b=destination(a,90.,100.)
+    network=compile_network(osm([a,b],[((1,2),{})]))
+    sources=(src(network,a,'walking'),src(network,b,'walking'))
+    coverage=Coverage(frozenset((key,)));index=bounds.OpenIndex.build(network,coverage)
+    result=solve(network,sources)
+    def forbidden(*args,**kwargs):raise AssertionError('unnecessary graph proof')
+    monkeypatch.setattr(bounds,'open_interior_lower',forbidden);monkeypatch.setattr(bounds,'closed_walk_lower',forbidden)
+    data=bounds.proof(network,index,sources,None,result,coverage,(10.,10.),10.,continuous=False)
+    assert data['snap_covered'] and data['frontier_scores'] and not data['graph_outside_complete']
