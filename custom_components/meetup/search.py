@@ -122,7 +122,7 @@ class SearchEngine:
         if active():event('graph_activate',method='incremental' if previous is not None else 'full_compile' if dirty else 'prepared_hit',profile=network.profile,
                            tiles=len(self.records),walk_nodes=len(network.walk.osm_id),walk_edges=len(network.walk.edge_len),car_nodes=len(network.car.osm_id),
                            car_arcs=len(network.car.arc_edge),obstacles=len(network.obstacles),open_walk=len(self.open_index.walk),open_car=len(self.open_index.car),clean=network.clean,issues=network.issues)
-    def _isolated_walk(self,sources,target,coverage,cancel,radius,blocked=()):
+    def _isolated_walk(self,sources,target,coverage,cancel,radius):
         # Disjoint physical components skip expensive weighted routing.
         n=self.network
         if not n.clean:return None
@@ -133,7 +133,7 @@ class SearchEngine:
         mixed=any(s.mode!='walking' for s in sources) and (target is not None or any(s.mode!='car' for s in sources))
         kinds=('walk','car') if mixed else ('car',) if all(s.mode=='car' for s in sources) else ('walk',)
         # Undirected physical superset: even partial closures and turns cannot
-        # create a connection absent from this graph. Ignore blocked arcs here.
+        # create a connection absent from this graph. Traffic is not a physical edge deletion.
         cache=getattr(n,'_meetup_components',None)
         if cache is None:cache=n._meetup_components={}
         if kinds not in cache:
@@ -164,14 +164,11 @@ class SearchEngine:
             separated=[i for i,ids in enumerate(components) if any(not ids & other for j,other in enumerate(components) if i!=j)]
         if not separated:return None
         opened={labels[k][v] for k in kinds for v in getattr(self.open_index,k)}
-        for i in separated:
-            ids=components[i]
-            src=sources[i] if i<len(sources) else target
-            domain=max(radius,max(a.meters for a in groups[i]),src.free_radius if i<len(sources) else target.radius)
-            sealed=not ids & opened and coverage.clearance(src.point)>domain+SAFETY
-            seen={(k,v) for k in kinds for v,c in enumerate(labels[k]) if c in ids}
-            event('isolated_component',slot=i,size=len(seen),sealed=sealed);return i,seen,sealed
-        return None
+        i=separated[0];ids=components[i];src=sources[i]
+        domain=max(radius,max(a.meters for a in groups[i]),src.free_radius)
+        sealed=not ids & opened and coverage.clearance(src.point)>domain+SAFETY
+        seen={(k,v) for k in kinds for v,c in enumerate(labels[k]) if c in ids}
+        event('isolated_component',slot=i,size=len(seen),sealed=sealed);return i,seen,sealed
 
     @traced('static_routing',lambda row:route_summary(row[2]))
     def _static(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.,*,last_loaded=False,can_expand=False):
@@ -340,7 +337,7 @@ class SearchEngine:
         failed={}
         for attempt in range(8):
             if monotonic()>=deadline:return sources,target,None
-            island=self._isolated_walk(sources,target,coverage,cancel,radius,blocked if not cost_views or all(v is not None for s,v in zip(sources,cost_views) if s.mode!='walking') else ())
+            island=self._isolated_walk(sources,target,coverage,cancel,radius)
             isolated=island[0] if island is not None else None
             result=None if island is not None else solve(self.network,sources,target,cancel=cancel,coverage=coverage,cost_views=cost_views,_failed_car=failed)
             if result is not None:break
@@ -604,23 +601,34 @@ class SearchEngine:
         fallback_meta=dict(within_tolerance=False,conditional_map_within_tolerance=False,proof_scope='physical_lower_only',conditional_lower_seconds=0.)
         last_progress=None
         def rank(row):return _witness_rank(row[0],row[4],row[1],row[2])
+        def current(entry,snapshot):
+            old,ss,tt,mm,tr,vv,rr,net,records,pinned=entry
+            if net is self.network and pinned==snapshot:return entry
+            if not _witness_current(net,self.network,old,records,self._compiled_records):return None
+            if session:
+                tr=revalidate_witness(self.network,ss,tt,enabled,tr,session,self.client,pinned,external_cancel)
+                if tr is None:return None
+                old,vv=tr.nominal,tr.nominal_views
+            return old,ss,tt,_incomplete_proof(mm),tr,vv,rr,self.network,self._compiled_records,snapshot
         def refresh_saved():
+            nonlocal last_progress
             snapshot=frozenset(session.run.snapshot) if session else None
             entries=tuple(saved_routes.values())
-            if all(e[7] is self.network and e[9]==snapshot for e in entries):return snapshot
-            saved_routes.clear()
-            for entry in entries:
-                old,ss,tt,mm,tr,vv,rr,net,records,pinned=entry
-                if net is not self.network or pinned!=snapshot:
-                    if not _witness_current(net,self.network,old,records,self._compiled_records):continue
-                    if session:
-                        tr=revalidate_witness(self.network,ss,tt,enabled,tr,session,self.client,pinned,external_cancel)
-                        if tr is None:continue
-                        old,vv=tr.nominal,tr.nominal_views
-                    entry=(old,ss,tt,_incomplete_proof(mm),tr,vv,rr,self.network,self._compiled_records,snapshot)
-                key=rank(entry)[0]
-                other=saved_routes.get(key)
-                if other is None or rank(entry)<rank(other):saved_routes[key]=entry
+            if not all(e[7] is self.network and e[9]==snapshot for e in entries):
+                saved_routes.clear()
+                for entry in entries:
+                    entry=current(entry,snapshot)
+                    if entry is None:continue
+                    key=rank(entry)[0]
+                    other=saved_routes.get(key)
+                    if other is None or rank(entry)<rank(other):saved_routes[key]=entry
+            if last_progress is not None:
+                published=current(last_progress[3],snapshot)
+                if published is None:
+                    last_progress=None
+                    if saved_routes:publish_preview(snapshot)
+                    else:on_progress(dict(status='traffic_route_unavailable' if session else 'waiting_for_osm_tiles',route_available=False,search_pending=True))
+                else:last_progress=(*last_progress[:3],published)
             return snapshot
         def remember(checkpoint,ss,tt,rr):
             nonlocal connected,last_progress
@@ -633,25 +641,28 @@ class SearchEngine:
             if not connected:mark_route(candidate,tiles=len(self.records))
             connected=True
             if best_route is None or rank(entry)<=rank(best_route):saved_routes[incomplete]=entry
-            if on_progress is not None:
-                entry=min(saved_routes.values(),key=rank)
-                candidate,ss,tt,_,tr,_,rr=entry[:7]
-                now=monotonic();quality=rank(entry)
-                # New evidence can reprice/invalidate a previous estimate.
-                # Never advertise a certificate before the proof finishes.
-                if last_progress is None or now-last_progress[0]>=1. and (quality<last_progress[1] or snapshot!=last_progress[2]):
-                    preview_traffic=replace(tr,lower=None,upper=None) if tr else None
-                    if preview_traffic is None and any(enabled):
-                        preview_traffic=SimpleNamespace(nominal=candidate,lower=None,upper=None,incomplete=True,reason='no_api_key',requests=0)
-                    preview=publish(candidate,positions,mobile,_incomplete_proof(fallback_meta),preview_traffic)
-                    uncertain=bool(rr) or quality[1]
-                    preview.update(unavailable('position_assumption_uncertain' if uncertain else 'map_incomplete'))
-                    preview.update(status='estimate',estimate=True,search_pending=True,position_assumption_uncertain=uncertain,
-                                   near_groups=list(self.near_groups),loaded_tiles=len(self.records),target_air_fallback=bool(tt and tt.air_fallback),
-                                   snap_recovered=[i for i,x in zip(mobile,ss) if x.recovered],traffic_gps_recovery_sources=list(rr),
-                                   traffic_gps_recovery_assumed=bool(rr),traffic_model_within_tolerance=False)
-                    last_progress=now,quality,snapshot
-                    on_progress(preview)
+            publish_preview(snapshot)
+        def publish_preview(snapshot):
+            nonlocal last_progress
+            if on_progress is None:return
+            entry=min(saved_routes.values(),key=rank)
+            candidate,ss,tt,_,tr,_,rr=entry[:7]
+            now=monotonic();quality=rank(entry)
+            # New evidence can reprice/invalidate a previous estimate.
+            # Never advertise a certificate before the proof finishes.
+            if last_progress is None or now-last_progress[0]>=1. and (quality<last_progress[1] or snapshot!=last_progress[2]):
+                preview_traffic=replace(tr,lower=None,upper=None) if tr else None
+                if preview_traffic is None and any(enabled):
+                    preview_traffic=SimpleNamespace(nominal=candidate,lower=None,upper=None,incomplete=True,reason='no_api_key',requests=0)
+                preview=publish(candidate,positions,mobile,_incomplete_proof(fallback_meta),preview_traffic)
+                uncertain=bool(rr) or quality[1]
+                preview.update(unavailable('position_assumption_uncertain' if uncertain else 'map_incomplete'))
+                preview.update(status='estimate',estimate=True,search_pending=True,position_assumption_uncertain=uncertain,
+                               near_groups=list(self.near_groups),loaded_tiles=len(self.records),target_air_fallback=bool(tt and tt.air_fallback),
+                               snap_recovered=[i for i,x in zip(mobile,ss) if x.recovered],traffic_gps_recovery_sources=list(rr),
+                               traffic_gps_recovery_assumed=bool(rr),traffic_model_within_tolerance=False)
+                last_progress=now,quality,snapshot,entry
+                on_progress(preview)
         def update_domains():
             for i,src in zip(mobile,sources):
                 domains[i]=max(domains[i],src.free_radius,max(a.meters for a in src.roots))
@@ -673,6 +684,7 @@ class SearchEngine:
                 saved_routes.clear()
                 event('best_route_retained',seconds=result.seconds,reason=reason)
             return result is not None
+        if session and on_progress is not None:session.on_evidence=refresh_saved
         cancel=timed_cancel
         while True:
             try:
@@ -689,8 +701,10 @@ class SearchEngine:
                         repair_budget-=1;r=self.provider.repair(k,cache_only=cache_only,cancel=cancel,deadline=expansion_deadline)
                         if r is not None:self.records[k]=r
                     self.activate(cancel,profile=profile,max_speed_mps=car_cap)
+                if last_progress is not None:refresh_saved()
                 sources=();target=None;meta={};snap_failed=False;failed_slot=None;failed_radius=None
-                can_expand=not force_recovery and not blocked and max_extensions>0 and len(self.records)<connection_tiles and sum(len(r.elements) for r in self.records.values())<connection_elements and any(k not in unavailable_tiles and coverage.area+tile_area(k)<=connection_area+1e-8 for k in coverage.frontier())
+                memory_ok=len(self.records)<connection_tiles and sum(len(r.elements) for r in self.records.values())<connection_elements
+                can_expand=not force_recovery and not blocked and max_extensions>0 and memory_ok and any(k not in unavailable_tiles and coverage.area+tile_area(k)<=connection_area+1e-8 for k in coverage.frontier())
                 try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel,previous,tolerance,last_loaded=fallback_snap,can_expand=can_expand)
                 except SnapError as e:result=None;snap_failed=True;failed_slot=getattr(e,'slot',None);failed_radius=getattr(e,'radius',None);reason=str(e)
                 if result is not None:retained=False
@@ -704,7 +718,6 @@ class SearchEngine:
                 connecting=not connected and (result is None or traffic_missing) and max_extensions>0
                 deadline=connection_deadline if connecting else expansion_deadline
                 budget=connecting or remaining>0
-                memory_ok=len(self.records)<connection_tiles and sum(len(r.elements) for r in self.records.values())<connection_elements
                 island=self.static_memo[2] if result is None and sources else None
                 deferred=can_expand and island is not None and not island[2]
                 if island is not None and island[2]:
@@ -772,7 +785,7 @@ class SearchEngine:
                         saved_routes.clear();connected=False
                         failed_traffic=((self.key,sources,target,frozenset(session.run.snapshot)),traffic)
                         closed=frozenset(a for a,o in traffic.observations.items() if o.state=='closed' or any(n==inf for _,_,_,n,_ in o.pieces))
-                        island=self._isolated_walk(sources,target,coverage,cancel,radius,closed) if closed and all(enabled[i] for i,s in enumerate(sources) if s.mode!='walking') else None
+                        island=self._isolated_walk(sources,target,coverage,cancel,radius) if closed and all(enabled[i] for i,s in enumerate(sources) if s.mode!='walking') else None
                         if closed and (terminal or island and island[2] or traffic_missing and not mandatory and traffic_expansions>=1):
                             ss,tt,alternative=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline,cost_views=views,blocked=closed,seed_point=baseline.point)
                             if alternative:
@@ -848,16 +861,17 @@ class SearchEngine:
                 area=coverage.area;batch=[];limit=min(connection_tiles-len(self.records),24 if self.provider.pbf_ready() else 8)
                 horizon=traffic.upper if traffic is not None else result if session is None else None
                 exclude=horizon is not None and meta.get('snap_covered') and all(s.mode!='taxi' for s in sources)
+                batch_priority=None
                 for priority,_,k in candidates:
-                    if len(batch)>=limit or priority!=candidates[0][0]:break
+                    if len(batch)>=limit or batch and priority!=batch_priority:break
                     if priority>=2 and exclude and meta.get('frontier_scores',{}).get(k,-inf)>=horizon.seconds-tolerance-1e-8:continue
                     size=tile_area(k)
                     if area+size>(connection_area if connecting or priority<2 else max_area)+1e-8:continue
-                    batch.append(k);area+=size
+                    batch_priority=priority;batch.append(k);area+=size
                 if not batch:
                     if deferred:force_recovery=True;continue
                     pending=False;optional_stop=True;reason=reason or 'area_limit_or_no_frontier';break
-                if not connecting and candidates[0][0]>=2:remaining-=1
+                if not connecting and batch_priority>=2:remaining-=1
                 if active():event('expansion',connecting=connecting,mandatory=mandatory,selected=[(p,score,k) for p,score,k in candidates if k in batch],deadline_remaining_seconds=deadline-monotonic())
                 loaded,error=self._acquire(batch,cache_only=cache_only,cancel=cancel,deadline=deadline)
                 unavailable_tiles.update(k for k in batch if k not in self.records)
