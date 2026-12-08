@@ -638,6 +638,7 @@ def test_traffic_witness_survives_timeout_before_map_proof(tmp_path,monkeypatch)
     def interrupted(*args,**kwargs):
         save=kwargs['on_validated']
         def checkpoint(candidate):
+            assert candidate.reason=='optimality_unproven'  # before fetching, even without on_progress
             save(candidate)
             raise search._SearchTimeout()
         kwargs['on_validated']=checkpoint

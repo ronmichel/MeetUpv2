@@ -115,6 +115,7 @@ class SearchEngine:
             if network is None:network=compile_network((x for _,r in sorted(self.records.items()) for x in r.elements),profile=profile,max_speed_mps=max_speed_mps)
             if cancel:cancel()
         guard=ConnectorGuard(network,self.guard if previous is not None else None)
+        # A new graph owns a new fingerprint map; saved witnesses retain the old map.
         self._invalidate_graph_memos();self.key=key;self.network=network;self.guard=guard;self.open_index=OpenIndex.build(network,Coverage(frozenset(self.records)),previous);self._prepared_dirty=dirty;self._compiled_records={k:r.fingerprint for k,r in self.records.items()}
         if active():event('graph_activate',method='incremental' if previous is not None else 'full_compile' if dirty else 'prepared_hit',profile=network.profile,
                            tiles=len(self.records),walk_nodes=len(network.walk.osm_id),walk_edges=len(network.walk.edge_len),car_nodes=len(network.car.osm_id),
@@ -570,18 +571,14 @@ class SearchEngine:
             tr=checkpoint or traffic
             incomplete=bool(tr and tr.incomplete)
             best_route=saved_routes.get(incomplete)
+            if not connected:mark_route(candidate,tiles=len(self.records))
             connected=True
-            # Proof completion only updates metadata for the same saved witness.
-            if checkpoint is None and best_route and best_route[0] is candidate and best_route[1:3]==(sources,target) and best_route[7] is self.network and best_route[9]==snapshot:
-                saved_routes[incomplete]=(*best_route[:3],dict(meta),traffic,views,recovered_traffic,*best_route[7:])
-                return
-            mark_route(candidate,tiles=len(self.records))
             if (best_route is None or candidate.seconds<=best_route[0].seconds
                     or not _witness_current(best_route[7],self.network,best_route[0],best_route[8],self._compiled_records)
                     or best_route[9]!=snapshot):
                 saved_routes[incomplete]=(candidate,sources,target,dict(meta if checkpoint is None else fallback_meta),
-                            traffic if checkpoint is None else checkpoint,views if checkpoint is None else checkpoint.nominal_views,
-                            recovered_traffic,self.network,dict(self._compiled_records),snapshot)
+                            tr,views if checkpoint is None else tr.nominal_views,
+                            recovered_traffic,self.network,self._compiled_records,snapshot)
                 if on_progress is not None:
                     now=monotonic();rank=_witness_rank(candidate,tr)
                     # New evidence can reprice/invalidate a previous estimate.
@@ -655,7 +652,6 @@ class SearchEngine:
                                     else all(coverage.clearance(p.point)>r+SAFETY for p,r in zip(positions,domains))):
                     pending=False;break
                 connecting=not connected and (result is None or traffic_missing) and max_extensions>0
-                area_limit=connection_area if connecting else max_area
                 deadline=connection_deadline if connecting else expansion_deadline
                 budget=connecting or remaining>0
                 memory_ok=len(self.records)<connection_tiles and sum(len(r.elements) for r in self.records.values())<connection_elements
@@ -671,7 +667,7 @@ class SearchEngine:
                     for k in hint:
                         if len(batch)>=connection_tiles-len(self.records):break
                         size=tile_area(k)
-                        if k in self.records or k in unavailable_tiles or area+size>area_limit:continue
+                        if k in self.records or k in unavailable_tiles or area+size>(connection_area if connecting else max_area):continue
                         batch.append(k);area+=size
                     if batch:
                         if not connecting:remaining-=1
