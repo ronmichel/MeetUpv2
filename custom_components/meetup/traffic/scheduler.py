@@ -38,6 +38,7 @@ class TrafficSession:
     failure:str|None=None
     remaining:object=None
     tried_starts:set=field(default_factory=set)
+    on_evidence:object=None
 
     def fetch(self,client,kind,key,*,cache_only=False,remaining=None):
         left=min(self.remaining() if self.remaining else inf,remaining() if remaining else inf)
@@ -302,6 +303,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
                 session.failure=str(exc)
                 if session.failure=='request_budget':session.exhausted.add(kind)
                 break
+        if changed and session.on_evidence:session.on_evidence()
         return changed
     # Secure a feasible witness on pinned evidence before HTTP fetches,
     # independently of whether a caller subscribes to checkpoints.
@@ -397,6 +399,7 @@ def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,sessi
             session.attempted.add(('vector',k))
             try:session.fetch(client,'vector',k,cache_only=cache_only)
             except FetchDeferred as exc:session.failure=str(exc);return
+            if session.on_evidence:session.on_evidence()
     stranded=traffic.nominal is None and any(o.state=='closed' or any(n==inf for _,_,_,n,_ in o.pieces) for o in traffic.observations.values())
     for i,(src,flag,acc) in enumerate(zip(sources,flags,accuracy)):
         if cancel:cancel()

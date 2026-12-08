@@ -365,3 +365,58 @@ def test_progress_and_followup_guard_against_superseded_snapshots(monkeypatch):
         await c._async_update_data()
         assert len(updates)==1
     asyncio.run(run())
+
+
+def test_followup_uses_evidence_content_not_tile_count(monkeypatch):
+    module=load_coordinator(monkeypatch)
+    c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
+    snap=((Position(xy(0),'walking',1.4,0.),Position(xy(100),'walking',1.4,0.)),(False,False))
+    result=dict(route_available=True,search_pending=True,travel_seconds=100.,graph_evidence='a',traffic_evidence=1)
+    async def run():
+        loop=asyncio.get_running_loop()
+        c._plan_followup(result,snap,0,loop)
+        assert c._followup is not None
+        c._cancel_followup();c._plan_followup(result,snap,0,loop)
+        assert c._followup is None
+        c._plan_followup(dict(result,graph_evidence='b'),snap,0,loop)
+        assert c._followup is not None
+        c._cancel_followup()
+        c._plan_followup(dict(result,graph_evidence='b',traffic_evidence=2),snap,0,loop)
+        assert c._followup is not None
+        c._cancel_followup()
+        c._plan_followup(dict(result,within_tolerance=True),snap,0,loop)
+        assert c._followup is None
+    asyncio.run(run())
+
+
+def test_progressive_coordinator_followup_reaches_certificate(monkeypatch):
+    module=load_coordinator(monkeypatch)
+    c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
+    snap=((Position(xy(0),'walking',1.4,0.),Position(xy(100),'walking',1.4,0.)),(False,False))
+    c._last_input=None;c._generation=0;c._closed=False;c.slots=('a','b');c.count=2;c._engine_lock=RLock()
+    c.settings={'log_first_route_seconds':0,'log_optimal_route_seconds':0};c.data=None;c.snapshot=lambda:snap
+    from threading import Event
+    updates=[];calls=[];ack=Event()
+    def publish(data):c.data=data;updates.append(data);ack.set()
+    c.async_set_updated_data=publish
+    def calculate(*args,**kw):
+        calls.append(1)
+        if len(calls)==1:
+            for eta in (100.,80.):
+                ack.clear()
+                kw['on_progress'](dict(status='estimate',route_available=True,search_pending=True,travel_seconds=eta,individual_seconds=[eta,eta]))
+                assert ack.wait(2.),'preview was not delivered on the HA event loop'
+            return dict(status='estimate',route_available=True,search_pending=True,travel_seconds=80.,individual_seconds=[80.,80.],graph_evidence='a')
+        return dict(status='optimal_model',route_available=True,search_pending=False,within_tolerance=True,travel_seconds=70.,individual_seconds=[70.,70.],graph_evidence='b')
+    c._engine=SimpleNamespace(calculate=calculate)
+    async def executor(fn,*args):return await asyncio.to_thread(fn,*args)
+    async def refresh():publish(await c._async_update_data())
+    c.async_request_refresh=refresh
+    async def run():
+        c.hass=SimpleNamespace(async_add_executor_job=executor,async_create_task=asyncio.create_task)
+        await refresh()
+        assert [x['travel_seconds'] for x in updates[:2]]==[100.,80.]
+        assert c._followup is not None
+        await asyncio.sleep(2.1)
+        assert len(calls)==2 and c.data['status']=='optimal_model' and c._followup is None
+    asyncio.run(run())

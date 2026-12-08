@@ -153,7 +153,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         blocked_map={'request_budget','download_budget','overpass_cooldown','overpass_unavailable','osm_unavailable','budget_ledger_error','connection_memory_limit'}
         blocked_traffic=TRAFFIC_ERRORS.keys()-{'refresh_limit'} | {'no_tile_progress','client_closed'}
         if not result.get('route_available') or not result.get('search_pending') or result.get('within_tolerance') or result.get('gps_snapshot_superseded') or result.get('map_reason') in blocked_map or result.get('traffic_reason') in blocked_traffic:return
-        key=(snap,tuple(round(value,1) if type(value) is float else value for value in (result.get(k) for k in ('loaded_tiles','traffic_evidence_tiles','travel_seconds','conditional_lower_seconds','traffic_lower_seconds','traffic_upper_seconds','traffic_data_incomplete','map_reason','traffic_reason'))))
+        key=(snap,tuple(round(value,1) if type(value) is float else value for value in (result.get(k) for k in ('graph_evidence','traffic_evidence','travel_seconds','conditional_lower_seconds','traffic_lower_seconds','traffic_upper_seconds','traffic_data_incomplete','map_reason','traffic_reason'))))
         if getattr(self,'_followup_key',None)==key:return  # regular refresh can retry unchanged evidence
         self._followup_key=key
         def refresh():
@@ -198,7 +198,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         try:
             stationary=self._last_input is not None and not self.changed(self._last_input,snap)
             pause=not self.settings.get('traffic_refresh_stationary',False)
-            completed=stationary and self.data and self.data.get('route_available') and not self.data.get('search_pending')
+            completed=stationary and self.data and self.data.get('route_available') and not self.data.get('search_pending') and self.data.get('map_reason')!='retained_route'
             active_traffic=any(f and p.mode in ('car','taxi') for p,f in zip(*snap))
             if completed and active_traffic:
                 completed=not self.data.get('traffic_data_incomplete') and self.data.get('traffic_reason') not in TRAFFIC_ERRORS.keys()|{'time_limit','no_tile_progress'}

@@ -11,6 +11,8 @@ def test_complete_traffic_witness_precedes_faster_incomplete():
     assert _witness_rank(SimpleNamespace(seconds=843),complete)<_witness_rank(SimpleNamespace(seconds=674),incomplete)
     assert _witness_rank(SimpleNamespace(seconds=600),complete)<_witness_rank(SimpleNamespace(seconds=843),complete)
     assert _witness_rank(None,None)>_witness_rank(SimpleNamespace(seconds=843),incomplete)
+    uncertain=(SimpleNamespace(position_assumption_uncertain=True),)
+    assert _witness_rank(SimpleNamespace(seconds=843),complete)<_witness_rank(SimpleNamespace(seconds=600),complete,uncertain)
 
 
 def test_network_error_codes_do_not_leak_details():
@@ -106,3 +108,128 @@ def test_traffic_preview_precedes_first_fetch():
             return super().fetch(*args,**kwargs)
     result=evaluate(n,sources,target,(True,),Client(),static=static,on_validated=previews.append)
     assert previews and result.nominal and not result.incomplete
+
+
+def test_large_disconnected_components_skip_weighted_solver():
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.search import SearchEngine
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.tile_grid import Coverage,point_tile
+    from test_core import xy,osm,src
+    points=[xy(i) for i in range(2100)]+[xy(i,1000) for i in range(2100)]
+    n=compile_network(osm(points,[(tuple(range(1,2101)),{}),(tuple(range(2101,4201)),{})]))
+    engine=SearchEngine(None,None);engine.network=n
+    coverage=Coverage(frozenset(point_tile(p) for p in points))
+    engine.open_index=OpenIndex.build(n,coverage)
+    sources=(src(n,points[0],'taxi'),src(n,points[-1],'taxi'))
+    island=engine._isolated_walk(sources,None,coverage,None,100.)
+    assert island is not None and len(island[1])>2048
+    cached=n._meetup_components
+    assert engine._isolated_walk(sources,None,coverage,None,100.) is not None
+    assert n._meetup_components is cached
+
+
+def test_fixed_target_can_join_independent_components():
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.search import SearchEngine
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.tile_grid import Coverage,point_tile
+    from custom_components.meetup.zone_approach import Target
+    from test_core import xy,osm,src
+    points=[xy(0),xy(100),xy(0,100),xy(100,100)]
+    n=compile_network(osm(points,[((1,2),{}),((3,4),{})]))
+    engine=SearchEngine(None,None);engine.network=n
+    coverage=Coverage(frozenset(point_tile(p) for p in points))
+    engine.open_index=OpenIndex.build(n,coverage)
+    sources=(src(n,points[0],'taxi'),src(n,points[2],'taxi'))
+    target=Target(xy(100,50),100.,(src(n,points[1],'walking').roots[0],),(),
+                  taxi_walk=(src(n,points[3],'walking').roots[0],))
+    assert engine._isolated_walk(sources,target,coverage,None,100.) is None
+
+
+@pytest.mark.parametrize('repriced,complete,new_complete,expected',[
+    (60.,True,True,60.),(80.,True,True,70.),(None,True,True,70.),
+    (60.,False,True,70.),(60.,True,False,60.),(60.,False,False,60.),
+])
+def test_checkpoint_reprices_old_witness_before_replacement(tmp_path,monkeypatch,repriced,complete,new_complete,expected):
+    import time
+    from dataclasses import replace
+    from custom_components.meetup import search
+    from custom_components.meetup.traffic.scheduler import TrafficResult
+    from custom_components.meetup.traffic.matching import TrafficCostView
+    from custom_components.meetup.tile_grid import point_tile,tile_bbox,destination
+    from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
+    from custom_components.meetup.prepared import PreparedDisk
+    from custom_components.meetup.proximity import Position
+    from test_traffic import FakeClient
+    from test_core import xy,osm
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);a=((s+n)/2,(w+e)/2);b=destination(a,90.,100.)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path),FakeClient())
+    engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{'maxspeed':'36'})])),time.time(),'test')
+    def eta(result,seconds):
+        return replace(result,routes=(replace(result.routes[0],seconds=seconds),))
+    def evaluate(network,sources,target,flags,client,*,static,session,on_validated,**kw):
+        view=TrafficCostView(network.car)
+        old=TrafficResult(eta(static,60.),None,None,{},(view,),not complete,'optimality_unproven',0)
+        on_validated(old)
+        session.run.snapshot['vector',(13,0,0)]=()
+        session.on_evidence()
+        if repriced is None:assert previews[-1]['route_available'] is False
+        else:assert previews[-1]['route_available'] is True
+        new=replace(old,nominal=eta(static,70.),incomplete=not new_complete)
+        on_validated(new)
+        raise search._SearchTimeout()
+    def revalidate(network,sources,target,flags,traffic,session,client,snapshot,cancel=None):
+        return None if repriced is None else replace(traffic,nominal=eta(traffic.nominal,repriced))
+    monkeypatch.setattr(search,'evaluate',evaluate);monkeypatch.setattr(search,'revalidate_witness',revalidate)
+    previews=[]
+    out=engine.calculate((Position(a,'car',1.4,0.),Position(b,'stationary',1.4,0.)),(True,False),radius=10.,max_extensions=0,on_progress=previews.append)
+    assert previews[0]['route_available']
+    assert out['route_available'] and out['travel_seconds']==pytest.approx(expected)
+    assert not out['within_tolerance']
+
+
+def test_proof_without_traffic_lower_keeps_geographic_frontier(monkeypatch):
+    from custom_components.meetup import bounds
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.solver import solve
+    from custom_components.meetup.tile_grid import Coverage,point_tile,tile_bbox,destination
+    from test_core import xy,osm,src
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);a=((s+n)/2,(w+e)/2);b=destination(a,90.,100.)
+    network=compile_network(osm([a,b],[((1,2),{})]))
+    sources=(src(network,a,'walking'),src(network,b,'walking'))
+    coverage=Coverage(frozenset((key,)));index=bounds.OpenIndex.build(network,coverage)
+    result=solve(network,sources)
+    def forbidden(*args,**kwargs):raise AssertionError('unnecessary graph proof')
+    monkeypatch.setattr(bounds,'open_interior_lower',forbidden);monkeypatch.setattr(bounds,'closed_walk_lower',forbidden)
+    data=bounds.proof(network,index,sources,None,result,coverage,(10.,10.),10.,continuous=False)
+    assert data['snap_covered'] and data['frontier_scores'] and not data['graph_outside_complete']
+
+
+def test_component_rejection_matches_solver_on_random_mixed_graphs():
+    import random
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.search import SearchEngine
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.connector import ConnectorGuard
+    from custom_components.meetup.zone_approach import prepare_target
+    from custom_components.meetup.solver import solve
+    from custom_components.meetup.tile_grid import Coverage,point_tile
+    from test_core import xy,osm,src
+    rng=random.Random(901)
+    rejected=valid=0
+    for _ in range(32):
+        points=[xy(0),xy(100),xy(200),xy(0,200),xy(100,200),xy(200,200)]
+        ways=[((1,2,3),{'oneway':rng.choice(('yes','no'))}),((4,5,6),{'oneway':rng.choice(('yes','no'))})]
+        if rng.randrange(2):ways.append(((2,5),{'highway':rng.choice(('footway','residential'))}))
+        n=compile_network(osm(points,ways));engine=SearchEngine(None,None);engine.network=n
+        coverage=Coverage(frozenset(point_tile(p) for p in points));engine.open_index=OpenIndex.build(n,coverage)
+        modes=tuple(rng.choice(('walking','car','taxi')) for _ in range(rng.randrange(2,5)))
+        sources=tuple(src(n,rng.choice(points),mode) for mode in modes)
+        for target in (None,prepare_target(n,ConnectorGuard(n),rng.choice(points),10.,taxi='taxi' in modes)):
+            island=engine._isolated_walk(sources,target,coverage,None,10.)
+            result=solve(n,sources,target)
+            rejected+=island is not None
+            valid+=result is not None
+            assert island is None or result is None,(modes,target,island[0] if island else None)
+    assert rejected and valid
