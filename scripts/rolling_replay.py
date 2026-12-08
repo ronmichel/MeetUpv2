@@ -58,6 +58,9 @@ def api(path, field=None):
     cmd = ['gh', 'api', path]
     if field:
         cmd += ['--paginate', '--slurp']
+    else:
+        # Logs contain ANSI escapes. Capture them, never print the raw log.
+        cmd += ['--allow-escape-sequences']
     out = subprocess.check_output(cmd, text=True)
     return [row for page in json.loads(out) for row in page[field]] if field else out
 
@@ -85,11 +88,7 @@ def collect(repo):
         for job in api(f'{root}/runs/{run_id}/jobs?filter=all&per_page=100', 'jobs'):
             if not job['name'].startswith('random (') or job['conclusion'] not in FAILURES:
                 continue
-            try:
-                checksum, cases = failed_cases(api(f"{root}/jobs/{job['id']}/logs"))
-            except subprocess.CalledProcessError:
-                print(f"::warning::Run {run_id}, job {job['id']}: logs unavailable")
-                continue
+            checksum, cases = failed_cases(api(f"{root}/jobs/{job['id']}/logs"))
             if not cases:
                 print(f"::notice::Run {run_id}, job {job['id']}: no reproducible routing case")
             elif not checksum:

@@ -62,3 +62,12 @@ def test_collect_uses_failed_jobs_across_runs_only(monkeypatch):
     result = rolling.collect('owner/repo')
     assert len(result) == 8
     assert {r['source_run'] for r in result} == {'1', '2'}
+
+
+def test_log_api_captures_escape_sequences(monkeypatch):
+    def output(cmd, **kwargs):
+        assert '--allow-escape-sequences' in cmd
+        assert kwargs['text']
+        return '2026-12-08T10:00:00Z \x1b[36mfixture\x1b[0m'
+    monkeypatch.setattr(rolling.subprocess, 'check_output', output)
+    assert 'fixture' in rolling.api('repos/owner/repo/actions/jobs/1/logs')
