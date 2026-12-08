@@ -1,4 +1,4 @@
-name: Paired traffic replay: v0.9.1, PR44 holdover and optimized PR44
+name: 'Paired traffic replay: v0.9.1, PR44 holdover and optimized PR44'
 on:
   push:
     branches: ['replay/v092-traffic-paired']
