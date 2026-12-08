@@ -1,5 +1,6 @@
 """One map search, deterministic recovery and optional expansion scheduling."""
 from dataclasses import replace
+from array import array
 from math import inf,radians,pi
 from hashlib import sha256
 from types import SimpleNamespace
@@ -67,7 +68,7 @@ def _retry_car(network,src,radius,wide,seen,cancel,*,previous=None,last=False,co
 
 
 def _witness_rank(result,traffic,sources=(),target=None,recovered=()):
-    uncertain=bool(recovered or target and target.air_fallback or any(s.position_assumption_uncertain for s in sources))
+    uncertain=bool(target and target.air_fallback or any(s.position_assumption_uncertain for s in sources))
     return (bool(traffic and traffic.incomplete),uncertain,result.seconds) if result is not None else (True,True,inf)
 
 
@@ -123,37 +124,49 @@ class SearchEngine:
                            tiles=len(self.records),walk_nodes=len(network.walk.osm_id),walk_edges=len(network.walk.edge_len),car_nodes=len(network.car.osm_id),
                            car_arcs=len(network.car.arc_edge),obstacles=len(network.obstacles),open_walk=len(self.open_index.walk),open_car=len(self.open_index.car),clean=network.clean,issues=network.issues)
     def _isolated_walk(self,sources,target,coverage,cancel,radius,blocked=()):
-        # Bounded undirected superset: disjoint loaded components skip solve();
-        # only sealed snap domains permit early component recovery.
+        # Disjoint physical components skip expensive weighted routing.
         n=self.network
         if not n.clean:return None
         graphs={'walk':n.walk,'car':n.car}
         groups=[s.roots for s in sources]+([target.attachments] if target else [])
         entries=[{(a.graph,v) for a in roots for v in graphs[a.graph].endpoints(a.edge)} for roots in groups]
         if len(entries)<2 or not all(entries):return None
-        opened={'walk':set(self.open_index.walk),'car':set(self.open_index.car)}
-        mixed=any(s.mode!='walking' for s in sources)
-        for i,roots in enumerate(entries):
+        mixed=any(s.mode!='walking' for s in sources) and (target is not None or any(s.mode!='car' for s in sources))
+        kinds=('walk','car') if mixed else ('car',) if all(s.mode=='car' for s in sources) else ('walk',)
+        # Undirected physical superset: even partial closures and turns cannot
+        # create a connection absent from this graph. Ignore blocked arcs here.
+        cache=getattr(n,'_meetup_components',None)
+        if cache is None:cache=n._meetup_components={}
+        if kinds not in cache:
+            labels={k:array('i',[-1])*len(graphs[k].lat) for k in kinds};component=0
+            for kind in kinds:
+                for v in range(len(labels[kind])):
+                    if labels[kind][v]>=0:continue
+                    stack=[(kind,v)];labels[kind][v]=component
+                    while stack:
+                        if cancel:cancel()
+                        k,u=stack.pop();g=graphs[k]
+                        neighbors=(g.arc_v[a] for a in g.outgoing(u)) if k=='car' else (v for rev in (False,True) for v,_,_ in g.outgoing(u,rev))
+                        if k=='car':neighbors=chain(neighbors,(g.arc_u[a] for a in row(g.node_in_offsets,g.node_in_arcs,u)))
+                        for z in neighbors:
+                            if labels[k][z]<0:labels[k][z]=component;stack.append((k,z))
+                        if mixed:
+                            other,z=('car',n.walk_to_car_node[u]) if k=='walk' else ('walk',n.car_to_walk_node[u])
+                            if z>=0 and labels[other][z]<0:labels[other][z]=component;stack.append((other,z))
+                    component+=1
+            cache[kinds]=labels
+        labels=cache[kinds]
+        if any(k not in labels for group in entries for k,_ in group):return None
+        components=[{labels[k][v] for k,v in group} for group in entries]
+        if set.intersection(*components):return None
+        opened={labels[k][v] for k in kinds for v in getattr(self.open_index,k)}
+        for i,ids in enumerate(components):
+            if all(ids & other for j,other in enumerate(components) if i!=j):continue
             src=sources[i] if i<len(sources) else target
             domain=max(radius,max(a.meters for a in groups[i]),src.free_radius if i<len(sources) else target.radius)
-            sealed=coverage.clearance(src.point)>domain+SAFETY
-            stack=list(roots);seen=set()
-            while stack and len(seen)<=2048:
-                if cancel:cancel()
-                kind,v=stack.pop()
-                if (kind,v) in seen:continue
-                if v in opened[kind]:sealed=False
-                seen.add((kind,v));g=graphs[kind]
-                if kind=='walk':
-                    stack.extend((kind,u) for rev in (False,True) for u,_,_ in g.outgoing(v,rev))
-                else:
-                    stack.extend((kind,g.arc_v[a]) for a in g.outgoing(v) if a not in blocked)
-                    stack.extend((kind,g.arc_u[a]) for a in row(g.node_in_offsets,g.node_in_arcs,v) if a not in blocked)
-                if mixed:
-                    other,u=('car',n.walk_to_car_node[v]) if kind=='walk' else ('walk',n.car_to_walk_node[v])
-                    if u>=0:stack.append((other,u))
-            if not stack and len(seen)<=2048 and any(not seen.intersection(e) for j,e in enumerate(entries) if j!=i):
-                event('isolated_component',slot=i,size=len(seen),sealed=sealed);return i,seen,sealed
+            sealed=not ids & opened and coverage.clearance(src.point)>domain+SAFETY
+            seen={(k,v) for k in kinds for v,c in enumerate(labels[k]) if c in ids}
+            event('isolated_component',slot=i,size=len(seen),sealed=sealed);return i,seen,sealed
         return None
 
     @traced('static_routing',lambda row:route_summary(row[2]))
@@ -610,7 +623,7 @@ class SearchEngine:
                         if preview_traffic is None and any(enabled):
                             preview_traffic=SimpleNamespace(nominal=candidate,lower=None,upper=None,incomplete=True,reason='no_api_key',requests=0)
                         preview=publish(candidate,positions,mobile,_incomplete_proof(fallback_meta),preview_traffic)
-                        uncertain=quality[1]
+                        uncertain=bool(rr) or quality[1]
                         preview.update(unavailable('position_assumption_uncertain' if uncertain else 'map_incomplete'))
                         preview.update(status='estimate',estimate=True,search_pending=True,position_assumption_uncertain=uncertain,
                                        near_groups=list(self.near_groups),loaded_tiles=len(self.records),target_air_fallback=bool(tt and tt.air_fallback),
