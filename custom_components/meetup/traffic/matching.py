@@ -114,7 +114,8 @@ def _overlap(a,b,c,d,limit=12.,*,length=None,with_span=False):
     ec,ed=abs(p[0]*uy-p[1]*ux),abs(q[0]*uy-q[1]*ux)
     if max(ec,ed)>limit:return None
     if with_span:
-        fa,fb=(((f*bx-p[0])*dx+(f*by-p[1])*dy)/(l*l) for f in (low,high))
+        origin=p[0]*dx+p[1]*dy;along=bx*dx+by*dy;den=l*l
+        fa,fb=(low*along-origin)/den,(high*along-origin)/den
         return low,high,max(0.,fa),min(1.,fb)
     return low,high
 

@@ -125,7 +125,7 @@ def open_interior_lower(network,index,sources,target,free,per_source,cancel=None
     root_edges={k:{a.edge for a in roots if a.graph==k} for k in ('walk','car')}
     # TransferOverlay may split the matching edge in the other mode.
     root_edges['walk'].update(network.car_to_walk_edge[e] for e in root_edges['car'] if network.car_to_walk_edge[e]>=0)
-    root_edges['car'].update(e for e,j in enumerate(network.car_to_walk_edge) if j in root_edges['walk'])
+    root_edges['car'].update(e for j in root_edges['walk'] for e in network.walk_to_car_edges.get(j,()))
     for kind,g,opens in (('walk',network.walk,index.walk),('car',network.car,index.car)):
         opened=set(opens)
         for e in root_edges[kind]:

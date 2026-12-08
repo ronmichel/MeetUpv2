@@ -658,6 +658,9 @@ def test_traffic_deadline_never_reuses_previous_route_after_closure(monkeypatch)
     initial=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01)
     assert initial.nominal and initial.reason=='local_within_tolerance'
     clock=[0.];monkeypatch.setattr(scheduler,'monotonic',lambda:clock[0])
+    # The new closure belongs to a different pinned vector payload.
+    client.run.snapshot.clear()
+    client.features=(Feature((a,b),'residential',None,None,True),)
     mock_observations(monkeypatch,lambda *args:Observation('closed'))
     original=scheduler.solve
     def interrupted(*args,**kwargs):
@@ -1247,7 +1250,8 @@ def test_moved_prefetch_includes_preferred_tiles_before_nominal_solve(monkeypatc
 
 
 @pytest.mark.parametrize('accuracy',[100.,None])
-def test_long_zero_drive_fallback_recovers_outside_gps_radius(tmp_path,accuracy):
+@pytest.mark.parametrize('late',[False,True])
+def test_long_zero_drive_fallback_recovers_outside_gps_radius(tmp_path,accuracy,late,monkeypatch):
     from custom_components.meetup.tile_grid import tile_bbox,point_tile,destination
     from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
     from custom_components.meetup.prepared import PreparedDisk
@@ -1262,7 +1266,17 @@ def test_long_zero_drive_fallback_recovers_outside_gps_radius(tmp_path,accuracy)
     client=FakeClient((Feature((a,b),'residential',None,None,True),))
     engine=SearchEngine(TileProvider(disk),PreparedDisk(tmp_path),client)
     positions=(Position(a,'car',1.4,accuracy),Position(d,'stationary',1.4,0.,True))
-    result=engine.calculate(positions,[True,False],radius=100.,car_recovery=500.,max_extensions=0)
+    from custom_components.meetup import search
+    clock=[100.];monkeypatch.setattr(search,'monotonic',lambda:clock[0])
+    original=engine._static
+    def delayed(*args,**kwargs):
+        row=original(*args,**kwargs)
+        if late:clock[0]=151.
+        return row
+    monkeypatch.setattr(engine,'_static',delayed)
+    previews=[]
+    result=engine.calculate(positions,[True,False],radius=100.,car_recovery=500.,max_extensions=0,on_progress=previews.append)
+    assert all(p['route_available'] and p['travel_seconds']<300. for p in previews),previews
     assert result['route_available'] and result['traffic_gps_recovery_sources']==[0],result
     assert result['position_assumption_uncertain'] and not result['within_tolerance'],result
     assert result['travel_seconds']<300.,result
