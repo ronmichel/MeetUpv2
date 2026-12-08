@@ -210,6 +210,10 @@ class SearchEngine:
                 except SnapError as exc:exc.slot=anchor;raise
             target=self.target_memo[1]
             if active():event('snap_target',slot=anchor,**snap_summary(target))
+        solve_key=(sources,target,tolerance,self.network.max_speed_mps)
+        if self.static_memo and len(self.static_memo)>3 and self.static_memo[3]==solve_key:
+            self.static_memo=(key,self.static_memo[1],None,solve_key)
+            event('static_cache_hit');return self.static_memo[1]
         failed={};isolated=None
         def route():
             nonlocal isolated
@@ -221,7 +225,9 @@ class SearchEngine:
             return solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance,proof_index=self.open_index,
                          _failed_car=failed if target or any(s.mode=='car' for s in sources) else None)
         result=route()
-        if result is None and can_expand and isolated is not None and not isolated[2]:
+        if result is not None:
+            row=(sources,target,result);self.static_memo=(key,row,None,solve_key);return row
+        if can_expand and isolated is not None and not isolated[2]:
             row=(sources,target,None);self.static_memo=(key,row,isolated);return row
         if result is None:
             # Add independent roots rather than replace them in a joint
@@ -555,7 +561,7 @@ class SearchEngine:
             keep=seeds|Coverage(frozenset(seeds)).frontier()
             self.records={k:r for k,r in self.records.items() if k in keep};self._invalidate_graph_memos();self.map_span=span
         if self.records and seeds.isdisjoint(self.records.keys()|Coverage(frozenset(self.records)).frontier()):
-            self.records={};self._invalidate_graph_memos();self.map_span=None
+            self.records={};self._invalidate_graph_memos();self.map_span=None;self.witness_tiles.clear()
         # A previous connection may legitimately exceed the optimization area.
         if self.map_span is None or not self.records:self.map_span=span
         initial_keys=set(self.records)
@@ -909,7 +915,10 @@ class SearchEngine:
             if traffic is not None:return dict(status='waiting_for_traffic_limit' if traffic.reason=='refresh_limit' else 'traffic_route_unavailable',traffic_reason=traffic.reason,route_available=False,**common)
             return dict(status='search_area_exhausted' if optional_stop else 'no_common_path' if not pending else 'waiting_for_osm_tiles',route_available=False,**common)
         optimum=result;modes=tuple(p.mode for p in positions)
-        result,traffic,held=self._hold_previous_point(result,sources,target,views,traffic,meta,enabled,recovered_traffic,retained,tolerance,modes,cancel)
+        held=False
+        if monotonic()<expansion_deadline:
+            try:result,traffic,held=self._hold_previous_point(result,sources,target,views,traffic,meta,enabled,recovered_traffic,retained,tolerance,modes,timed_cancel)
+            except _SearchTimeout:pass
         if session is None and any(enabled) and any(f and r.arcs for f,r in zip(enabled,result.routes)):
             meta['within_tolerance']=False;meta['conditional_map_within_tolerance']=False;meta['proof_scope']='physical_lower_only'
             traffic=SimpleNamespace(nominal=result,lower=result,upper=None,incomplete=True,reason='no_api_key',requests=0)

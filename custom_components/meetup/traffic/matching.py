@@ -8,6 +8,7 @@ from functools import lru_cache
 from ..csr_graph import ROADS,row
 from ..tile_grid import R,point_tile,tile_bbox,interpolate,distance,project
 
+# Carried evidence certifies the five-minute holdover model, not fresh measurements.
 KNOWN={'vector','vector_fallback','vector_carried','unmonitored','raster_green'}
 
 @dataclass(frozen=True,slots=True)
@@ -252,6 +253,10 @@ class Matcher:
         """All vector features plus fully covered free-flow arcs before solving."""
         loaded={k for kind,k in run.snapshot if kind=='vector'}
         history=getattr(run,'history',{}) if self.strategy!='raster' else {}
+        # Hybrid observations can fall back to raster when vectors are missing.
+        key=({k:run.get(*k) for k in run.snapshot if k[0]=='vector' or self.strategy!='vector'},history)
+        cached=getattr(self,'_bulk',None)
+        if cached is not None and cached[0]==key:return cached[1].copy()
         if not loaded and not history:return Evidence()
         c=self.network.car;hits=set()
         for k in sorted(loaded):hits.update(self._index(k,run.get('vector',k),run,cancel)[1].rows)
@@ -264,7 +269,8 @@ class Matcher:
         for a in hits:
             if cancel:cancel()
             result[a]=self.observe(a,run)
-        if not loaded:return Evidence(result)
+        if not loaded:
+            self._bulk=key,Evidence(result);return self._bulk[1].copy()
         # Fast conservative interior test for short arcs. At seams use the
         # exact same halo tile set as the feature matcher.
         edges=_latitude_edges(self.zoom);N=1<<self.zoom;nodes=[];boxes={};covered=bytearray(len(c.arc_u))
@@ -281,7 +287,7 @@ class Matcher:
             if cancel and a%4096==0:cancel()
             if a in result or nodes[u] is None:continue
             if nodes[u]>2*(c.arc_len[a]+20.) or self.tiles(a)<=loaded:covered[a]=1
-        return Evidence(result,bytes(covered))
+        self._bulk=key,Evidence(result,bytes(covered));return self._bulk[1].copy()
 
     def observe(self,arc,run):
         required=sorted(self.tiles(arc));payload=[run.get('vector',k) for k in required];full=all(p is not None for p in payload)
