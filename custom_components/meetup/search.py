@@ -210,6 +210,10 @@ class SearchEngine:
                 except SnapError as exc:exc.slot=anchor;raise
             target=self.target_memo[1]
             if active():event('snap_target',slot=anchor,**snap_summary(target))
+        solve_key=(sources,target,tolerance,self.network.max_speed_mps)
+        if self.static_memo and self.static_memo[3]==solve_key:
+            self.static_memo=(key,self.static_memo[1],None,solve_key)
+            event('static_cache_hit');return self.static_memo[1]
         failed={};isolated=None
         def route():
             nonlocal isolated
@@ -221,8 +225,9 @@ class SearchEngine:
             return solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance,proof_index=self.open_index,
                          _failed_car=failed if target or any(s.mode=='car' for s in sources) else None)
         result=route()
-        if result is None and can_expand and isolated is not None and not isolated[2]:
-            row=(sources,target,None);self.static_memo=(key,row,isolated);return row
+        normal=result is not None
+        if not normal and can_expand and isolated is not None and not isolated[2]:
+            row=(sources,target,None);self.static_memo=(key,row,isolated,None);return row
         if result is None:
             # Add independent roots rather than replace them in a joint
             # branch ledger. A sealed normal component remains admissible.
@@ -260,7 +265,7 @@ class SearchEngine:
                 sources=tuple(changed);target=new_target
                 if active():event('recovery_stage',stage=stage,sources=[snap_summary(x) for x in sources],target=snap_summary(target) if target else None)
                 result=route()
-        row=(sources,target,result);self.static_memo=(key,row,isolated);return row
+        row=(sources,target,result);self.static_memo=(key,row,isolated,solve_key if normal else None);return row
     def _reverse_traffic_recovery(self,sources,target,views,blocked,failed,seed_point,cancel):
         """One directed reachability pass per cost domain; solve validates any added roots."""
         n=self.network;c=n.car;changed=list(sources)
@@ -496,10 +501,12 @@ class SearchEngine:
             recovered,changed=recover_blocked(self.network,sources,target,enabled,accuracy,car_recovery,traffic,session,self.client,previous,cancel,cache_only=cache_only,near_radius=radius)
             # No Cartesian recovery search. Compare the single
             # candidate against the actual fixed or flexible objective.
-            accepted=[]
+            accepted=[];prior=traffic;prior_count=evidence_count
             def improves(tr,trial):
+                nonlocal prior,prior_count
                 if tr.nominal is None:return False
-                prior=traffic if len(session.run.snapshot)==evidence_count else revalidate_witness(self.network,sources,target,enabled,traffic,session,self.client,pinned,cancel)
+                if prior_count!=len(session.run.snapshot):
+                    prior=revalidate_witness(self.network,sources,target,enabled,traffic,session,self.client,pinned,cancel);prior_count=len(session.run.snapshot)
                 return prior is None or prior.nominal is None or (tr.nominal.seconds<prior.nominal.seconds-1e-8 if target is None else all(tr.nominal.individual_seconds[i]<prior.nominal.individual_seconds[i]-1e-8 for i in trial))
             # If the joint result is absent, apply all independently
             # confirmed corrections once. Otherwise try each alone.
@@ -513,7 +520,7 @@ class SearchEngine:
                     retry=evaluate(self.network,candidate,target,enabled,self.client,static=alternative,tolerance=tolerance,session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,on_validated=checkpoint,optimization_remaining=lambda:expansion_deadline-monotonic())
                     if improves(retry,trial):
                         sources,traffic,baseline=candidate,retry,alternative;accepted.extend(mobile[i] for i in trial)
-                        pinned=frozenset(session.run.snapshot);evidence_count=len(pinned)
+                        pinned=frozenset(session.run.snapshot);prior_count=evidence_count=len(pinned);prior=traffic
                         continue
                 c=self.network.car
                 session.tried_starts.update((i,c.edge_way[e],c.point(c.edge_u[e]),c.point(c.edge_v[e])) for i in trial for a in candidate[i].roots if a.graph=='car' for e in (a.edge,))
@@ -522,7 +529,8 @@ class SearchEngine:
             recovered_traffic=tuple(accepted)
         return sources,traffic,baseline,recovered_traffic
 
-    def calculate(self,positions,flags,*,radius=100.,car_recovery=500.,target_recovery=500.,max_area=600.,tolerance=10.,cache_only=False,cancel=None,max_extensions=36,source_ids=(),traffic_cache_only=False,max_driving_speed=160.,on_progress=None):
+    def calculate(self,positions,flags,*,radius=100.,car_recovery=500.,target_recovery=500.,max_area=600.,tolerance=10.,cache_only=False,cancel=None,max_extensions=36,source_ids=(),traffic_cache_only=None,max_driving_speed=160.,on_progress=None):
+        traffic_only=cache_only if traffic_cache_only is None else traffic_cache_only
         if cancel:cancel()
         if not 50<=max_driving_speed<=250:raise ValueError('invalid driving speed')
         car_cap=max_driving_speed/3.6
@@ -554,7 +562,7 @@ class SearchEngine:
             keep=seeds|Coverage(frozenset(seeds)).frontier()
             self.records={k:r for k,r in self.records.items() if k in keep};self._invalidate_graph_memos();self.map_span=span
         if self.records and seeds.isdisjoint(self.records.keys()|Coverage(frozenset(self.records)).frontier()):
-            self.records={};self._invalidate_graph_memos();self.map_span=None
+            self.records={};self._invalidate_graph_memos();self.map_span=None;self.witness_tiles.clear()
         # A previous connection may legitimately exceed the optimization area.
         if self.map_span is None or not self.records:self.map_span=span
         initial_keys=set(self.records)
@@ -619,7 +627,7 @@ class SearchEngine:
                 saved_routes.clear()
                 for entry in entries:
                     updated=current(entry,snapshot)
-                    if entry is published:published=updated
+                    if published is not None and entry[0] is published[0] and entry[1:3]==published[1:3] and entry[7] is published[7] and entry[9]==published[9]:published=updated
                     if updated is None:continue
                     key=rank(updated)[0]
                     other=saved_routes.get(key)
@@ -747,7 +755,7 @@ class SearchEngine:
                     if session is not None:meta=dict(fallback_meta,**snap_metadata(self.network,self.open_index,sources,target,result,coverage,tuple(domains[i] for i in mobile)))
                     else:
                         meta=fallback_meta.copy();remember(None,sources,target,recovered_traffic)
-                        proof_key=(self.static_memo[0],tuple(domains[i] for i in mobile),sources,target)
+                        proof_key=(tolerance,tuple(domains[i] for i in mobile),sources,target,result)
                         if self.proof_memo is None or self.proof_memo[0]!=proof_key:
                             self.proof_memo=(proof_key,proof(self.network,self.open_index,sources,target,result,coverage,proof_key[1],tolerance,cancel))
                         meta=dict(self.proof_memo[1]);remember(None,sources,target,recovered_traffic)
@@ -780,7 +788,7 @@ class SearchEngine:
                     sources,target,result=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline)
                     accept_fallback()
                 if session is not None and result and (not mandatory or terminal or not saved_routes or traffic_missing):
-                    sources,traffic,baseline,recovered_traffic=self._evaluate_and_recover_traffic(sources,target,result,enabled,tuple(positions[i].accuracy for i in mobile),mobile,car_recovery,radius,previous,tolerance,coverage,session,cache_only or traffic_cache_only,cancel,expansion_deadline,failed_traffic,remember)
+                    sources,traffic,baseline,recovered_traffic=self._evaluate_and_recover_traffic(sources,target,result,enabled,tuple(positions[i].accuracy for i in mobile),mobile,car_recovery,radius,previous,tolerance,coverage,session,traffic_only,cancel,expansion_deadline,failed_traffic,remember)
                     result=traffic.nominal;views=traffic.nominal_views
                     if result is None:
                         if restore_saved():break
@@ -806,9 +814,9 @@ class SearchEngine:
                                     if baseline:
                                         sources,target=ss,tt
                                         recovered_traffic=tuple(mobile[i] for i,s in enumerate(sources) if enabled[i] and s.position_assumption_uncertain)
-                                        traffic=evaluate(self.network,sources,target,enabled,self.client,static=baseline,tolerance=tolerance,session=session,cache_only=cache_only or traffic_cache_only,cancel=cancel,coverage=coverage,on_validated=lambda tr:remember(tr,sources,target,recovered_traffic),optimization_remaining=lambda:expansion_deadline-monotonic())
+                                        traffic=evaluate(self.network,sources,target,enabled,self.client,static=baseline,tolerance=tolerance,session=session,cache_only=traffic_only,cancel=cancel,coverage=coverage,on_validated=lambda tr:remember(tr,sources,target,recovered_traffic),optimization_remaining=lambda:expansion_deadline-monotonic())
                                         result,views=traffic.nominal,traffic.nominal_views
-                    if result:remember(replace(traffic,lower=None,upper=None),sources,target,recovered_traffic)
+                    if result:remember(traffic,sources,target,recovered_traffic)
                     witness=traffic.upper or traffic.nominal
                     update_domains()
                     # Re-evaluate the optimistic outside horizon against the
@@ -908,7 +916,10 @@ class SearchEngine:
             if traffic is not None:return dict(status='waiting_for_traffic_limit' if traffic.reason=='refresh_limit' else 'traffic_route_unavailable',traffic_reason=traffic.reason,route_available=False,**common)
             return dict(status='search_area_exhausted' if optional_stop else 'no_common_path' if not pending else 'waiting_for_osm_tiles',route_available=False,**common)
         optimum=result;modes=tuple(p.mode for p in positions)
-        result,traffic,held=self._hold_previous_point(result,sources,target,views,traffic,meta,enabled,recovered_traffic,retained,tolerance,modes,cancel)
+        held=False
+        if monotonic()<expansion_deadline:
+            try:result,traffic,held=self._hold_previous_point(result,sources,target,views,traffic,meta,enabled,recovered_traffic,retained,tolerance,modes,timed_cancel)
+            except _SearchTimeout:pass
         if session is None and any(enabled) and any(f and r.arcs for f,r in zip(enabled,result.routes)):
             meta['within_tolerance']=False;meta['conditional_map_within_tolerance']=False;meta['proof_scope']='physical_lower_only'
             traffic=SimpleNamespace(nominal=result,lower=result,upper=None,incomplete=True,reason='no_api_key',requests=0)

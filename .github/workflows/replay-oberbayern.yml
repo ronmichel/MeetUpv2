@@ -2,61 +2,70 @@ name: Exact routing replay
 on:
   push:
     branches: ['test/**']
+  workflow_run:
+    workflows: ['Random Oberbayern PBF routing']
+    types: [completed]
+    branches: [main, 'test/**']
   workflow_dispatch:
     inputs:
       source_run:
-        description: Previous PBF run ID (empty = latest map, historical fixtures)
+        description: Previous PBF run ID (empty = rolling latest eight failed cases)
         required: false
         type: string
       case_artifact:
-        description: Previous PBF case artifact name, e.g. pbf-3-15-0
+        description: Optional previous PBF case artifact name, e.g. pbf-3-15-0
         required: false
         type: string
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.workflow_run.head_branch || github.ref_name }}
+  cancel-in-progress: false
 jobs:
-  osm:
+  collect:
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.head_repository.full_name == github.repository && (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'timed_out'))
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    outputs:
+      matrix: ${{ steps.cases.outputs.matrix }}
+      count: ${{ steps.cases.outputs.count }}
     steps:
       - uses: actions/checkout@v7.0.1
-      - name: Check replay input
+      - name: Select rolling failures or explicit manual replay
+        id: cases
         env:
+          GH_TOKEN: ${{ github.token }}
           SOURCE_RUN: ${{ inputs.source_run }}
           CASE_ARTIFACT: ${{ inputs.case_artifact }}
         run: |
-          if [[ -n "$SOURCE_RUN" && ! "$SOURCE_RUN" =~ ^[0-9]+$ ]]; then exit 1; fi
-          if [[ -z "$SOURCE_RUN" && -n "$CASE_ARTIFACT" ]]; then exit 1; fi
-      - if: inputs.source_run == '' || inputs.source_run == null
-        run: bash scripts/fetch_oberbayern.sh "$RUNNER_TEMP/osm"
-      - if: inputs.source_run != '' && inputs.source_run != null
-        uses: actions/download-artifact@v4
-        with:
-          name: oberbayern-pbf
-          run-id: ${{ inputs.source_run }}
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/osm
-      - run: (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: oberbayern-pbf
-          path: ${{ runner.temp }}/osm/
-          compression-level: 0
-          retention-days: 30
+          set -euo pipefail
+          if [[ -z "$SOURCE_RUN" ]]; then
+            test -z "$CASE_ARTIFACT"
+            python scripts/rolling_replay.py
+          else
+            [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+            python - <<'PY'
+          import json, os
+          matrix = [dict(id=str(i), source_run=os.environ['SOURCE_RUN'], artifact=os.environ['CASE_ARTIFACT'],
+                         case_b64='', checksum='', shard=i, shards=6) for i in range(6)]
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              print('matrix=' + json.dumps({'include': matrix}, separators=(',', ':')), file=f)
+              print('count=6', file=f)
+          PY
+          fi
   replay:
-    needs: osm
+    needs: collect
+    if: needs.collect.outputs.count != '0'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3, 4, 5]
+      matrix: ${{ fromJSON(needs.collect.outputs.matrix) }}
+    name: Replay ${{ matrix.id }}
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.13'
@@ -64,32 +73,41 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: oberbayern-pbf
+          run-id: ${{ matrix.source_run }}
+          github-token: ${{ github.token }}
           path: ${{ runner.temp }}/osm
       - run: (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
-      - if: inputs.case_artifact != '' && inputs.case_artifact != null
+      - if: matrix.artifact != ''
         uses: actions/download-artifact@v4
         with:
-          name: ${{ inputs.case_artifact }}
-          run-id: ${{ inputs.source_run }}
+          name: ${{ matrix.artifact }}
+          run-id: ${{ matrix.source_run }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/fixture
       - name: Replay saved GPS and traffic (600 s certification deadline per GPS phase)
         env:
           SHARD: ${{ matrix.shard }}
-          CASE_ARTIFACT: ${{ inputs.case_artifact }}
+          SHARDS: ${{ matrix.shards }}
+          CASE_ARTIFACT: ${{ matrix.artifact }}
+          CASE_B64: ${{ matrix.case_b64 }}
+          PBF_SHA256: ${{ matrix.checksum }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/results"
+          mkdir -p "$RUNNER_TEMP/results" "$RUNNER_TEMP/fixture"
           args=()
-          if [[ -n "$CASE_ARTIFACT" ]]; then
+          if [[ -n "$CASE_B64" ]]; then
+            printf '%s  %s\n' "$PBF_SHA256" "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" | sha256sum -c -
+            printf '%s' "$CASE_B64" | base64 -d > "$RUNNER_TEMP/fixture/random.json"
+            args+=(--fixtures "$RUNNER_TEMP/fixture/random.json")
+          elif [[ -n "$CASE_ARTIFACT" ]]; then
             test -s "$RUNNER_TEMP/fixture/random.json"
             cmp "$RUNNER_TEMP/fixture/PBF_SHA256SUMS" "$RUNNER_TEMP/osm/SHA256SUMS"
             args+=(--fixtures "$RUNNER_TEMP/fixture/random.json")
           fi
-          python -u scripts/replay_oberbayern.py --pbf "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" --shard "$SHARD" --shards 6 --seed "$GITHUB_RUN_ID" --output "$RUNNER_TEMP/results/replay.json" "${args[@]}" | tee "$RUNNER_TEMP/results/replay.log"
+          python -u scripts/replay_oberbayern.py --pbf "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" --shard "$SHARD" --shards "$SHARDS" --seed "$GITHUB_RUN_ID" --output "$RUNNER_TEMP/results/replay.json" "${args[@]}" | tee "$RUNNER_TEMP/results/replay.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: replay-${{ matrix.shard }}
+          name: replay-${{ matrix.id }}
           path: ${{ runner.temp }}/results/
           retention-days: 30

@@ -1,5 +1,7 @@
 """TomTom HTTP client: pinned RAM tiles, no credential-bearing diagnostics."""
 from dataclasses import dataclass
+from collections import OrderedDict
+from types import MappingProxyType
 from threading import RLock,Lock
 from weakref import WeakValueDictionary
 from hashlib import sha256
@@ -33,16 +35,35 @@ class Run:
     def __init__(self,client):
         self.started=monotonic()
         self.snapshot={k:v for k,v in client.cache.items() if client.valid(k,v,self.started)}
-        self.requests=0
+        history=client.account.road_history
+        for k,(_,expires) in tuple(history.items()):
+            if expires<=self.started:del history[k]
+        self.history=MappingProxyType({k:pieces for k,(pieces,_) in history.items()})
+        self._account=client.account;self.requests=0
         if active():record('traffic_cache_start',pinned=len(self.snapshot),expired=len(client.cache)-len(self.snapshot))
     def get(self,kind,key):
         t=self.snapshot.get((kind,key));return t.payload if t is not None else None
+
+    def remember_road(self,key,pieces,tiles):
+        # Only actual vector measurements, never carried data or repeated
+        # matching, can extend the five-minute lifetime.
+        account=self._account
+        with account.lock:
+            entries=[(k,self.snapshot['vector',k]) for k in tiles if ('vector',k) in self.snapshot]
+            if not entries or any(account.cache.get(('vector',k)) is not tile for k,tile in entries):return
+            expires=min(tile.created for _,tile in entries)+300.
+            old=account.road_history.get(key)
+            if old is not None and old[1]>expires:return
+            account.road_history.pop(key,None)
+            if pieces and expires>monotonic():
+                account.road_history[key]=(pieces,expires)
+                while len(account.road_history)>4096:account.road_history.popitem(last=False)
 
 
 class Account:
     """Shared RAM, authentication and bounded daily quota buckets per key."""
     def __init__(self,ledger,limits):
-        self.ledger=ledger;self.limits=limits;self.clients=WeakValueDictionary();self.cache={};self.lock=RLock();self.fetch_lock=Lock()
+        self.ledger=ledger;self.limits=limits;self.clients=WeakValueDictionary();self.cache={};self.road_history=OrderedDict();self.lock=RLock();self.fetch_lock=Lock()
         self.disabled=False;self.backoff=0.;self.opener=build_opener(_NoRedirect())
     def reserve(self,kind):
         # Called under the account lock before each HTTP attempt. One row
@@ -96,6 +117,8 @@ class TrafficClient:
         return tile.expires>now and tile.created+self.ttl>now and (self.strategy not in ('vector','raster') or key[0]==self.strategy)
     def begin(self):
         with self.lock:return Run(self)
+    def clear_cache(self):
+        with self.lock:self.cache.clear();self.account.road_history.clear()
     @traced('traffic_fetch')
     def fetch(self,run,kind,tile,*,timeout=8.,cache_only=False):
         record('traffic_fetch_start',kind_name=kind,tile=tile,cache_only=cache_only)
