@@ -675,3 +675,29 @@ def test_connection_after_45_seconds_still_fetches_traffic(tmp_path,monkeypatch)
     out=engine.calculate((Position(a,'car',1.4,0.),Position(b,'stationary',1.4,0.)),(True,False),radius=10.,max_extensions=0,on_progress=previews.append)
     assert out['route_available'] and out['travel_seconds']==pytest.approx(40.,abs=.001),out
     assert previews and all(p['route_available'] and p['travel_seconds']>=39.99 for p in previews)
+
+
+def test_last_resort_resumes_after_bounded_attempts(tmp_path,monkeypatch):
+    from test_core import src
+    points=[xy(x,y) for y in range(0,1000,100) for x in (0,100)]
+    net=compile_network(osm(points,[((i,i+1),{}) for i in range(1,20,2)]))
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.network=net;engine.guard=ConnectorGuard(net)
+    coverage=search.Coverage(frozenset(point_tile(p) for p in points))
+    engine.open_index=search.OpenIndex.build(net,coverage)
+    sources=(src(net,points[0],'walking'),src(net,points[-1],'walking'))
+    roots=[src(net,points[i],'walking').roots[0] for i in range(2,20,2)]
+    calls=[]
+    def island(ss,*args):
+        return (0,set(),True) if len(ss[0].roots)<10 else None
+    def advance(network,p,attachments,*args,**kwargs):
+        calls.append(len(attachments))
+        return roots[len(attachments)-1]
+    monkeypatch.setattr(engine,'_isolated_walk',island)
+    monkeypatch.setattr(search,'last_walk',advance)
+    first=engine._last_resort(sources,None,coverage,None,1.)
+    assert first[2] is None and engine.resort_memo[2] and len(first[0][0].roots)==9
+    second=engine._last_resort(sources,None,coverage,None,1.)
+    assert second[2] is not None and not engine.resort_memo[2]
+    assert calls==list(range(1,10))
+    assert engine._last_resort(sources,None,coverage,None,1.)[2] is second[2]

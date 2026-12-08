@@ -375,9 +375,13 @@ class SearchEngine:
     @traced('last_resort',lambda row:route_summary(row[2]))
     def _last_resort(self,sources,target,coverage,cancel,radius,*,deadline=inf,cost_views=None,blocked=frozenset(),seed_point=None):
         """Exhaust alternate directed entries on the loaded physical graph."""
-        key=(sources,target,coverage.keys,radius,blocked,seed_point,tuple(None if v is None else (v.costs,v.pieces) for v in cost_views or ()))
-        memo=self.traffic_resort_memo if cost_views is not None else self.resort_memo
-        if memo and memo[0]==key:return memo[1]
+        key=(self.key,sources,target,coverage.keys,radius,blocked,seed_point,tuple(None if v is None else (v.costs,v.pieces) for v in cost_views or ()))
+        attr='traffic_resort_memo' if cost_views is not None else 'resort_memo'
+        memo=getattr(self,attr)
+        if memo and memo[0]==key:
+            if not memo[2]:return memo[1]
+            sources,target,_=memo[1]
+        def resume():setattr(self,attr,(key,(sources,target,None),True))
         failed={}
         for attempt in range(8):
             if monotonic()>=deadline:return sources,target,None
@@ -390,7 +394,7 @@ class SearchEngine:
             if not attempt and cost_views is not None and any(s.mode=='car' for s in sources):
                 changed=list(self._reverse_traffic_recovery(sources,target,cost_views,blocked,failed,seed_point,cancel))
                 if tuple(changed)!=sources:
-                    sources=tuple(changed);failed.clear();continue
+                    sources=tuple(changed);resume();failed.clear();continue
             for i,src in enumerate(sources):
                 if isolated is not None and i!=isolated or target and failed and i not in failed:continue
                 if src.mode=='car':
@@ -428,13 +432,10 @@ class SearchEngine:
                 a=last_walk(self.network,target.point,target.walk,cancel,reverse=True,guard=self.guard,coverage=coverage)
                 if a is not None:new_target=replace(target,walk=target.walk+(a,),radius=max(target.radius,a.meters),recovered=True,air_fallback=True)
             if tuple(changed)==sources and new_target==target:break
-            sources=tuple(changed);target=new_target;failed.clear()
+            sources=tuple(changed);target=new_target;resume();failed.clear()
             if active():event('recovery_stage',stage='last_resort',sources=[snap_summary(x) for x in sources],target=snap_summary(target) if target else None)
         else:result=None;attempt=8  # bounded recovery is not an impossibility proof
-        row=(sources,target,result);memo=(key,row,attempt==8)
-        if cost_views is not None:self.traffic_resort_memo=memo
-        else:self.resort_memo=memo
-        return row
+        row=(sources,target,result);setattr(self,attr,(key,row,attempt==8));return row
 
     def map_current(self):
         return all(self.provider.current(r) for r in self.records.values())
