@@ -1,0 +1,108 @@
+from types import SimpleNamespace
+from custom_components.meetup.search import _witness_rank
+from custom_components.meetup.flightlog import error_code
+from urllib.error import URLError
+from http.client import IncompleteRead
+
+
+def test_complete_traffic_witness_precedes_faster_incomplete():
+    complete=SimpleNamespace(incomplete=False)
+    incomplete=SimpleNamespace(incomplete=True)
+    assert _witness_rank(SimpleNamespace(seconds=843),complete)<_witness_rank(SimpleNamespace(seconds=674),incomplete)
+    assert _witness_rank(SimpleNamespace(seconds=600),complete)<_witness_rank(SimpleNamespace(seconds=843),complete)
+    assert _witness_rank(None,None)>_witness_rank(SimpleNamespace(seconds=843),incomplete)
+
+
+def test_network_error_codes_do_not_leak_details():
+    assert error_code(URLError('https://secret.example/token'))=='URLError'
+    assert error_code(IncompleteRead(b'secret'))=='IncompleteRead'
+
+
+def test_first_estimate_precedes_map_proof(tmp_path,monkeypatch):
+    import time
+    from custom_components.meetup import search
+    from custom_components.meetup.tile_grid import point_tile,tile_bbox,destination
+    from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
+    from custom_components.meetup.prepared import PreparedDisk
+    from custom_components.meetup.proximity import Position
+    from test_core import xy,osm
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);a=((s+n)/2,(w+e)/2);b=destination(a,90,100.)
+    disk=TileDisk(tmp_path);disk.write(TileRecord(key,tuple(osm([a,b],[((1,2),{})])),time.time(),'test'))
+    engine=search.SearchEngine(TileProvider(disk),PreparedDisk(tmp_path))
+    previews=[];original=search.proof
+    def proof(*args,**kwargs):
+        assert previews and previews[0]['route_available'] and previews[0]['status']=='estimate'
+        assert previews[0]['search_pending'] and not previews[0]['within_tolerance']
+        return original(*args,**kwargs)
+    monkeypatch.setattr(search,'proof',proof)
+    result=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),(False,False),
+                            radius=5.,cache_only=True,on_progress=previews.append)
+    assert previews and result['route_available'] and result['within_tolerance']
+
+
+def test_matcher_append_keeps_only_unaffected_feature_domains():
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.traffic.matching import Matcher
+    from custom_components.meetup.traffic.mvt import Feature
+    from test_traffic import FakeRun
+    from test_core import xy,osm
+    points=[xy(0),xy(100),xy(50000),xy(50100),xy(0,5),xy(100,5)]
+    raw=osm(points,[((1,2),{}),((3,4),{}),((5,6),{})])
+    n=compile_network(raw[:6]+[raw[6],raw[7]])
+    matcher=Matcher(n);run=FakeRun()
+    near=next(iter(matcher.tiles(next(iter(n.car.arcs(0))))));far=next(iter(matcher.tiles(next(iter(n.car.arcs(1))))))
+    assert near!=far
+    near_features=(Feature(tuple(points[:2]),'residential',.5,None,False),)
+    far_features=(Feature(tuple(points[2:4]),'residential',.5,None,False),)
+    before_near=matcher._index(near,near_features,run)
+    before_far=matcher._index(far,far_features,run)
+    grown=compile_network([raw[8]],n);after=matcher.for_append(grown)
+    assert near not in after.indices
+    assert after.indices[far] is before_far
+    assert after._index(near,near_features,run) is not before_near
+    assert after.size==sum(entry[2] for entry in after.indices.values())
+
+
+import pytest
+
+
+@pytest.mark.parametrize('kind',['free','fixed','mixed'])
+def test_reverse_recovery_does_not_move_reachable_car(kind):
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.connector import ConnectorGuard
+    from custom_components.meetup.zone_approach import prepare_target
+    from custom_components.meetup.traffic.matching import TrafficCostView
+    from custom_components.meetup.search import SearchEngine
+    from test_core import xy,osm,src
+    points=[xy(0),xy(1000),xy(2000,2000),xy(2100,2000)]
+    n=compile_network(osm(points,[((1,2),{}),((3,4),{})]))
+    engine=SearchEngine(None,None);engine.network=n
+    healthy=src(n,xy(100),'car');isolated=src(n,xy(2050,2000),'car')
+    sources=(healthy,isolated)+( (src(n,xy(700),'walking'),) if kind=='mixed' else () )
+    view=TrafficCostView(n.car)
+    views=(view,view)+( (None,) if kind=='mixed' else () )
+    target=prepare_target(n,ConnectorGuard(n),xy(900),10.) if kind=='fixed' else None
+    changed=engine._reverse_traffic_recovery(sources,target,views,frozenset(),{},xy(500),None)
+    assert changed[0] is healthy
+    assert len(changed[1].roots)>len(isolated.roots)
+    assert changed[1].position_assumption_uncertain
+    if kind=='mixed':assert changed[2] is sources[2]
+
+
+def test_traffic_preview_precedes_first_fetch():
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.connector import ConnectorGuard
+    from custom_components.meetup.zone_approach import prepare_target
+    from custom_components.meetup.solver import solve
+    from custom_components.meetup.traffic.scheduler import evaluate
+    from test_traffic import FakeClient
+    from test_core import xy,osm,src
+    n=compile_network(osm([xy(0),xy(100)],[((1,2),{})]))
+    sources=(src(n,xy(0),'car'),);target=prepare_target(n,ConnectorGuard(n),xy(100),1.)
+    static=solve(n,sources,target);previews=[]
+    class Client(FakeClient):
+        def fetch(self,*args,**kwargs):
+            assert previews and previews[0].nominal is not None and previews[0].upper is None
+            return super().fetch(*args,**kwargs)
+    result=evaluate(n,sources,target,(True,),Client(),static=static,on_validated=previews.append)
+    assert previews and result.nominal and not result.incomplete

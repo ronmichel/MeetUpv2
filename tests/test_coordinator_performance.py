@@ -335,3 +335,33 @@ def test_overpass_budget_setting_is_mib(tmp_path,monkeypatch):
         c.settings=settings
         engine=c._build()
         assert engine.provider.overpass.budget.bytes_limit==expected*1024*1024
+
+
+def test_progress_and_followup_guard_against_superseded_snapshots(monkeypatch):
+    module=load_coordinator(monkeypatch)
+    c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
+    snap=((Position(xy(0),'walking',1.4,0.),Position(xy(100),'walking',1.4,0.)),(False,False))
+    c._last_input=None;c._generation=0;c._closed=False;c.slots=('a','b');c.count=2;c._engine_lock=RLock()
+    c.settings={'log_first_route_seconds':0,'log_optimal_route_seconds':0}
+    c.data=None;c.snapshot=lambda:snap
+    updates=[]
+    c.async_set_updated_data=lambda data:updates.append(data)
+    def calculate(*args,**kw):
+        kw['on_progress'](dict(status='estimate',route_available=True,search_pending=True,individual_seconds=[50.,50.]))
+        return dict(status='estimate',route_available=True,search_pending=True,individual_seconds=[50.,50.],travel_seconds=50.)
+    c._engine=SimpleNamespace(calculate=calculate)
+    async def executor(fn,*args):
+        data=fn(*args);await asyncio.sleep(0);return data
+    c.hass=SimpleNamespace(async_add_executor_job=executor,async_create_task=lambda task:task.close())
+    async def run():
+        result=await c._async_update_data()
+        assert updates and updates[0]['source_points']==[p.point for p in snap[0]]
+        assert result['search_pending'] and c._followup is not None
+        c._cancel_followup();c._plan_followup(result,snap,0,asyncio.get_running_loop())
+        assert c._followup is None  # no tight loop without a changed result
+        async def superseded(fn,*args):
+            data=fn(*args);c.cancel();await asyncio.sleep(0);return data
+        c.hass.async_add_executor_job=superseded
+        await c._async_update_data()
+        assert len(updates)==1
+    asyncio.run(run())

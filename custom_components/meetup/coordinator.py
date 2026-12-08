@@ -1,5 +1,5 @@
 """Home Assistant lifecycle; a frozen input snapshot crosses the executor boundary."""
-from asyncio import CancelledError
+from asyncio import CancelledError,get_running_loop
 from datetime import timedelta,datetime,timezone
 from pathlib import Path
 from threading import Event,RLock
@@ -34,7 +34,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self.modes=tuple(self.settings['modes']);self.speeds=tuple(self.settings['speeds']);self.traffic=tuple(self.settings['traffic'])
         self._closed=False;self._event=Event();self._engine=None;self._generation=0;self._last_input=None;self._last_calculated=0.;self._engine_lock=RLock();self._unsub_sources=None
         super().__init__(hass,_LOGGER,name='MeetUpv2',update_interval=timedelta(seconds=max(5,int(self.settings.get('refresh_seconds',15)))),config_entry=entry)
-    def cancel(self):self._generation+=1;self._event.set()
+    def _cancel_followup(self):
+        handle=getattr(self,'_followup',None)
+        if handle is not None:handle.cancel();self._followup=None
+    def cancel(self):
+        self._generation+=1;self._event.set();self._cancel_followup();self._followup_key=None
     @callback
     def _source_changed(self,event):
         if not self._closed and (self._last_input is None or self.changed(self._last_input,self.snapshot())):self.hass.async_create_task(self.async_request_refresh())
@@ -139,12 +143,35 @@ class MeetingCoordinator(DataUpdateCoordinator):
         return (a[1]!=b[1] or len(a[0])!=len(b[0]) or classify(a[0],together)!=classify(b[0],together)
                 or nearby_groups(a[0],a[1],(self.data or {}).get('near_groups',()))!=nearby_groups(b[0],b[1],(self.data or {}).get('near_groups',()))
                 or any(x.mode!=y.mode or x.zone!=y.zone or x.walking_mps!=y.walking_mps or x.accuracy!=y.accuracy or distance(x.point,y.point)>float(self.settings.get('movement_m',5)) for x,y in zip(a[0],b[0])))
+    def _snapshot_data(self,result,snap):
+        result=dict(result,source_points=[p.point for p in snap[0]],travel_modes=[p.mode for p in snap[0]],
+                    traffic_enabled=list(snap[1]),gps_accuracy_m=[p.accuracy for p in snap[0]],
+                    position_quality=['unknown' if p.accuracy is None else 'good' if p.accurate else 'low' for p in snap[0]])
+        return schedule(result,[p.stationary for p in snap[0]],self.data)
+    def _plan_followup(self,result,snap,generation,loop):
+        # A per-run traffic quota is not a daily budget or cooldown.
+        blocked_map={'request_budget','download_budget','overpass_cooldown','overpass_unavailable','osm_unavailable','budget_ledger_error','connection_memory_limit'}
+        blocked_traffic=TRAFFIC_ERRORS.keys()-{'refresh_limit'} | {'no_tile_progress','client_closed'}
+        if not result.get('route_available') or not result.get('search_pending') or result.get('within_tolerance') or result.get('gps_snapshot_superseded') or result.get('map_reason') in blocked_map or result.get('traffic_reason') in blocked_traffic:return
+        key=(snap,tuple(round(value,1) if type(value) is float else value for value in (result.get(k) for k in ('loaded_tiles','traffic_evidence_tiles','travel_seconds','conditional_lower_seconds','traffic_lower_seconds','traffic_upper_seconds','traffic_data_incomplete','map_reason','traffic_reason'))))
+        if getattr(self,'_followup_key',None)==key:return  # regular refresh can retry unchanged evidence
+        self._followup_key=key
+        def refresh():
+            self._followup=None
+            if not self._closed and generation==self._generation and not self.changed(snap,self.snapshot()):
+                self.hass.async_create_task(self.async_request_refresh())
+        self._followup=loop.call_later(2.,refresh)
     async def _async_update_data(self):
+        self._cancel_followup()
         if self._closed:return pending_data()
         snap=self.snapshot()
         if snap is None:
             self._last_input=None;return self.waiting()
         generation=self._generation;source_ids=self.slots[:self.count];self._event=Event();event=self._event
+        loop=get_running_loop();publishing=True
+        def deliver(snapshot,data):
+            if publishing and not self._closed and generation==self._generation and not event.is_set() and not self.changed(snapshot,self.snapshot()):
+                self.async_set_updated_data(self._snapshot_data(data,snapshot))
         def check():
             if event.is_set():raise SearchSuperseded
         if self._engine is None:
@@ -167,7 +194,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 return run_recorded(lambda:Path(self.hass.config.path('meetup/logs')),engine.calculate,*snapshot,limits=limits,inputs=inputs,
                     secret=self.settings.get('tomtom_key',''),state=self._flight_state,identity=identity,manual=manual,
                     same_inputs=lambda a,b:a[1:]==b[1:] and not self.changed(a[0],b[0]),
-                    details=lambda:dict(pbf_status=pbf_status(engine,bool(self.settings.get('pbf_path'))),cached_tiles_at_end=sum(1 for _ in engine.provider.disk.root.glob('*.json.gz'))),max_driving_speed=float(self.settings.get('max_driving_speed',160)),radius=float(self.settings.get('max_snap',100)),car_recovery=float(self.settings.get('car_gps_recovery_m',500)),target_recovery=float(self.settings.get('target_recovery_m',500)),max_area=float(self.settings.get('max_area',600)),tolerance=float(self.settings.get('optimization_tolerance',10)),cache_only=cache_only,cancel=check,source_ids=source_ids,traffic_cache_only=traffic_cache_only)
+                    details=lambda:dict(pbf_status=pbf_status(engine,bool(self.settings.get('pbf_path'))),cached_tiles_at_end=sum(1 for _ in engine.provider.disk.root.glob('*.json.gz'))),max_driving_speed=float(self.settings.get('max_driving_speed',160)),radius=float(self.settings.get('max_snap',100)),car_recovery=float(self.settings.get('car_gps_recovery_m',500)),target_recovery=float(self.settings.get('target_recovery_m',500)),max_area=float(self.settings.get('max_area',600)),tolerance=float(self.settings.get('optimization_tolerance',10)),cache_only=cache_only,cancel=check,source_ids=source_ids,traffic_cache_only=traffic_cache_only,on_progress=lambda data:loop.call_soon_threadsafe(deliver,snapshot,data))
         try:
             stationary=self._last_input is not None and not self.changed(self._last_input,snap)
             pause=not self.settings.get('traffic_refresh_stationary',False)
@@ -208,13 +235,12 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         return schedule({**self.data,'gps_snapshot_superseded':True},[p.stationary for p in self._last_input[0]] if self._last_input else [p.stationary for p in snap[0]],self.data)
                     result['gps_snapshot_superseded']=True
             self._last_input=snap;self._last_calculated=monotonic()
-            result['source_points']=[p.point for p in snap[0]];result['travel_modes']=[p.mode for p in snap[0]]
-            result['traffic_enabled']=list(snap[1]);result['gps_accuracy_m']=[p.accuracy for p in snap[0]]
-            result['position_quality']=['unknown' if p.accuracy is None else 'good' if p.accurate else 'low' for p in snap[0]]
-            return schedule(result,[p.stationary for p in snap[0]],self.data)
+            self._plan_followup(result,snap,generation,loop)
+            return self._snapshot_data(result,snap)
         except CancelledError:event.set();raise
         except SearchSuperseded:return self.data if generation!=self._generation and self.data else pending_data()
         except (OSError,ValueError) as exc:raise UpdateFailed(type(exc).__name__) from None
+        finally:publishing=False
     async def update_slot(self,key,i,value):
         if not 0<=i<self.count:raise ValueError('invalid slot')
         if key=='sources' and value!=UNASSIGNED:

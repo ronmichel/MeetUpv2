@@ -182,7 +182,20 @@ class Matcher:
         """Only called by the conflict-checked append compiler; old arc IDs survive."""
         other=Matcher(network,self.zoom,self.strategy,self.limit/(1024*1024))
         other.required=self.required.copy()
-        # A new parallel arc can change ambiguity even for existing IDs.
+        # A new parallel arc (or an adjacent closure) may change old matches.
+        # Test the entire buffered feature domain, not merely the tile bbox:
+        # MVT features can legally extend beyond their nominal tile.
+        c=network.car;new_edges={c.arc_edge[a] for a in range(len(self.network.car.arc_edge),len(c.arc_edge))}
+        for key,entry in self.indices.items():
+            features,index,size=entry
+            if new_edges and features:
+                if not hasattr(index,'domain'):
+                    z,x,y=key;s,w,n,e=tile_bbox((y,x),z);center=((s+n)/2,(w+e)/2)
+                    radius=max((max(distance(center,p),distance(center,q))+distance(p,q)/2+30.
+                                for feature in features for p,q in zip(feature.points,feature.points[1:])),default=0.)
+                    index.domain=center,radius
+                if any(e in new_edges for e in network.car_index.candidates(*index.domain)):continue
+            other.indices[key]=entry;other.size+=size
         return other
     def _index(self,key,features,run,cancel=None):
         # The pinned run owns temporary indices, even if the persistent
@@ -208,7 +221,7 @@ class Matcher:
         cached=self.required.pop(arc,None)
         if cached is None:
             c=self.network.car;cached=segment_tiles(c.point(c.arc_u[arc]),c.point(c.arc_v[arc]),zoom=self.zoom)
-        capacity=self.limit//8192
+        capacity=self.limit//512
         if capacity and len(cached)<=16:
             self.required[arc]=cached
             while len(self.required)>capacity:self.required.popitem(last=False)

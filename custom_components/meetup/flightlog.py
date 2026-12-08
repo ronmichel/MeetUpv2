@@ -28,6 +28,10 @@ def active():return _TRACE.get() is not None
 def error_code(exc):
     # Arbitrary exception text can contain credentials, paths or HTTP bodies.
     from .diagnostics import _REASONS
+    # Preserve the safe exception class, never its URL or response body.
+    from urllib.error import URLError
+    from http.client import IncompleteRead
+    if isinstance(exc,(URLError,IncompleteRead)):return type(exc).__name__
     try:message=str(exc)
     except Exception:return '[redacted]'
     return message if message in _REASONS or message in ('incomplete_extract','incomplete_restriction_members','PBF index pending','PBF changed during tile read','PBF index unavailable','graph_delta_conflict') or re.fullmatch(r'http_[1-5][0-9]{2}',message) else '[redacted]'

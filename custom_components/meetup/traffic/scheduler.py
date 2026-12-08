@@ -92,7 +92,7 @@ def revalidate_witness(network,sources,target,flags,traffic,session,client,snaps
         routes.append(replace(route,seconds=seconds))
     nominal=replace(traffic.nominal,routes=tuple(routes),forward=(),group_lower=None)
     return replace(traffic,nominal=nominal,lower=None,upper=None,observations=observations,nominal_views=tuple(view if f else None for f in flags),
-                   incomplete=not view.complete(used),reason='time_limit',requests=session.run.requests,alternative_gap=0.)
+                   incomplete=not view.complete(used),requests=session.run.requests,alternative_gap=0.)
 
 
 @traced('traffic_eval',lambda r:dict(lower=r.lower.seconds if r.lower else None,nominal=r.nominal.seconds if r.nominal else None,upper=r.upper.seconds if r.upper else None,observed_arcs=len(r.observations),reason=r.reason,incomplete=r.incomplete,requests=r.requests))
@@ -289,7 +289,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
     def acquire(needed):
         nonlocal fetch_seconds
         changed=False
-        for kind,k in sorted(needed,key=lambda k:(k[1] not in session.preferred,-needed[k],k))[:min(12,max_requests-run.requests)]:
+        for kind,k in sorted(needed,key=lambda k:(k[1] not in session.preferred,-needed[k],k))[:max(0,max_requests-run.requests)]:
             if cancel:cancel()
             try:
                 session.attempted.add((kind,k))
@@ -303,6 +303,12 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
                 if session.failure=='request_budget':session.exhausted.add(kind)
                 break
         return changed
+    # Secure a feasible witness on pinned evidence before HTTP fetches,
+    # independently of whether a caller subscribes to checkpoints.
+    preview=revalidate_witness(network,sources,target,flags,TrafficResult(static,None,None,{},(),True,'optimality_unproven',run.requests),session,client,frozenset(run.snapshot),cancel)
+    if preview is not None:
+        saved=(preview.nominal,len(run.snapshot))
+        if on_validated:on_validated(preview)
     # Acquire the first relevant batch before expensive nominal/proof solves.
     if not session.prefetched and not cache_only and run.requests<max_requests:
         session.prefetched=True
@@ -330,6 +336,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         if optional_remaining()<=0 and saved is not None:reason='time_limit';break
         if not can_fetch():reason=session.failure or 'cache_only';break
         if acquire(needed):refresh()
+        elif session.failure and not can_fetch():reason=session.failure;break
     # Mandatory nominal validation always uses the current pinned evidence.
     if cancel:cancel()
     incomplete=bool(nominal and any(f and not view.complete(evidence(src,r)) for f,src,view,r in zip(flags,sources,nominal_views,nominal.routes)))
