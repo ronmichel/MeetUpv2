@@ -172,14 +172,18 @@ def test_checkpoint_reprices_old_witness_before_replacement(tmp_path,monkeypatch
         view=TrafficCostView(network.car)
         old=TrafficResult(eta(static,60.),None,None,{},(view,),not complete,'optimality_unproven',0)
         on_validated(old)
+        on_validated(old)  # same nominal in a new checkpoint wrapper
         session.run.snapshot['vector',(13,0,0)]=()
         session.on_evidence()
+        assert repricings==[60.]  # published and saved wrappers share the repricing
         if repriced is None:assert previews[-1]['route_available'] is False
         else:assert previews[-1]['route_available'] is True
         new=replace(old,nominal=eta(static,70.),incomplete=not new_complete)
         on_validated(new)
         raise search._SearchTimeout()
+    repricings=[]
     def revalidate(network,sources,target,flags,traffic,session,client,snapshot,cancel=None):
+        repricings.append(traffic.nominal.seconds)
         return None if repriced is None else replace(traffic,nominal=eta(traffic.nominal,repriced))
     monkeypatch.setattr(search,'evaluate',evaluate);monkeypatch.setattr(search,'revalidate_witness',revalidate)
     previews=[]
@@ -255,3 +259,32 @@ def test_static_success_reused_across_recovery_flags(monkeypatch):
     monkeypatch.setattr(search,'solve',forbidden)
     second=engine._static(*args,previous=tuple(s.roots[0].point for s in first[0]),can_expand=False)
     assert second[2] is first[2]
+
+
+@pytest.mark.parametrize('expires_before_hold',[True,False])
+def test_hysteresis_respects_optimization_deadline(tmp_path,monkeypatch,expires_before_hold):
+    import time
+    from custom_components.meetup import search
+    from custom_components.meetup.tile_grid import point_tile,tile_bbox,destination
+    from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
+    from custom_components.meetup.prepared import PreparedDisk
+    from custom_components.meetup.proximity import Position
+    from test_core import xy,osm
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);a=((s+n)/2,(w+e)/2);b=destination(a,90.,100.)
+    disk=TileDisk(tmp_path);disk.write(TileRecord(key,tuple(osm([a,b],[((1,2),{})])),time.time(),'test'))
+    engine=search.SearchEngine(TileProvider(disk),PreparedDisk(tmp_path))
+    clock=[100.];monkeypatch.setattr(search,'monotonic',lambda:clock[0])
+    original=search.proof;calls=[]
+    def proof(*args,**kwargs):
+        data=original(*args,**kwargs)
+        if expires_before_hold:clock[0]=146.
+        return data
+    def hold(*args):
+        calls.append(True)
+        clock[0]=146.
+        args[-1]()
+        raise AssertionError('optional hysteresis must be cancelled')
+    monkeypatch.setattr(search,'proof',proof);monkeypatch.setattr(engine,'_hold_previous_point',hold)
+    out=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),(False,False),radius=5.,max_extensions=0)
+    assert out['route_available'] and not out['held_previous_point']
+    assert bool(calls)!=expires_before_hold
