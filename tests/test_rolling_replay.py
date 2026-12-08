@@ -39,3 +39,26 @@ def test_newest_eight_are_unique_and_traffic_seed_is_exact():
     assert all(c['traffic_seed'] == 9106910204550512426 for c in fixtures)
     assert result[0]['source_run'] == '124' and result[0]['checksum'] == 'b'*64
     assert all(r['shards'] == 1 for r in result)
+
+
+def test_collect_uses_failed_jobs_across_runs_only(monkeypatch):
+    now = rolling.datetime.now(rolling.timezone.utc).isoformat()
+    runs = [dict(id=i, updated_at=now, conclusion='failure' if i < 3 else 'success', run_attempt=1) for i in (3, 2, 1)]
+    def api(path, field=None):
+        if field == 'workflow_runs':
+            return runs
+        if field == 'artifacts':
+            return [dict(name='oberbayern-pbf', expired=False)]
+        if field == 'jobs':
+            i = int(path.split('/runs/')[1].split('/')[0])
+            return [dict(id=i, name='random (4, 1, 25, 40)', conclusion='failure'),
+                    dict(id=100+i, name='random (4, 0, 25, 40)', conclusion='success')]
+        i = int(path.split('/jobs/')[1].split('/')[0])
+        assert i in (1, 2)
+        return 'PBF_SHA256 ' + 'c'*64 + '\n' + '\n'.join(
+            line(j, 'RANDOM_RESULT', {'case': dict(case(j), seed=i), 'result': {'route_available': False}})
+            for j in range(10))
+    monkeypatch.setattr(rolling, 'api', api)
+    result = rolling.collect('owner/repo')
+    assert len(result) == 8
+    assert {r['source_run'] for r in result} == {'1', '2'}

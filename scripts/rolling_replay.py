@@ -57,9 +57,9 @@ def newest(rows):
 def api(path, field=None):
     cmd = ['gh', 'api', path]
     if field:
-        cmd += ['--paginate', '--jq', f'.{field}[]']
+        cmd += ['--paginate', '--slurp']
     out = subprocess.check_output(cmd, text=True)
-    return [json.loads(line) for line in out.splitlines() if line] if field else out
+    return [row for page in json.loads(out) for row in page[field]] if field else out
 
 
 def collect(repo):
@@ -74,10 +74,9 @@ def collect(repo):
             break
         if run['conclusion'] not in FAILURES and run['run_attempt'] == 1:
             continue
-        if len(newest(rows)) == LIMIT:
-            stamps = sorted({(case['seed'], case['case']): stamp for stamp, _, _, case in sorted(rows, key=lambda r: r[0])}.values(), reverse=True)
-            if run['updated_at'] < stamps[LIMIT-1][:19] + 'Z':
-                break
+        stamps = sorted({(case['seed'], case['case']): stamp for stamp, _, _, case in sorted(rows, key=lambda r: r[0])}.values(), reverse=True)
+        if len(stamps) >= LIMIT and datetime.fromisoformat(run['updated_at']) < datetime.fromisoformat(stamps[LIMIT-1]):
+            break
         run_id = run['id']
         artifacts = api(f'{root}/runs/{run_id}/artifacts?per_page=100', 'artifacts')
         if not any(a['name'] == 'oberbayern-pbf' and not a['expired'] for a in artifacts):
@@ -91,7 +90,9 @@ def collect(repo):
             except subprocess.CalledProcessError:
                 print(f"::warning::Run {run_id}, job {job['id']}: logs unavailable")
                 continue
-            if cases and not checksum:
+            if not cases:
+                print(f"::notice::Run {run_id}, job {job['id']}: no reproducible routing case")
+            elif not checksum:
                 raise RuntimeError(f"Missing original PBF checksum for job {job['id']}")
             rows.extend((stamp, run_id, checksum, case) for stamp, case in cases)
     return newest(rows)
