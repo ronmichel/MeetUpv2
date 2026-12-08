@@ -1,62 +1,35 @@
-name: Exact routing replay
+name: Paired traffic replay: v0.9.1, PR44 holdover and optimized PR44
 on:
   push:
-    branches: ['test/**']
-  workflow_dispatch:
-    inputs:
-      source_run:
-        description: Previous PBF run ID (empty = latest map, historical fixtures)
-        required: false
-        type: string
-      case_artifact:
-        description: Previous PBF case artifact name, e.g. pbf-3-15-0
-        required: false
-        type: string
+    branches: ['replay/v092-traffic-paired']
 permissions:
   contents: read
   actions: read
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 jobs:
-  osm:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - name: Check replay input
-        env:
-          SOURCE_RUN: ${{ inputs.source_run }}
-          CASE_ARTIFACT: ${{ inputs.case_artifact }}
-        run: |
-          if [[ -n "$SOURCE_RUN" && ! "$SOURCE_RUN" =~ ^[0-9]+$ ]]; then exit 1; fi
-          if [[ -z "$SOURCE_RUN" && -n "$CASE_ARTIFACT" ]]; then exit 1; fi
-      - if: inputs.source_run == '' || inputs.source_run == null
-        run: bash scripts/fetch_oberbayern.sh "$RUNNER_TEMP/osm"
-      - if: inputs.source_run != '' && inputs.source_run != null
-        uses: actions/download-artifact@v4
-        with:
-          name: oberbayern-pbf
-          run-id: ${{ inputs.source_run }}
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/osm
-      - run: (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: oberbayern-pbf
-          path: ${{ runner.temp }}/osm/
-          compression-level: 0
-          retention-days: 30
   replay:
-    needs: osm
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5]
+        include:
+          - artifact: pbf-3-15-0
+            run_id: 47911498059
+          - artifact: pbf-4-25-0
+            run_id: 47911498059
+          - artifact: pbf-4-5-1
+            run_id: 47911498059
+          - artifact: pbf-4-15-1
+            run_id: 47911498059
+          - artifact: pbf-4-1-0
+            run_id: 47911498059
+          - artifact: pbf-4-25-1
+            run_id: 47937552508
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          ref: 4f6e87600c0de8c692f43a64a294df0f161d757d
+          fetch-depth: 0
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.13'
@@ -64,32 +37,64 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: oberbayern-pbf
+          run-id: ${{ matrix.run_id }}
+          github-token: ${{ github.token }}
           path: ${{ runner.temp }}/osm
-      - run: (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
-      - if: inputs.case_artifact != '' && inputs.case_artifact != null
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
-          name: ${{ inputs.case_artifact }}
-          run-id: ${{ inputs.source_run }}
+          name: ${{ matrix.artifact }}
+          run-id: ${{ matrix.run_id }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/fixture
-      - name: Replay saved GPS and traffic (600 s certification deadline per GPS phase)
-        env:
-          SHARD: ${{ matrix.shard }}
-          CASE_ARTIFACT: ${{ inputs.case_artifact }}
-        run: |
+      - run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/results"
-          args=()
-          if [[ -n "$CASE_ARTIFACT" ]]; then
-            test -s "$RUNNER_TEMP/fixture/random.json"
-            cmp "$RUNNER_TEMP/fixture/PBF_SHA256SUMS" "$RUNNER_TEMP/osm/SHA256SUMS"
-            args+=(--fixtures "$RUNNER_TEMP/fixture/random.json")
+          (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
+          cmp "$RUNNER_TEMP/fixture/PBF_SHA256SUMS" "$RUNNER_TEMP/osm/SHA256SUMS"
+          if [ '${{ matrix.artifact }}' = 'pbf-4-25-1' ]; then
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          path = Path(os.environ["RUNNER_TEMP"]) / "fixture" / "random.json"
+          data = json.loads(path.read_text())
+          rows = data if isinstance(data, list) else data.get("cases", data.get("results", []))
+          selected = [r for r in rows if r["case"]["case"] == 2 and r["case"]["seed"] == 4793755250812541]
+          assert len(selected) == 1, len(selected)
+          case = selected[0]["case"]
+          assert case["modes"] == ["taxi"] * 4 and case["traffic_flags"] == [True] * 4
+          assert case["traffic_seed"] == 9106910204550512426, case["traffic_seed"]
+          path.write_text(json.dumps(selected))
+          PY
           fi
-          python -u scripts/replay_oberbayern.py --pbf "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" --shard "$SHARD" --shards 6 --seed "$GITHUB_RUN_ID" --output "$RUNNER_TEMP/results/replay.json" "${args[@]}" | tee "$RUNNER_TEMP/results/replay.log"
+          mkdir -p "$RUNNER_TEMP/results"
+          git worktree add --detach "$RUNNER_TEMP/v091" cb99474c98da14824b9ff2b92980df9566ffa1b9
+          git worktree add --detach "$RUNNER_TEMP/holdover" 82026641e40ff3d31c4836d8a98c060feac84780
+          git worktree add --detach "$RUNNER_TEMP/optimized" 4f6e87600c0de8c692f43a64a294df0f161d757d
+          export PYTHONPATH=""
+          # Rotate order per fixture to balance warm filesystem caches.
+          case '${{ matrix.artifact }}' in
+            pbf-4-25-1|pbf-4-1-0) order="optimized v091 holdover";;
+            pbf-4-25-0|pbf-4-5-1) order="holdover optimized v091";;
+            *) order="v091 holdover optimized";;
+          esac
+          failed=0
+          for variant in $order; do
+            mkdir -p "$RUNNER_TEMP/results/$variant"
+            echo "PAIR_VARIANT $variant"
+            (cd "$RUNNER_TEMP/$variant" && python -u scripts/replay_oberbayern.py --pbf "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" --fixtures "$RUNNER_TEMP/fixture/random.json" --availability-only --output "$RUNNER_TEMP/results/$variant/replay.json") | tee "$RUNNER_TEMP/results/$variant/replay.log" || failed=1
+          done
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          root=Path(os.environ["RUNNER_TEMP"])/"results"
+          variants={v:json.loads((root/v/"replay.json").read_text()) for v in ("v091","holdover","optimized")}
+          for i, case in enumerate(variants["optimized"]["results"]):
+              for j,row in enumerate(case["rows"]):
+                  print("PAIRED_REPLAY",json.dumps(dict(case=case["case"]["case"],phase=row["phase"],variants={v:{k:variants[v]["results"][i]["rows"][j].get(k) for k in ("seconds","eta","route_available","certified","audit_errors","phases","traffic_requests")} for v in variants})),flush=True)
+          PY
+          exit "$failed"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: replay-${{ matrix.shard }}
+          name: replay-${{ matrix.artifact }}
           path: ${{ runner.temp }}/results/
           retention-days: 30
