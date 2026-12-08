@@ -49,9 +49,9 @@ class Run:
         # matching, can extend the five-minute lifetime.
         account=self._account
         with account.lock:
-            entries=[self.snapshot['vector',k] for k in tiles if ('vector',k) in self.snapshot]
-            if not entries or any(account.cache.get(('vector',k)) is not self.snapshot['vector',k] for k in tiles if ('vector',k) in self.snapshot):return
-            expires=min(t.created for t in entries)+300.
+            entries=[(k,self.snapshot['vector',k]) for k in tiles if ('vector',k) in self.snapshot]
+            if not entries or any(account.cache.get(('vector',k)) is not tile for k,tile in entries):return
+            expires=min(tile.created for _,tile in entries)+300.
             old=account.road_history.get(key)
             if old is not None and old[1]>expires:return
             account.road_history.pop(key,None)

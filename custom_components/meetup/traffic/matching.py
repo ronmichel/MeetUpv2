@@ -285,10 +285,10 @@ class Matcher:
 
     def observe(self,arc,run):
         required=sorted(self.tiles(arc));payload=[run.get('vector',k) for k in required];full=all(p is not None for p in payload)
-        if self.strategy=='raster':return raster_estimate(self.network,arc,run,self.zoom)
+        if self.strategy=='raster' and not any(p is not None for p in payload):return raster_estimate(self.network,arc,run,self.zoom)
         hits={hit for k,f in zip(required,payload) if f is not None for hit in self._index(k,f,run)[1].rows.get(arc,())}
         if not hits:
-            history=getattr(run,'history',{})
+            history=getattr(run,'history',{}) if self.strategy!='raster' else {}
             carried=history.get(self.road_key(arc)) if history else None
             if carried:
                 return Observation('vector_carried' if full else 'unknown',1.,1.,1. if full else inf,
@@ -308,7 +308,7 @@ class Matcher:
             if (nom,hi)!=(1.,1. if full else inf):pieces.append((l,r,nom,nom,hi))
         state='partial_vector' if not full or uncertain and exact else 'ambiguous' if uncertain else 'vector_fallback' if has_gap else 'vector'
         remember=getattr(run,'remember_road',None)
-        if remember:
+        if remember and self.strategy!='raster':
             if any(nom==inf for _,_,_,nom,_ in pieces):remember(self.road_key(arc),(),required)
             elif full and not uncertain and exact:
                 remember(self.road_key(arc),tuple((l,r,nom) for l,r,_,nom,_ in pieces if 1.<nom<inf),required)

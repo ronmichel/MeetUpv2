@@ -1173,3 +1173,28 @@ def test_offline_holdover_preview_then_fresh_traffic(holdover_client,monkeypatch
     assert opener.calls>calls and fresh['route_available'] and not fresh['traffic_data_incomplete']
     assert fresh['travel_seconds']==pytest.approx(10.,abs=.001)
     assert not client.account.road_history
+
+
+def test_ambiguous_measurements_do_not_create_holdover(holdover_client):
+    client,clock,tc=holdover_client
+    a,b,c,d=xy(0),xy(100),xy(0,5),xy(100,5)
+    network=compile_network(osm([a,b,c,d],[((1,2),{'oneway':'yes','maxspeed':'36'}),((3,4),{'oneway':'yes','maxspeed':'36'})]))
+    matcher=Matcher(network)
+    keys=matcher.tiles(0)|matcher.tiles(1)
+    client.cache.update({('vector',k):tc.Tile((Feature((a,b),'residential',.5,18.,False),),160.,100.) for k in keys})
+    run=client.begin();obs=matcher.bulk(run)
+    assert any(o.state in ('ambiguous','partial_vector') for o in obs.values())
+    assert not client.account.road_history
+
+
+def test_holdover_does_not_cross_incompatible_speed_models(holdover_client):
+    client,clock,tc=holdover_client
+    a,b=xy(0),xy(100);raw=osm([a,b],[((1,2),{'highway':'motorway','oneway':'yes','maxspeed':'none'})])
+    first=Matcher(compile_network(raw,max_speed_mps=160./3.6))
+    client.cache.update({('vector',k):tc.Tile((Feature((a,b),'motorway',.5,80.,False),),160.,100.) for k in first.tiles(0)})
+    first.observe(0,client.begin())
+    assert client.account.road_history
+    clock[0]+=61.
+    other=Matcher(compile_network(raw,max_speed_mps=100./3.6))
+    assert first.road_key(0)!=other.road_key(0)
+    assert not other.observe(0,client.begin()).pieces
