@@ -1,0 +1,75 @@
+name: Three exact connection failures
+on:
+  push:
+    branches: ['replay/v094-three-connections']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - run: 48030345002
+            artifact: pbf-2-25-0
+            seed: '4803034500212520'
+            case: 9
+          - run: 48059689231
+            artifact: pbf-4-15-1
+            seed: '4805968923111541'
+            case: 0
+          - run: 48059689231
+            artifact: pbf-2-25-1
+            seed: '4805968923112521'
+            case: 8
+    name: Case ${{ matrix.seed }} / ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: 1465413ec763e3625e16774f0143a7350bcf0760
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pytest aiohttp
+      - uses: actions/download-artifact@v4
+        with:
+          name: oberbayern-pbf
+          run-id: ${{ matrix.run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/osm
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          run-id: ${{ matrix.run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/fixture
+      - name: Validate original fixture and replay availability
+        env:
+          CASE_SEED: ${{ matrix.seed }}
+          CASE_NUMBER: ${{ matrix.case }}
+        run: |
+          set -euo pipefail
+          (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
+          cmp "$RUNNER_TEMP/fixture/PBF_SHA256SUMS" "$RUNNER_TEMP/osm/SHA256SUMS"
+          python - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path(os.environ['RUNNER_TEMP'])/'fixture'
+          rows=json.loads((p/'random.json').read_text())
+          if isinstance(rows,dict):rows=rows['results']
+          selected=[r for r in rows if r['case']['seed']==int(os.environ['CASE_SEED']) and r['case']['case']==int(os.environ['CASE_NUMBER'])]
+          assert len(selected)==1
+          print('SELECTED_CASE',json.dumps(selected[0]['case']))
+          (p/'selected.json').write_text(json.dumps(selected))
+          PY
+          mkdir -p "$RUNNER_TEMP/results"
+          python -u scripts/replay_oberbayern.py --pbf "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" --fixtures "$RUNNER_TEMP/fixture/selected.json" --availability-only --output "$RUNNER_TEMP/results/replay.json" | tee "$RUNNER_TEMP/results/replay.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: replay-${{ matrix.seed }}-${{ matrix.case }}
+          path: ${{ runner.temp }}/results
+          retention-days: 30
