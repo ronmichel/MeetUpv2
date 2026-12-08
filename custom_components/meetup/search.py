@@ -608,7 +608,10 @@ class SearchEngine:
         failed_traffic=None;traffic_expansions=0;force_recovery=False
         fallback_meta=dict(within_tolerance=False,conditional_map_within_tolerance=False,proof_scope='physical_lower_only',conditional_lower_seconds=0.)
         last_progress=None
-        def rank(row):return _witness_rank(row[0],row[4],row[1],row[2])
+        # An accepted, confirmed-closure correction has already beaten the
+        # fallback objective. Do not restore the blocked start solely because
+        # its replacement lies outside GPS accuracy; still publish uncertainty.
+        def rank(row):return _witness_rank(row[0],row[4],tuple(s for i,s in zip(mobile,row[1]) if i not in row[6]),row[2])
         def current(entry,snapshot):
             old,ss,tt,mm,tr,vv,rr,net,records,pinned=entry
             if net is self.network and pinned==snapshot:return entry
@@ -688,7 +691,7 @@ class SearchEngine:
             nonlocal result,sources,target,traffic,views,recovered_traffic,meta,retained,pending,reason
             refresh_saved()
             best=min(saved_routes.values(),key=rank,default=None)
-            if best is not None and rank(best)<_witness_rank(result,traffic,sources,target):
+            if best is not None and rank(best)<_witness_rank(result,traffic,tuple(s for i,s in zip(mobile,sources) if i not in recovered_traffic),target):
                 result,sources,target,mm,traffic,views,recovered_traffic=best[:7]
                 meta=_incomplete_proof(mm);retained=True;pending=pending and not optional_stop;reason=reason or 'retained_route'
                 saved_routes.clear()

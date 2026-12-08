@@ -387,7 +387,7 @@ def _start_evidence(network,root,matcher,run,probe=None):
 
 
 def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,session,client,previous=(),cancel=None,*,cache_only=False,max_requests=20,near_radius=100.):
-    """A single conditional public-road GPS correction; never charge a walk."""
+    """Try the GPS accuracy domain first, then a wider confirmed-blockage fallback."""
     matcher=Matcher.shared(network,client);out=list(sources);changed=[]
     c=network.car
     if getattr(client,'strategy','vector')=='raster':return tuple(out),()
@@ -403,25 +403,28 @@ def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,sessi
     stranded=traffic.nominal is None and any(o.state=='closed' or any(n==inf for _,_,_,n,_ in o.pieces) for o in traffic.observations.values())
     for i,(src,flag,acc) in enumerate(zip(sources,flags,accuracy)):
         if cancel:cancel()
-        if not flag or src.mode!='car' or not acc or acc<=0 or recovery<=0:continue
-        # Keep a genuine local zero-drive egress; a distant all-walk
-        # result is a fallback, not evidence that recovery is unnecessary.
-        if traffic.nominal is not None:
-            route=traffic.nominal.routes[i]
-            if route.arcs or target is not None and route.seconds*src.walking_mps<=near_radius:continue
+        if not flag or src.mode!='car' or recovery<=0:continue
+        route=traffic.nominal.routes[i] if traffic.nominal else None
+        distant=route is None or sum(d for mode,_,_,d,_ in route.steps if mode=='walk')>near_radius
+        if route is not None and (route.arcs or target is not None and not distant):continue
+        radius=min(max(0.,acc or 0.),recovery)
+        if not radius and not distant:continue
         root=src.roots[0]
         state=_start_evidence(network,root,matcher,session.run,probe)
-        if active():record('traffic_start_recovery',slot=i,state=state,root_edge=root.edge,root_meters=root.meters,radius=min(acc,recovery))
-        if state!='blocked' and not (state=='open' and stranded):continue
+        if active():record('traffic_start_recovery',slot=i,state=state,root_edge=root.edge,root_meters=root.meters,radius=radius)
+        if state!='blocked' and not (state=='open' and stranded and radius>0):continue
         component=c.gps_components[c.edge_u[root.edge]]
         prior=previous[i] if previous else None
-        candidates=sorted(network.car_index.radius(src.point,min(acc,recovery),cancel),key=lambda h:snap_rank(h,prior))
+        wide=max(near_radius+recovery,acc or 0.) if state=='blocked' and distant else radius
+        candidates=sorted(network.car_index.radius(src.point,wide,cancel),key=lambda h:(h[3]>radius,snap_rank(h,prior)))
         for e,f,p,d in candidates:
             if cancel:cancel()
             if (i,c.edge_way[e],c.point(c.edge_u[e]),c.point(c.edge_v[e])) in session.tried_starts or (state=='open' and e==root.edge) or c.gps_components[c.edge_u[e]]!=component or not any(c.arc_flags[a]&GPS for a in c.arcs(e)):continue
             a=Attachment('car',e,f,p,d,0.)
             if _start_evidence(network,a,matcher,session.run,probe)!='open':continue
-            out[i]=replace(src,roots=(a,),free_radius=max(src.free_radius,min(acc,recovery)),recovered=True)
-            if active():record('traffic_start_recovered',slot=i,edge=e,meters=d)
+            uncertain=d>radius
+            out[i]=replace(src,roots=(a,),free_radius=max(src.free_radius,wide if uncertain else radius),recovered=True,
+                           position_assumption_uncertain=src.position_assumption_uncertain or uncertain)
+            if active():record('traffic_start_recovered',slot=i,edge=e,meters=d,wide=uncertain)
             changed.append(i);break
     return tuple(out),tuple(changed)

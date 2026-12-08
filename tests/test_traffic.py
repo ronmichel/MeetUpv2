@@ -219,7 +219,10 @@ def test_confirmed_blocked_start_recovery_respects_accuracy():
     recovered,changed=recover_blocked(n,[s],target,[True],[25.],50.,traffic,session,client)
     assert changed==(0,) and recovered[0].roots[0].edge==1
     assert recovered[0].roots[0].seconds==0 and recovered[0].recovered
-    assert recover_blocked(n,[s],target,[True],[10.],50.,traffic,session,client)[1]==()
+    wide,changed=recover_blocked(n,[s],target,[True],[10.],50.,traffic,session,client)
+    assert changed==(0,) and wide[0].position_assumption_uncertain and wide[0].free_radius>=150.
+    assert not recovered[0].position_assumption_uncertain
+    assert recover_blocked(n,[s],target,[True],[10.],0.,traffic,session,client)[1]==()
 
 
 def test_upper_does_not_park_early_when_target_arrival_is_unknown():
@@ -1238,3 +1241,25 @@ def test_moved_prefetch_includes_preferred_tiles_before_nominal_solve(monkeypatc
     monkeypatch.setattr(scheduler,'solve',checked)
     out=evaluate(n,starts,goal,[True],client,static=static,session=session)
     assert out.nominal and session.run.get('vector',preferred) is not None
+
+
+@pytest.mark.parametrize('accuracy',[100.,None])
+def test_long_zero_drive_fallback_recovers_outside_gps_radius(tmp_path,accuracy):
+    from custom_components.meetup.tile_grid import tile_bbox,point_tile,destination
+    from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
+    from custom_components.meetup.prepared import PreparedDisk
+    from custom_components.meetup.search import SearchEngine
+    from custom_components.meetup.proximity import Position
+    from time import time
+    key=point_tile((48.14,11.57));s,w,n,e=tile_bbox(key)
+    a=destination(((s+n)/2,(w+e)/2),270,900.)
+    b=destination(a,90,100.);c=destination(a,0,200.);d=destination(c,90,1700.)
+    raw=osm([a,b,c,d],[((1,2),{'oneway':'yes','maxspeed':'36'}),((3,4),{'oneway':'yes','maxspeed':'36'}),((2,4),{'maxspeed':'36'})])
+    disk=TileDisk(tmp_path);disk.write(TileRecord(key,tuple(raw),time(),'test'))
+    client=FakeClient((Feature((a,b),'residential',None,None,True),))
+    engine=SearchEngine(TileProvider(disk),PreparedDisk(tmp_path),client)
+    positions=(Position(a,'car',1.4,accuracy),Position(d,'stationary',1.4,0.,True))
+    result=engine.calculate(positions,[True,False],radius=100.,car_recovery=500.,max_extensions=0)
+    assert result['route_available'] and result['traffic_gps_recovery_sources']==[0],result
+    assert result['position_assumption_uncertain'] and not result['within_tolerance'],result
+    assert result['travel_seconds']<300.,result
