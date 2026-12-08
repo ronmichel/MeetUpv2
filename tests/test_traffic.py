@@ -1312,3 +1312,16 @@ def test_route_history_excludes_thousands_of_unrelated_slow_arcs(holdover_client
     m.record_history({0},observations,run)
     assert list(client.account.road_history)==[m.road_key(0)]
     assert client.begin().history[m.road_key(0)]==((0.,1.,2.),)
+
+
+def test_current_route_tiles_precede_old_preferred_tiles():
+    from custom_components.meetup.traffic.scheduler import TrafficSession
+    a,b=xy(0),xy(100)
+    n=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
+    starts=(src(n,a,'car'),);goal=prepare_target(n,ConnectorGuard(n),b,1.)
+    client=FakeClient();session=TrafficSession(client.begin());m=Matcher.shared(n,client)
+    required=m.tiles(0)
+    session.preferred.update((13,i,1) for i in range(30))
+    result=evaluate(n,starts,goal,[True],client,static=solve(n,starts,goal),session=session,max_requests=20)
+    assert required<={k for kind,k in session.run.snapshot if kind=='vector'}
+    assert result.nominal and not result.incomplete

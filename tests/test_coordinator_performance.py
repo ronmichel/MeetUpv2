@@ -452,3 +452,20 @@ def test_gps_followup_refreshes_traffic_but_not_osm(monkeypatch):
     c.hass=SimpleNamespace(async_add_executor_job=executor)
     asyncio.run(c._async_update_data())
     assert calls==[(False,False),(True,False)]
+
+
+def test_stationary_expired_map_does_not_pause_traffic(monkeypatch):
+    module=load_coordinator(monkeypatch)
+    c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
+    snap=((Position(xy(0),'car',1.4,5.),Position(xy(100),'taxi',1.4,5.)),(True,True))
+    c._last_input=snap;c._last_calculated=monotonic();c._generation=0;c._closed=False;c.slots=('a','b');c.count=2
+    c._engine_lock=RLock();c.settings={'traffic_refresh_stationary':False};c.snapshot=lambda:snap
+    c.data=dict(route_available=True,search_pending=False,traffic_data_incomplete=False,map_cache_expired=True,traffic_reason='local_within_tolerance')
+    calls=[]
+    def calculate(*args,**kw):
+        calls.append(kw['traffic_cache_only'])
+        return dict(route_available=True,search_pending=False,travel_seconds=100.,individual_seconds=[100.,80.])
+    async def executor(fn,*args):return fn(*args)
+    c.hass=SimpleNamespace(async_add_executor_job=executor);c._engine=SimpleNamespace(calculate=calculate)
+    asyncio.run(c._async_update_data())
+    assert calls==[False]

@@ -122,53 +122,76 @@ class SearchEngine:
         if active():event('graph_activate',method='incremental' if previous is not None else 'full_compile' if dirty else 'prepared_hit',profile=network.profile,
                            tiles=len(self.records),walk_nodes=len(network.walk.osm_id),walk_edges=len(network.walk.edge_len),car_nodes=len(network.car.osm_id),
                            car_arcs=len(network.car.arc_edge),obstacles=len(network.obstacles),open_walk=len(self.open_index.walk),open_car=len(self.open_index.car),clean=network.clean,issues=network.issues)
-    def _isolated_walk(self,sources,target,coverage,cancel,radius):
+    def _isolated_walk(self,sources,target,coverage,cancel,radius,blocked=()):
         # Disjoint physical components skip expensive weighted routing.
         n=self.network
         if not n.clean:return None
         graphs={'walk':n.walk,'car':n.car}
-        groups=[s.roots for s in sources]+([target.attachments] if target else [])
+        groups=[s.roots for s in sources]+([target.walk if all(s.mode=='walking' for s in sources) else target.attachments] if target else [])
         entries=[{(a.graph,v) for a in roots for v in graphs[a.graph].endpoints(a.edge)} for roots in groups]
         if len(entries)<2 or not all(entries):return None
         mixed=any(s.mode!='walking' for s in sources) and (target is not None or any(s.mode!='car' for s in sources))
         kinds=('walk','car') if mixed else ('car',) if all(s.mode=='car' for s in sources) else ('walk',)
-        # Undirected physical superset: even partial closures and turns cannot
-        # create a connection absent from this graph. Traffic is not a physical edge deletion.
+        def neighbors(k,u):
+            g=graphs[k]
+            if k=='car':
+                yield from ((k,g.arc_v[a]) for a in g.outgoing(u) if a not in blocked)
+                yield from ((k,g.arc_u[a]) for a in row(g.node_in_offsets,g.node_in_arcs,u) if a not in blocked)
+            else:yield from ((k,v) for rev in (False,True) for v,_,_ in g.outgoing(u,rev))
+            if mixed:
+                other,z=('car',n.walk_to_car_node[u]) if k=='walk' else ('walk',n.car_to_walk_node[u])
+                if z>=0:yield other,z
+        def sealed(i):
+            src=sources[i] if i<len(sources) else target
+            domain=max(radius,max(a.meters for a in groups[i]),src.free_radius if i<len(sources) else target.radius)
+            return coverage.clearance(src.point)>domain+SAFETY
+        # Traffic isolation is only a local recovery hint, not a proof of
+        # infeasibility: endpoints, partial arcs and transfer states differ.
+        if blocked:
+            for i,roots in enumerate(entries):
+                if not sealed(i):continue
+                seen=set(roots);stack=list(roots)
+                while stack and len(seen)<=2048:
+                    if cancel:cancel()
+                    k,u=stack.pop()
+                    if u in getattr(self.open_index,k):break
+                    for z in neighbors(k,u):
+                        if z not in seen:seen.add(z);stack.append(z)
+                else:
+                    if not stack and len(seen)<=2048 and any(not seen & group for j,group in enumerate(entries) if i!=j and (target is None or i==len(sources) or j==len(sources))):return i,seen,True
+            return None
+        # Undirected physical superset: traffic is not a physical edge deletion.
         cache=getattr(n,'_meetup_components',None)
         if cache is None:cache=n._meetup_components={}
         if kinds not in cache:
-            labels={k:array('i',[-1])*len(graphs[k].lat) for k in kinds};component=0
+            labels={k:array('i',[-1])*len(graphs[k].lat) for k in kinds};counts=[]
             for kind in kinds:
                 for v in range(len(labels[kind])):
                     if labels[kind][v]>=0:continue
-                    stack=[(kind,v)];labels[kind][v]=component
+                    component=len(counts);count=0;stack=[(kind,v)];labels[kind][v]=component
                     while stack:
                         if cancel:cancel()
-                        k,u=stack.pop();g=graphs[k]
-                        neighbors=(g.arc_v[a] for a in g.outgoing(u)) if k=='car' else (v for rev in (False,True) for v,_,_ in g.outgoing(u,rev))
-                        if k=='car':neighbors=chain(neighbors,(g.arc_u[a] for a in row(g.node_in_offsets,g.node_in_arcs,u)))
-                        for z in neighbors:
-                            if labels[k][z]<0:labels[k][z]=component;stack.append((k,z))
-                        if mixed:
-                            other,z=('car',n.walk_to_car_node[u]) if k=='walk' else ('walk',n.car_to_walk_node[u])
-                            if z>=0 and labels[other][z]<0:labels[other][z]=component;stack.append((other,z))
-                    component+=1
-            cache[kinds]=labels
-        labels=cache[kinds]
+                        k,u=stack.pop();count+=1
+                        for kind2,z in neighbors(k,u):
+                            if labels[kind2][z]<0:labels[kind2][z]=component;stack.append((kind2,z))
+                    counts.append(count)
+            cache[kinds]=labels,counts
+        labels,counts=cache[kinds]
         if any(k not in labels for group in entries for k,_ in group):return None
         components=[{labels[k][v] for k,v in group} for group in entries]
         if target is not None:
             # Independent arrivals may legitimately use different target cuts.
             separated=[i for i,ids in enumerate(components[:-1]) if not ids & components[-1]]
+            if len(separated)==len(sources):separated.append(len(sources))
         else:
             separated=[i for i,ids in enumerate(components) if any(not ids & other for j,other in enumerate(components) if i!=j)]
         if not separated:return None
         opened={labels[k][v] for k in kinds for v in getattr(self.open_index,k)}
-        i=separated[0];ids=components[i];src=sources[i]
-        domain=max(radius,max(a.meters for a in groups[i]),src.free_radius)
-        sealed=not ids & opened and coverage.clearance(src.point)>domain+SAFETY
-        seen={(k,v) for k in kinds for v,c in enumerate(labels[k]) if c in ids}
-        event('isolated_component',slot=i,size=len(seen),sealed=sealed);return i,seen,sealed
+        def rank(i):
+            ids=components[i];return bool(ids & opened) or not sealed(i),sum(counts[c] for c in ids),i
+        open_,size,i=min(map(rank,separated));ids=components[i]
+        seen=frozenset() if open_ else {(k,v) for k in kinds for v,c in enumerate(labels[k]) if c in ids}
+        event('isolated_component',slot=i,size=size,sealed=not open_);return i,seen,not open_
 
     @traced('static_routing',lambda row:route_summary(row[2]))
     def _static(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.,*,last_loaded=False,can_expand=False):
@@ -422,14 +445,14 @@ class SearchEngine:
         if result is None:
             components.update(car.gps_components[car.edge_u[a.edge]] for s in sources for a in s.roots if a.graph=='car')
             labels=getattr(self.network,'_meetup_components',{})
-            mixed=labels.get(('walk','car'))
+            mixed=labels.get(('walk','car'),(None,None))[0]
             if mixed and self.static_memo and self.static_memo[2] is not None:
                 roots=[a for src in sources for a in src.roots]+list(target.attachments if target else ())
                 ids={mixed[a.graph][v] for a in roots for v in getattr(self.network,a.graph).endpoints(a.edge)}
                 component_tiles.update(point_tile(getattr(self.network,k).point(v)) for k in mixed for v in getattr(self.open_index,k) if mixed[k][v] in ids)
             elif self.open_index.walk:
                 roots=[a for src in sources for a in src.roots if a.graph=='walk']+list(target.walk+target.taxi_walk if target else ())
-                walk=labels.get(('walk',))
+                walk=labels.get(('walk',),(None,None))[0]
                 if walk:
                     ids={walk['walk'][v] for a in roots for v in self.network.walk.endpoints(a.edge)}
                     nodes=(v for v in self.open_index.walk if walk['walk'][v] in ids)
@@ -798,7 +821,9 @@ class SearchEngine:
                         saved_routes.clear();connected=False
                         failed_traffic=((self.key,sources,target,frozenset(session.run.snapshot)),traffic)
                         closed=frozenset(a for a,o in traffic.observations.items() if o.state=='closed' or any(n==inf for _,_,_,n,_ in o.pieces))
-                        island=self._isolated_walk(sources,target,coverage,cancel,radius) if closed and all(enabled[i] for i,s in enumerate(sources) if s.mode!='walking') else None
+                        # Only entirely closed arcs may be deleted in this local reachability hint.
+                        fully_closed={a for a in closed if (o:=traffic.observations[a]).state=='closed' or o.nominal==inf or sum(r-l for l,r,_,nom,_ in o.pieces if nom==inf)>=1.}
+                        island=self._isolated_walk(sources,target,coverage,cancel,radius,fully_closed) if fully_closed and all(enabled[i] for i,s in enumerate(sources) if s.mode!='walking') else None
                         if closed and (terminal or island and island[2] or traffic_missing and not mandatory and traffic_expansions>=1):
                             ss,tt,alternative=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline,cost_views=views,blocked=closed,seed_point=baseline.point)
                             if alternative:

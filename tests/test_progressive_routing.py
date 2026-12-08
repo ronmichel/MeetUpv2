@@ -123,7 +123,7 @@ def test_large_disconnected_components_skip_weighted_solver():
     engine.open_index=OpenIndex.build(n,coverage)
     sources=(src(n,points[0],'taxi'),src(n,points[-1],'taxi'))
     island=engine._isolated_walk(sources,None,coverage,None,100.)
-    assert island is not None and len(island[1])>2048
+    assert island is not None and (len(island[1])>2048 if island[2] else not island[1])
     cached=n._meetup_components
     assert engine._isolated_walk(sources,None,coverage,None,100.) is not None
     assert n._meetup_components is cached
@@ -287,3 +287,45 @@ def test_hysteresis_respects_optimization_deadline(tmp_path,monkeypatch,expires_
     out=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),(False,False),radius=5.,max_extensions=0)
     assert out['route_available'] and not out['held_previous_point']
     assert bool(calls)!=expires_before_hold
+
+
+@pytest.mark.parametrize('fixed',[False,True])
+def test_isolation_prefers_small_sealed_island_over_open_main_network(fixed):
+    from custom_components.meetup import search
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.zone_approach import Target
+    from custom_components.meetup.tile_grid import Coverage,point_tile,tile_bbox,destination
+    from test_core import osm,src,xy
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a=(n-1e-8,center[1]);b=destination(center,0.,100.)
+    c=destination(center,90.,500.);d=destination(c,0.,30.)
+    net=compile_network(osm([a,b,center,c,d],[((1,2,3),{}),((4,5),{})]))
+    engine=search.SearchEngine(None,None);engine.network=net
+    coverage=Coverage(frozenset((key,)));engine.open_index=OpenIndex.build(net,coverage)
+    # Force the main component to be an open boundary in this fixture.
+    from types import SimpleNamespace
+    main=src(net,center,'walking');small=src(net,c,'walking')
+    engine.open_index=SimpleNamespace(walk={net.walk.edge_u[main.roots[0].edge]},car=set())
+    target=Target(c,10.,small.roots,()) if fixed else None
+    island=engine._isolated_walk((main,) if fixed else (main,small),target,coverage,None,10.)
+    assert island is not None and island[0]==1 and island[2] and len(island[1])==2
+
+
+def test_local_traffic_isolation_does_not_change_physical_components():
+    from custom_components.meetup import search
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.tile_grid import Coverage,point_tile,tile_bbox,destination
+    from test_core import xy,osm,src
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    points=[destination(center,90.,i*40.) for i in range(4)]
+    net=compile_network(osm(points,[((1,2,3,4),{'oneway':'yes'})]))
+    engine=search.SearchEngine(None,None);engine.network=net
+    coverage=Coverage(frozenset((key,)));engine.open_index=OpenIndex.build(net,coverage)
+    sources=(src(net,points[0],'car'),src(net,points[-1],'car'))
+    assert engine._isolated_walk(sources,None,coverage,None,1.) is None
+    blocked=set(net.car.arcs(1))
+    island=engine._isolated_walk(sources,None,coverage,None,1.,blocked)
+    assert island is not None and island[2] and len(island[1])<=2048
+    assert engine._isolated_walk(sources,None,coverage,None,1.) is None
