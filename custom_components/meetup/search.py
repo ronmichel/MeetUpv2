@@ -2,22 +2,22 @@
 from dataclasses import replace
 from collections import namedtuple
 from array import array
-from math import inf,radians,pi
+from math import inf,radians,pi,isfinite
 from types import SimpleNamespace
 from time import monotonic
 from functools import lru_cache
 from itertools import combinations,chain
-from .tile_grid import Coverage,SAFETY,R,CAR_CAP,point_tile,tile_bbox,tile_area,distance,corridor
+from .tile_grid import Coverage,SAFETY,R,CAR_CAP,point_tile,tile_bbox,tile_area,distance,corridor,strictly_covered
 from .tiles import records_key
 from .csr_graph import compile_network,routing_element,FWD,GPS,STOP,row
 from .connector import ConnectorGuard
 from .snapping import Attachment,make_source,strict_car,relax_source,last_walk,safe_walk,safe_stops,walking_component,recovery_walk_roots,extend_roots,SnapError
 from .zone_approach import prepare_target
-from .solver import solve
+from .solver import solve,make_overlay
 from .bounds import OpenIndex,proof,outside_for_result,sealed_unreachable,snap_metadata
 from .traffic.scheduler import evaluate,TrafficSession,recover_blocked,verified_route,revalidate_witness
 from .uncertainty import estimate,unavailable,exact_target
-from .traffic.matching import TrafficCostView,Matcher
+from .traffic.matching import TrafficCostView,Matcher,Observation
 from .proximity import classify,nearby_groups
 from .presentation import publish,TRAFFIC_ERRORS
 from .flightlog import active,record as event,traced,mark_route,route_summary,snap_summary,error_code
@@ -138,7 +138,115 @@ class SearchEngine:
         if active():event('graph_activate',method='incremental' if previous is not None else 'full_compile' if dirty else 'prepared_hit',profile=network.profile,
                            tiles=len(self.records),walk_nodes=len(network.walk.osm_id),walk_edges=len(network.walk.edge_len),car_nodes=len(network.car.osm_id),
                            car_arcs=len(network.car.arc_edge),obstacles=len(network.obstacles),open_walk=len(self.open_index.walk),open_car=len(self.open_index.car),clean=network.clean,issues=network.issues)
-    def _isolated_walk(self,sources,target,coverage,cancel,radius,blocked=(),blocked_slots=None):
+    def _directed_reach(self,o,src,coverage,radius,*,view=None,target=None,limit=2048,cancel=None,reverse=None):
+        """Bounded reachability; reverse uses a conservative mode-specific superset."""
+        n=self.network;c=n.car;opened={'walk':set(self.open_index.walk),'car':set(self.open_index.car)}
+        seen=set();stack=[];nodes=set();terminals=set()
+        def offer(kind,v):
+            if (kind,v) not in seen:seen.add((kind,v));stack.append((kind,v))
+        def visit(kind,v):
+            if v<len(o.graph(kind).osm_id):
+                nodes.add((kind,v));return v not in opened[kind]
+            return strictly_covered(o.point(kind,v),coverage.keys)
+        def terminal(kind,v):terminals.add(o.terminal(kind,v))
+        def drive(a,arrived=False):
+            if isfinite(o.arc_cost(a,view)):
+                if arrived and o.stop(a):offer('stop',o.arc(a)[1])
+                offer('ride',a)
+        def board(v):
+            for a in o.car_out(v):
+                if src.mode=='car' or o.stop(a):drive(a)
+        if reverse is not None:
+            # Relax transfers/turns in reverse, never exclude a legal arrival.
+            # A larger backward set can only make the precheck inconclusive.
+            for kind,v in reverse:
+                if kind=='walk' and src.mode!='car':offer('walk',v)
+                cn=o.other('walk',v) if kind=='walk' else v
+                if cn>=0 and src.mode!='walking':offer('car',cn)
+        else:
+            for a in src.roots:
+                v=o.node(a)
+                if a.graph=='walk':offer('access',v)
+                else:
+                    offer('root',v);board(v)
+                    if src.mode=='car' and target is not None or any(c.arc_flags[x]&STOP for x in c.arcs(a.edge)):offer('stop',v)
+        while stack and len(seen)<=limit:
+            if cancel:cancel()
+            kind,v=stack.pop()
+            if reverse is not None:
+                if not visit(kind,v):break
+                if kind=='walk':
+                    for z,*_ in o.walk_edges(v,reverse=True):offer('walk',z)
+                else:
+                    for a in o.car_in(v):
+                        if isfinite(o.arc_cost(a,view)):offer('car',o.arc(a)[1])
+                if src.mode=='taxi':
+                    other=o.other(kind,v)
+                    if other>=0:offer('car' if kind=='walk' else 'walk',other)
+            elif kind=='ride':
+                _,u,end,*_=o.arc(v)
+                if not visit('car',u) or not visit('car',end):break
+                if o.stop(v):
+                    terminal('car',u);offer('stop',end)
+                for a in o.turns(v):drive(a,True)
+            elif kind in ('root','stop'):
+                if not visit('car',v):break
+                if kind=='stop':
+                    terminal('car',v)
+                    if src.mode=='taxi' or target is not None:
+                        wn=o.other('car',v)
+                        if wn>=0:offer('egress',wn)
+            else:
+                if not visit('walk',v):break
+                terminal('walk',v)
+                for z,*_ in o.walk_edges(v):offer(kind,z)
+                if kind=='access' and src.mode=='taxi':
+                    cn=o.other('walk',v)
+                    if cn>=0:board(cn)
+        else:
+            if not stack and len(seen)<=limit:
+                if reverse is not None:return seen
+                domain=max(radius,src.free_radius,max(a.meters for a in src.roots))
+                if coverage.clearance(src.point)>domain+SAFETY:return nodes,terminals
+        return None
+
+    def _isolated_walk(self,sources,target,coverage,cancel,radius,blocked=(),blocked_slots=None,*,cost_views=None,overlay=None,after_failure=False):
+        if not self.network.clean:return None
+        # Keep positional blocked arguments compatible with existing callers.
+        if cost_views is None and blocked:
+            v=TrafficCostView(self.network.car,{a:Observation('closed') for a in blocked})
+            cost_views=tuple(v if blocked_slots is None or blocked_slots[i] else None for i in range(len(sources)))
+        if cost_views is None:
+            physical=self._physical_island(sources,target,coverage,cancel,radius)
+            if physical is not None:return physical
+        views=cost_views or (None,)*len(sources)
+        o=overlay if overlay is not None else make_overlay(self.network,sources,target,views)
+        roots=[{(a.graph,o.node(a)) for a in s.roots} for s in sources]
+        goals={o.terminal(a.graph,o.node(a)) for a in target.attachments} if target else set()
+        # Fixed parking can use an arbitrary legal approach, including
+        # zero-drive egress; leave its exact feasibility to TargetSnap.
+        for i,src in enumerate(sources):
+            if blocked_slots is not None and not blocked_slots[i]:continue
+            reached=self._directed_reach(o,src,coverage,radius,view=views[i],target=target,cancel=cancel)
+            if reached is None:continue
+            nodes,terminals=reached
+            if target:
+                if src.mode=='car' or terminals & goals:continue
+                separated=True
+            else:
+                separated=False;groups={}
+                for j,other in enumerate(sources):
+                    if i!=j:groups.setdefault((other.mode,id(views[j])),[]).append(j)
+                for group in groups.values():
+                    j=group[0];back=self._directed_reach(o,sources[j],coverage,radius,view=views[j],cancel=cancel,reverse=terminals)
+                    if back is not None and any(not back & roots[k] for k in group):
+                        separated=True;break
+            if separated:
+                event('isolated_component',slot=i,size=len(nodes),sealed=True,traffic=cost_views is not None)
+                return i,nodes,True
+        return None
+
+    def _physical_island(self,sources,target,coverage,cancel,radius):
         # Disjoint physical components skip expensive weighted routing.
         n=self.network
         if not n.clean:return None
@@ -149,16 +257,16 @@ class SearchEngine:
         mixed=any(s.mode!='walking' for s in sources) and (target is not None or any(s.mode!='car' for s in sources))
         kinds=('walk','car') if mixed else ('car',) if all(s.mode=='car' for s in sources) else ('walk',)
         if any(k not in kinds for group in entries for k,_ in group):return None
-        if mixed and target is None and not blocked:
+        if mixed and target is None:
             cars=[i for i,s in enumerate(sources) if s.mode=='car']
             if len(cars)>1:
-                island=self._isolated_walk(tuple(sources[i] for i in cars),None,coverage,cancel,radius)
+                island=self._physical_island(tuple(sources[i] for i in cars),None,coverage,cancel,radius)
                 if island is not None:return cars[island[0]],island[1],island[2]
         def neighbors(k,u):
             g=graphs[k]
             if k=='car':
-                yield from ((k,g.arc_v[a]) for a in g.outgoing(u) if a not in blocked)
-                yield from ((k,g.arc_u[a]) for a in row(g.node_in_offsets,g.node_in_arcs,u) if a not in blocked)
+                yield from ((k,g.arc_v[a]) for a in g.outgoing(u))
+                yield from ((k,g.arc_u[a]) for a in row(g.node_in_offsets,g.node_in_arcs,u))
             else:yield from ((k,v) for rev in (False,True) for v,_,_ in g.outgoing(u,rev))
             if mixed:
                 other,z=('car',n.walk_to_car_node[u]) if k=='walk' else ('walk',n.car_to_walk_node[u])
@@ -167,26 +275,6 @@ class SearchEngine:
             src=sources[i] if i<len(sources) else target
             domain=max(radius,max(a.meters for a in groups[i]),src.free_radius if i<len(sources) else target.radius)
             return coverage.clearance(src.point)>domain+SAFETY
-        # Traffic isolation is only a local recovery hint, not a proof of
-        # infeasibility: endpoints, partial arcs and transfer states differ.
-        if blocked:
-            opened={k:set(getattr(self.open_index,k)) for k in kinds}
-            for i,roots in enumerate(entries):
-                if blocked_slots is not None and (not blocked_slots[i] if i<len(sources) else any(not f and s.mode!='walking' for f,s in zip(blocked_slots,sources))):continue
-                if not sealed(i):continue
-                strict=i<len(sources) and sources[i].mode=='car'
-                seen=set(roots);stack=list(roots)
-                while stack and len(seen)<=2048:
-                    if cancel:cancel()
-                    k,u=stack.pop()
-                    if u in opened[k]:break
-                    for z in neighbors(k,u):
-                        if strict and z[0]!='car':continue
-                        if z not in seen:seen.add(z);stack.append(z)
-                        if len(seen)>2048:break
-                else:
-                    if not stack and len(seen)<=2048 and any(not seen & group for j,group in enumerate(entries) if i!=j and (target is None or i==len(sources) or j==len(sources))):return i,seen,True
-            return None
         # Undirected physical superset: traffic is not a physical edge deletion.
         cache=getattr(n,'_meetup_components',None)
         if cache is None:cache=n._meetup_components={}
