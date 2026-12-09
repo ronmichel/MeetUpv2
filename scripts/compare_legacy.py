@@ -303,6 +303,14 @@ def real_route_audit(result,positions,engine):
                 snap_recovered=result.get('snap_recovered'),audit_errors=errors)
 
 
+def offline_map_failure(row):
+    """Only proven missing remote tiles in an offline PBF run are expected."""
+    return bool(row.get('route_available') is False and row.get('status')=='waiting_for_osm_tiles'
+                and row.get('map_reason')=='osm_unavailable' and row.get('pending') is True
+                and row.get('offline_missing_tiles') and not row.get('offline_other_tile_errors')
+                and not row.get('error') and not row.get('audit_errors') and not row.get('certification_timeout'))
+
+
 class ReplayDeadline(BaseException):
     """Test-only deadline, not swallowed by routing or the coordinator."""
 
@@ -393,6 +401,22 @@ def modern(data,people,scenario=None):
                 from simulated_traffic import SimulatedTraffic
                 client=engine.client=SimulatedTraffic(engine,data['traffic_seed'])
             with MonkeyPatch.context() as patch:
+                missing_remote=set();other_tile_errors=set()
+                offline=pbf is not None and overpass is None and data.get('audit_routes')
+                if offline:
+                    from custom_components.meetup.tile_grid import tile_bbox
+                    get_many=engine.provider.get_many
+                    def audited_tiles(*args,**kwargs):
+                        batch=get_many(*args,**kwargs)
+                        for k,record,error in batch:
+                            if record is not None:
+                                missing_remote.discard(k);other_tile_errors.discard(k)
+                            elif error=='osm_unavailable' and not pbf.covers(tile_bbox(k)):
+                                missing_remote.add(k)
+                            elif error:
+                                other_tile_errors.add(k)
+                        return batch
+                    patch.setattr(engine.provider,'get_many',audited_tiles)
                 module=load_coordinator(patch);c=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
                 c._engine=engine;c._engine_lock=RLock();c._closed=False;c._generation=0
                 if regional:
@@ -456,7 +480,7 @@ def modern(data,people,scenario=None):
                     c.snapshot=lambda:(positions,flags)
                     previous_run=client.run if client else None
                     previous_requests=previous_run.requests if previous_run else 0
-                    timing.clear();work.clear();phase_name='setup';before=time.perf_counter()
+                    timing.clear();work.clear();missing_remote.clear();other_tile_errors.clear();phase_name='setup';before=time.perf_counter()
                     try:
                         attempts=1;timed_out=False
                         if data.get('replay_deadline'):
@@ -477,6 +501,7 @@ def modern(data,people,scenario=None):
                     if data.get('flight_directory') and directory.is_dir():rows[-1]['flight_logs']=[p.name for p in sorted(directory.glob('meetup-*.json'))]
                     if data.get('audit_routes') and 'error' not in rows[-1]:
                         rows[-1].update(real_route_audit(result,positions,engine))
+                        if offline:rows[-1].update(offline_missing_tiles=sorted(missing_remote),offline_other_tile_errors=sorted(other_tile_errors))
                     if data.get('replay_deadline') and 'error' not in rows[-1]:
                         rows[-1].update(refresh_attempts=attempts,certification_timeout=timed_out,replay_accepted=replay_accepted(result) and not timed_out)
                         if timed_out:

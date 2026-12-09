@@ -40,12 +40,11 @@ def replay(pbf,fixture,output,seed,availability_only=False,expect_map_unavailabl
         for row in rows:
             row.update(traffic_seed=traffic_seed,traffic_flags=flags)
             if availability_only:row['replay_accepted']=bool(row.get('route_available') and not row.get('audit_errors') and not row.get('error'))
-            if expect_map_unavailable:
-                row['map_failure_accepted']=bool(not row.get('route_available') and row.get('status')=='waiting_for_osm_tiles' and row.get('map_reason')=='osm_unavailable' and row.get('pending') is True and not row.get('audit_errors') and not row.get('error'))
+            if availability_only:row['map_failure_accepted']=bench.offline_map_failure(row)
         if availability_only and {row.get('phase') for row in rows} != {'cold','unchanged','moved','restored'}:
             raise RuntimeError(f"Incomplete GPS phases for {c['seed']}/{c['case']}")
         all_rows.extend(rows)
-        if any(row.get('certification_timeout') or row.get('error') or not (row.get('map_failure_accepted') if expect_map_unavailable else row.get('replay_accepted')) for row in rows):break
+        if any(row.get('certification_timeout') or row.get('error') or not (row.get('map_failure_accepted') if expect_map_unavailable else row.get('replay_accepted') or row.get('map_failure_accepted')) for row in rows):break
     out=dict(case=c,rows=all_rows)
     print('REPLAY_RESULT',json.dumps(out),flush=True)
     return out
@@ -72,7 +71,7 @@ def main():
             stats['certified']+=bool(r.get('route_available') and r.get('certified') and not r.get('certification_timeout'))
             stats['timeouts']+=bool(r.get('certification_timeout'))
             stats['accepted']+=bool(r.get('replay_accepted'))
-            if a.expect_map_unavailable:
+            if a.expect_map_unavailable or r.get('map_failure_accepted'):
                 stats['map_failure_checks']+=1
                 stats['map_failure_passed']+=bool(r.get('map_failure_accepted'))
             stats['uncertain_estimates']+=bool(r.get('replay_accepted') and not r.get('certified'))
@@ -92,7 +91,7 @@ def main():
     if a.expect_map_unavailable:
         if stats['map_failure_checks']!=4 or stats['map_failure_passed']!=4 or stats['audit_errors']:
             raise SystemExit('Map-error regression failed')
-    elif stats['audit_errors'] or stats['accepted']!=stats['calculations']:raise SystemExit('Replay failed: availability/certification gate or route audit')
+    elif stats['audit_errors'] or stats['accepted']+stats['map_failure_passed']!=stats['calculations']:raise SystemExit('Replay failed: availability/certification gate or route audit')
 
 
 if __name__=='__main__':main()

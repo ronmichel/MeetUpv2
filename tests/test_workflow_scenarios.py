@@ -131,3 +131,17 @@ def test_paired_remeasures_only_suspect_scenarios(monkeypatch):
     monkeypatch.setattr(compare,'run',lambda *args:[dict(phase=p,seconds=.2,route_available=True,route_geometry_present=True,eta=100.) for p in compare.PHASES])
     pairs,_=compare.paired_trials(roots,None,('car','stationary'),True,3)
     assert len(pairs)==3
+
+
+def test_offline_map_failure_requires_actual_missing_remote_tiles(monkeypatch):
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from compare_legacy import offline_map_failure
+    base=dict(route_available=False,status='waiting_for_osm_tiles',map_reason='osm_unavailable',
+              pending=True,offline_missing_tiles=[[2860,4368]],offline_other_tile_errors=[],audit_errors=[])
+    assert offline_map_failure(base)
+    for change in (dict(offline_missing_tiles=[]),dict(offline_other_tile_errors=[[1,2]]),
+                   dict(status='search_area_exhausted'),dict(map_reason='map_time_limit'),
+                   dict(pending=False),dict(route_available=True),dict(audit_errors=['stale_start']),
+                   dict(error='exception'),dict(certification_timeout=True)):
+        assert not offline_map_failure(dict(base,**change))
+    assert not offline_map_failure({k:v for k,v in base.items() if k!='offline_missing_tiles'})

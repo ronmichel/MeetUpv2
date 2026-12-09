@@ -31,7 +31,7 @@ def failed_cases(log):
             case, result = row['case'], row['result']
             key = case['seed'], case['case']
             finished.add(key)
-            if result.get('error') or not result.get('route_available') or result.get('audit_errors'):
+            if result.get('error') or (not result.get('route_available') and not result.get('map_failure_accepted')) or result.get('audit_errors'):
                 failed[key] = (stamp[0], case)
     # A runner timeout may interrupt a case before its result is printed.
     failed.update({key: value for key, value in cases.items() if key not in finished})
