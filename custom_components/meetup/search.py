@@ -350,15 +350,16 @@ class SearchEngine:
             shared=set.intersection(*walking_sets) if walking_sets else None
             mixed=any(s.mode!='car' for s in sources)
             preferred=max(failed.values(),key=len,default=set())
+            def stoppable(a):return a not in blocked and c.arc_flags[a]&STOP and (a in preferred if preferred else c.gps_components[c.arc_u[a]]==c.main_component_id)
             def anchor(e,q):
                 w=n.car_to_walk_edge[e]
                 if mixed and (w<0 or shared is not None and not shared.intersection(n.walk.endpoints(w))):return False
-                return any(a not in blocked and c.arc_flags[a]&STOP and (a in preferred if preferred else c.gps_components[c.arc_u[a]]==c.main_component_id) for a in c.arcs(e))
+                return any(stoppable(a) for a in c.arcs(e))
             p=seed_point or sources[0].point
             hit=n.car_index.nearest(p,pi*R,anchor,cancel)
             if hit is None and preferred:
                 preferred=set();hit=n.car_index.nearest(p,pi*R,anchor,cancel)
-            seeds={a for a in c.arcs(hit[0]) if a not in blocked and c.arc_flags[a]&STOP and (a in preferred if preferred else c.gps_components[c.arc_u[a]]==c.main_component_id)} if hit else set()
+            seeds={a for a in c.arcs(hit[0]) if stoppable(a)} if hit else set()
         if not seeds:return sources
         reachable_by_flag={}
         def entries(e,f):
@@ -850,6 +851,9 @@ class _SearchRun:
         if self.recovered_traffic:self.meta['proof_scope']='traffic_gps_recovery_assumed'
         return certified,outside_ok,mandatory
 
+    def _position_uncertain(self):
+        return bool(self.target and self.target.air_fallback) or any(s.position_assumption_uncertain for s in self.sources)
+
     def _finalize(self):
         e=self.engine;cancel=self.external_cancel
         if e.network is None:
@@ -884,7 +888,7 @@ class _SearchRun:
         if self.session:
             matcher=Matcher.shared(e.network,e.client)
             e.witness_tiles={k for f,r in zip(self.enabled,self.result.routes) if f for a in r.arcs for k in matcher.tiles(a)}
-        uncertain=bool(self.recovered_traffic) or bool(self.target and self.target.air_fallback) or any(s.position_assumption_uncertain for s in self.sources)
+        uncertain=bool(self.recovered_traffic) or self._position_uncertain()
         if uncertain or self.retained or self.blocked:self.meta=_incomplete_proof(self.meta)
         data=publish(self.result,self.positions,self.mobile,self.meta,self.traffic)
         if self.session:data.update(traffic_evidence_tiles=len(self.session.run.snapshot),traffic_evidence=hash(tuple((k,self.session.run.get(*k)) for k in sorted(self.session.run.snapshot))))
@@ -1000,7 +1004,7 @@ class _SearchRun:
                     connecting=False;deadline=self.expansion_deadline;budget=self.remaining>0
                 # A sealed certificate already excludes mandatory snap/target repairs.
                 if self.session is None and self.result and self.meta.get('conditional_map_within_tolerance'):
-                    if not self.retained and not any(self.enabled) and not any(x.position_assumption_uncertain for x in self.sources) and not (self.target and self.target.air_fallback):mark_route(self.result,optimal=True,tiles=len(e.records))
+                    if not self.retained and not any(self.enabled) and not self._position_uncertain():mark_route(self.result,optimal=True,tiles=len(e.records))
                     self.pending=False;self.reason='conditional_map_bound';break
                 candidates,repair_blocked,snap_blocked=e._rank_frontier(self.positions,self.sources,self.target,self.coverage,self.domains,snap_failed,failed_slot,self.result,self.traffic_missing,self.pairs,self.meta,self.unavailable_tiles,self.connection_area,cancel)
                 if (deferred and repair_blocked and not any(p<=1 for p,_,_ in candidates)) or (snap_failed and snap_blocked and not candidates):
@@ -1034,7 +1038,7 @@ class _SearchRun:
                     self.update_domains()
                     certified,outside_ok,mandatory=self._certify_traffic(candidates,mandatory)
                     if self.result:
-                        if certified and self.traffic.reason not in TRAFFIC_ERRORS and self.traffic.reason!='time_limit' and not self.retained and not any(x.position_assumption_uncertain for x in self.sources) and not (self.target and self.target.air_fallback):mark_route(self.result,optimal=True,tiles=len(e.records))
+                        if certified and self.traffic.reason not in TRAFFIC_ERRORS and self.traffic.reason!='time_limit' and not self.retained and not self._position_uncertain():mark_route(self.result,optimal=True,tiles=len(e.records))
                         self.traffic_missing=False;self.traffic_expansions=0;self.failed_traffic=None;self.remember_current()
                         connecting=False;deadline=self.hard_deadline();budget=self.remaining>0 or bool(self.max_extensions>0 and candidates and candidates[0][0]<2)
                     elif not self.traffic_missing:
@@ -1085,7 +1089,7 @@ class _SearchRun:
                     continue
                 self.traffic_expansions+=int(self.traffic_missing)
                 e.map_span=max(e.map_span,self.span);self.force_recovery=False
-                if not self.blocked and not error:self.reason=None
+                if not error:self.reason=None
             except _SearchTimeout:
                 event('deadline',reason='map_time_limit');self.result=None;self.reason='map_time_limit';self.pending=True
                 if self.connected and monotonic()<self.connection_deadline and not self.restore_saved():
