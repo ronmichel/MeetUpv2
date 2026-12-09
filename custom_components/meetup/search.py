@@ -716,6 +716,9 @@ class _SearchRun:
     def checkpoint(self,tr,sources,target,recovered):
         self.remember(tr.nominal,sources,target,_FALLBACK_META,tr,tr.nominal_views,recovered)
 
+    def remember_current(self):
+        self.remember(self.result,self.sources,self.target,self.meta,self.traffic,self.views,self.recovered_traffic)
+
     def publish_preview(self,snapshot):
         if self.on_progress is None:return
         w=min(self.routes.values(),key=self.rank);tr=w.traffic;e=self.engine
@@ -905,12 +908,16 @@ class _SearchRun:
         for i,src in zip(self.mobile,self.sources):
             self.domains[i]=max(self.domains[i],src.free_radius,max(a.meters for a in src.roots))
         if self.anchor is not None and self.target is not None:self.domains[self.anchor]=self.target.radius
+    def recover_last(self):
+        self.sources,self.target,self.result=self.engine._last_resort(self.sources,self.target,self.coverage,self.timed_cancel,self.radius,deadline=self.connection_deadline)
+        return self.accept_fallback()
+
     def accept_fallback(self):
         e=self.engine
         if self.result is None:return False
         mark_route(self.result,static=True,tiles=len(e.records))
         self.update_domains();self.retained=True;self.reason='retained_route';self.meta=_FALLBACK_META.copy()
-        if self.session is None:self.remember(self.result,self.sources,self.target,self.meta,self.traffic,self.views,self.recovered_traffic)
+        if self.session is None:self.remember_current()
         return True
     def restore_saved(self):
         self.refresh()
@@ -959,8 +966,7 @@ class _SearchRun:
                 if self.anchor is not None:self.domains[self.anchor]=max(self.radius,self.target_recovery if self.positions[self.anchor].zone else self.radius)
                 self.update_domains()
                 if failed_slot is not None and failed_radius is not None:self.domains[failed_slot]=max(self.domains[failed_slot],failed_radius)
-                if snap_failed and (self.coverage.clearance(self.positions[failed_slot].point)>self.domains[failed_slot]+SAFETY if failed_slot is not None
-                                    else all(self.coverage.clearance(p.point)>r+SAFETY for p,r in zip(self.positions,self.domains))):
+                if snap_failed and failed_slot is not None and self.coverage.clearance(self.positions[failed_slot].point)>self.domains[failed_slot]+SAFETY:
                     self.reason=snap_reason;self.pending=False;break
                 connecting=not self.connected and (self.result is None or self.traffic_missing) and self.max_extensions>0
                 deadline=self.connection_deadline if connecting else self.expansion_deadline
@@ -968,9 +974,7 @@ class _SearchRun:
                 island=e.static_memo[2] if self.result is None and self.sources else None
                 deferred=can_expand and island is not None and not island[2]
                 if island is not None and island[2]:
-                    self.sources,self.target,self.result=e._last_resort(self.sources,self.target,self.coverage,cancel,self.radius,deadline=self.connection_deadline)
-                    if self.result is None:self.update_domains()
-                    self.accept_fallback()
+                    if not self.recover_last():self.update_domains()
                 if self.result is None and not snap_failed and not deferred and self.warm and budget and memory_ok and monotonic()<deadline:
                     self.warm=False;area=self.coverage.area
                     batch=self._corridor_batch(area,64 if connecting and e.provider.pbf_ready() else 24,self.connection_area if connecting else self.max_area)
@@ -984,17 +988,15 @@ class _SearchRun:
                     mark_route(self.result,static=True,tiles=len(e.records))
                     if self.session is not None:self.meta=dict(_FALLBACK_META,**snap_metadata(e.network,e.open_index,self.sources,self.target,self.result,self.coverage,tuple(self.domains[i] for i in self.mobile)))
                     else:
-                        self.meta=_FALLBACK_META.copy();self.remember(self.result,self.sources,self.target,self.meta,self.traffic,self.views,self.recovered_traffic)
+                        self.meta=_FALLBACK_META.copy();self.remember_current()
                         if self.blocked:break
                         proof_key=(self.tolerance,tuple(self.domains[i] for i in self.mobile),self.sources,self.target,self.result)
                         if e.proof_memo is None or e.proof_memo[0]!=proof_key:
                             e.proof_memo=(proof_key,proof(e.network,e.open_index,self.sources,self.target,self.result,self.coverage,proof_key[1],self.tolerance,cancel))
-                        self.meta=dict(e.proof_memo[1]);self.remember(self.result,self.sources,self.target,self.meta,self.traffic,self.views,self.recovered_traffic)
+                        self.meta=dict(e.proof_memo[1]);self.remember_current()
                 elif self.sources and not deferred and sealed_unreachable(e.network,e.open_index,self.sources,self.target,self.coverage,tuple(self.domains[i] for i in self.mobile),cancel):
-                    self.sources,self.target,self.result=e._last_resort(self.sources,self.target,self.coverage,cancel,self.radius,deadline=self.connection_deadline)
-                    if self.result is None:
+                    if not self.recover_last():
                         self.pending=e.resort_memo is None or e.resort_memo[2];self.reason=('map_time_limit' if monotonic()>=self.connection_deadline else 'map_step_limit') if self.pending else 'sealed_unreachable_conditional';break
-                    self.accept_fallback()
                     connecting=False;deadline=self.expansion_deadline;budget=self.remaining>0
                 # A sealed certificate already excludes mandatory snap/target repairs.
                 if self.session is None and self.result and self.meta.get('conditional_map_within_tolerance'):
@@ -1018,8 +1020,7 @@ class _SearchRun:
                         # A distant loaded snap can require a corridor beyond the exhausted local snap frontier.
                         self.fallback_snap=True;self.reason=None;continue
                 if terminal and self.result is None and self.sources and not self.connected:
-                    self.sources,self.target,self.result=e._last_resort(self.sources,self.target,self.coverage,cancel,self.radius,deadline=self.connection_deadline)
-                    self.accept_fallback()
+                    self.recover_last()
                 if self.session is not None and self.result and (not mandatory or terminal or not self.routes or self.traffic_missing):
                     self.sources,self.traffic,baseline,self.recovered_traffic=e._evaluate_and_recover_traffic(self.sources,self.target,self.result,self.enabled,tuple(self.positions[i].accuracy for i in self.mobile),self.mobile,self.car_recovery,self.radius,self.previous,self.tolerance,self.coverage,self.session,self.traffic_only,cancel,self.expansion_deadline,self.failed_traffic,self.checkpoint,allow_recovery=not self.blocked)
                     self.result=self.traffic.nominal;self.views=self.traffic.nominal_views
@@ -1034,7 +1035,7 @@ class _SearchRun:
                     certified,outside_ok,mandatory=self._certify_traffic(candidates,mandatory)
                     if self.result:
                         if certified and self.traffic.reason not in TRAFFIC_ERRORS and self.traffic.reason!='time_limit' and not self.retained and not any(x.position_assumption_uncertain for x in self.sources) and not (self.target and self.target.air_fallback):mark_route(self.result,optimal=True,tiles=len(e.records))
-                        self.traffic_missing=False;self.traffic_expansions=0;self.failed_traffic=None;self.remember(self.result,self.sources,self.target,self.meta,self.traffic,self.views,self.recovered_traffic)
+                        self.traffic_missing=False;self.traffic_expansions=0;self.failed_traffic=None;self.remember_current()
                         connecting=False;deadline=self.hard_deadline();budget=self.remaining>0 or bool(self.max_extensions>0 and candidates and candidates[0][0]<2)
                     elif not self.traffic_missing:
                         # A confirmed traffic blockage is a new connectivity
