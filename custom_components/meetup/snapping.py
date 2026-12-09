@@ -190,13 +190,18 @@ def recovery_walk_roots(network,guard,attachment,p,radius,coverage,cancel=None,*
 
 
 @traced('last_walk')
-def last_walk(network,p,roots,cancel=None,*,reverse=False,guard=None,coverage=None):
+def last_walk(network,p,roots,cancel=None,*,reverse=False,guard=None,coverage=None,excluded=None):
     """Nearest new directed entry on an already connected physical network.
 
     A sealed component may be left only as an explicit paid snap hypothesis.
     An open component still needs map expansion, not a speculative jump.
     """
     g=network.walk;physical=set();reached=set()
+    if excluded is not None:
+        # The caller already exhausted a sealed directed domain.
+        tried={a.edge for a in roots if a.graph=='walk'}
+        hit=network.walk_index.nearest(p,pi*R,lambda e,q:e not in tried and all(v not in excluded for v in g.endpoints(e)),cancel)
+        return Attachment('walk',*hit,0.) if hit else None
     for a in roots:
         if a.graph!='walk':continue
         walking_component(network,a,None,cancel=cancel,seen=physical)
