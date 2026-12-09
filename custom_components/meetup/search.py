@@ -36,10 +36,11 @@ def tile_distance(p,key):
 
 _BUDGET_ERRORS=('request_budget','download_budget','budget_ledger_error','overpass_query_error')
 _HARD_ERRORS=_BUDGET_ERRORS+('overpass_unavailable','overpass_cooldown','map_time_limit')
+_MAP_ERRORS=_HARD_ERRORS+('osm_unavailable','overpass_busy','response_limit','incomplete_overpass_response','conflicting_batch_element')
 
 
 def _prefer(old,new):
-    def rank(reason):return 3 if reason in _BUDGET_ERRORS else 2 if reason in _HARD_ERRORS else 1 if reason else 0
+    def rank(reason):return 4 if reason in _BUDGET_ERRORS else 3 if reason in _HARD_ERRORS else 2 if reason in _MAP_ERRORS else 1 if reason else 0
     return new if rank(new)>rank(old) else old
 
 
@@ -512,7 +513,7 @@ class SearchEngine:
         candidates=[]
         snap_needed=[(not snap_failed or failed_slot is None or i==failed_slot) and coverage.clearance(p.point)<=r+SAFETY
                      for i,(p,r) in enumerate(zip(positions,domains))]
-        repair_distances={}
+        repair_distances={};snap_blocked=False
         area=coverage.area;scores=meta.get('frontier_scores',{});target_tiles=set(meta.get('target_frontier_tiles',()))
         for k in coverage.frontier():
             if area+tile_area(k)>connection_area+1e-8:continue
@@ -520,9 +521,11 @@ class SearchEngine:
             # missing tile exactly. Overlapping enclosing balls are too loose.
             repair_distance=min((distance(_tile_ball(t)[0],_tile_ball(k)[0]) if focused else max(0.,tile_distance(_tile_ball(t)[0],k)-_tile_ball(t)[1]) for t in component_tiles),default=inf)
             repair_distances[k]=repair_distance
-            if k in unavailable_tiles:continue
             distances=tuple(tile_distance(p.point,k) for p in positions) if k not in scores else None
             snap=any(need and (distances[i] if distances is not None else tile_distance(p.point,k))<=r+SAFETY for i,(p,r,need) in enumerate(zip(positions,domains,snap_needed)))
+            if k in unavailable_tiles:
+                snap_blocked|=snap or k in target_tiles
+                continue
             if snap_failed and not snap:continue
             repair=repair_distance<=SAFETY
             rank=scores[k] if distances is None else min(distances)
@@ -537,7 +540,7 @@ class SearchEngine:
             repair_blocked=any(k in unavailable_tiles and d<=nearest+SAFETY for k,d in repair_distances.items())
             candidates=[(min(priority,1) if repair_distances[k]<=nearest+SAFETY else priority,rank,k) for priority,rank,k in candidates]
         candidates.sort(key=lambda row:self._frontier_order(row,meta,result))
-        return candidates,repair_blocked
+        return candidates,repair_blocked,snap_blocked
 
     def _hold_previous_point(self,result,sources,target,views,traffic,meta,enabled,recovered_traffic,retained,tolerance,modes,cancel):
         held=False
@@ -801,7 +804,7 @@ class SearchEngine:
                 memory_ok=len(self.records)<connection_tiles and sum(len(r.elements) for r in self.records.values())<connection_elements
                 can_expand=not force_recovery and not blocked and max_extensions>0 and memory_ok and any(coverage.area+tile_area(k)<=connection_area+1e-8 for k in coverage.frontier())
                 try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel,previous,tolerance,last_loaded=fallback_snap,can_expand=can_expand,allow_recovery=not blocked)
-                except SnapError as e:result=None;snap_failed=True;failed_slot=getattr(e,'slot',None);failed_radius=getattr(e,'radius',None);reason=reason if blocked else str(e)
+                except SnapError as e:result=None;snap_failed=True;failed_slot=getattr(e,'slot',None);failed_radius=getattr(e,'radius',None);snap_reason=str(e);reason=_prefer(reason,snap_reason)
                 if blocked and result is None:break
                 if result is not None:retained=False
                 domains=[radius+car_recovery if p.mode=='car' and not p.stationary else max(radius,car_recovery) if snap_failed and not p.stationary else radius for p in positions]
@@ -810,7 +813,7 @@ class SearchEngine:
                 if failed_slot is not None and failed_radius is not None:domains[failed_slot]=max(domains[failed_slot],failed_radius)
                 if snap_failed and (coverage.clearance(positions[failed_slot].point)>domains[failed_slot]+SAFETY if failed_slot is not None
                                     else all(coverage.clearance(p.point)>r+SAFETY for p,r in zip(positions,domains))):
-                    pending=False;break
+                    reason=snap_reason;pending=False;break
                 connecting=not connected and (result is None or traffic_missing) and max_extensions>0
                 deadline=connection_deadline if connecting else expansion_deadline
                 budget=connecting or remaining>0
@@ -834,7 +837,7 @@ class SearchEngine:
                         loaded,error=self._acquire(batch,cache_only=cache_only,cancel=cancel,deadline=deadline)
                         unavailable_tiles.update(k for k in batch if k not in self.records)
                         reason=_prefer(reason,error)
-                        blocked=error in _HARD_ERRORS
+                        blocked=blocked or error in _HARD_ERRORS
                         if loaded:
                             traffic_expansions+=int(traffic_missing);continue
                         if blocked:break
@@ -858,9 +861,9 @@ class SearchEngine:
                 if session is None and result and meta.get('conditional_map_within_tolerance'):
                     if not retained and not any(enabled) and not any(x.position_assumption_uncertain for x in sources) and not (target and target.air_fallback):mark_route(result,optimal=True,tiles=len(self.records))
                     pending=False;reason='conditional_map_bound';break
-                candidates,repair_blocked=self._rank_frontier(positions,sources,target,coverage,domains,snap_failed,failed_slot,result,traffic_missing,pairs,meta,unavailable_tiles,connection_area,cancel)
-                if deferred and repair_blocked and not any(p<=1 for p,_,_ in candidates):
-                    blocked=True;reason=reason or 'osm_unavailable';break
+                candidates,repair_blocked,snap_blocked=self._rank_frontier(positions,sources,target,coverage,domains,snap_failed,failed_slot,result,traffic_missing,pairs,meta,unavailable_tiles,connection_area,cancel)
+                if (deferred and repair_blocked and not any(p<=1 for p,_,_ in candidates)) or (snap_failed and snap_blocked and not candidates):
+                    blocked=True;reason=_prefer(reason,'osm_unavailable');break
                 mandatory=bool(candidates and candidates[0][0]<2) or not meta.get('snap_covered',False)
                 area=coverage.area
                 budget=budget or bool(max_extensions>0 and candidates and candidates[0][0]<2)
@@ -958,7 +961,9 @@ class SearchEngine:
                     pending=False;optional_stop=True;reason='loaded_model_gap';break
                 if not candidates or not budget or blocked or not memory_ok or monotonic()>=deadline:
                     if not candidates:
-                        pending=False;optional_stop=not bool(meta.get('conditional_map_within_tolerance'));reason=reason or 'area_limit_or_no_frontier'
+                        if result is None and (snap_blocked or repair_blocked or any(k in unavailable_tiles and area+tile_area(k)<=connection_area+1e-8 for k in coverage.frontier())):
+                            pending=True;optional_stop=False;reason=_prefer(reason,'osm_unavailable')
+                        else:pending=False;optional_stop=not bool(meta.get('conditional_map_within_tolerance'));reason=reason or 'area_limit_or_no_frontier'
                     else:reason=reason or ('osm_unavailable' if blocked else 'connection_memory_limit' if not memory_ok else 'map_time_limit' if monotonic()>=deadline else 'map_step_limit')
                     break
                 # Load a ranked frontier batch before rebuilding the CSR once.
@@ -981,7 +986,7 @@ class SearchEngine:
                 loaded,error=self._acquire(batch,cache_only=cache_only,cancel=cancel,deadline=deadline)
                 unavailable_tiles.update(k for k in batch if k not in self.records)
                 reason=_prefer(reason,error)
-                blocked=error in _HARD_ERRORS
+                blocked=blocked or error in _HARD_ERRORS
                 if not loaded:
                     reason=reason or 'osm_unavailable'
                     if blocked:break
