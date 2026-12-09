@@ -287,6 +287,12 @@ class SearchEngine:
                 if alternatives:
                     target=replace(target,walk=target.walk+alternatives,recovered=True)
                     result=route()
+        # A failed directed solve reaching a loaded boundary is not a
+        # reason to repeatedly relax its start on an incomplete map.
+        if result is None and can_expand and isolated is None and failed:
+            c=self.network.car;opened=set(self.open_index.car)
+            if all(sources[i].mode=='car' and any(c.arc_v[a] in opened for a in arcs) for i,arcs in failed.items()):
+                row=(sources,target,None);self.static_memo=(key,row,(min(failed),set(),False),None);return row
         # GPS, nearest Car retry, remaining bounded entries, then paid access.
         for stage in ('gps','car_nearest','car_batch','guarded','unguarded'):
             if result is not None:break

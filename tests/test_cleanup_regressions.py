@@ -702,3 +702,34 @@ def test_free_mixed_meeting_requires_common_car_component(tmp_path):
     sources=(src(net,points[0],'car'),src(net,points[-1],'car'),src(net,points[1],'walking'))
     island=engine._isolated_walk(sources,None,coverage,None,1.)
     assert island is not None and island[0] in (0,1)
+
+
+@pytest.mark.parametrize('open_boundary',[False,True])
+def test_directed_car_failure_defers_only_reachable_frontier(tmp_path,monkeypatch,open_boundary):
+    from dataclasses import replace
+    from test_core import src
+    points=[xy(0),xy(100),xy(200)]
+    net=compile_network(osm(points,[((1,2,3),{})]))
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.network=net;engine.guard=ConnectorGuard(net)
+    coverage=search.Coverage(frozenset(point_tile(p) for p in points))
+    starts=(src(net,points[0],'car'),src(net,points[-1],'car'))
+    engine.open_index=replace(search.OpenIndex.build(net,coverage),car=(net.car.arc_v[0],) if open_boundary else ())
+    monkeypatch.setattr(engine,'_isolated_walk',lambda *args,**kw:None)
+    monkeypatch.setattr(search,'make_source',lambda network,guard,p,*args,**kw:starts[0 if p==points[0] else 1])
+    calls=[]
+    def failed(*args,**kw):
+        kw['_failed_car'].update({0:{0},1:{0}})
+        return None
+    def retry(network,source,*args,**kw):
+        calls.append(source)
+        return source
+    monkeypatch.setattr(search,'solve',failed)
+    monkeypatch.setattr(search,'_retry_car',retry)
+    positions=tuple(Position(p,'car',1.4,12.) for p in (points[0],points[-1]))
+    engine._static(positions,(0,1),None,10.,500.,500.,coverage,None,can_expand=True)
+    assert bool(calls)!=open_boundary
+    if open_boundary:
+        assert engine.static_memo[2][2] is False
+        engine._static(positions,(0,1),None,10.,500.,500.,coverage,None,can_expand=False)
+        assert calls
