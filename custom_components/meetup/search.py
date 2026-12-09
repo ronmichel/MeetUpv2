@@ -7,13 +7,13 @@ from types import SimpleNamespace
 from time import monotonic
 from functools import lru_cache
 from itertools import combinations,chain
-from .tile_grid import Coverage,SAFETY,R,CAR_CAP,point_tile,tile_bbox,tile_area,distance,corridor
+from .tile_grid import Coverage,SAFETY,R,CAR_CAP,point_tile,tile_bbox,tile_area,distance,corridor,strictly_covered
 from .tiles import records_key
 from .csr_graph import compile_network,routing_element,FWD,GPS,STOP,row
 from .connector import ConnectorGuard
 from .snapping import Attachment,make_source,strict_car,relax_source,last_walk,safe_walk,safe_stops,walking_component,recovery_walk_roots,extend_roots,SnapError
 from .zone_approach import prepare_target
-from .solver import solve
+from .solver import solve,make_overlay
 from .bounds import OpenIndex,proof,outside_for_result,sealed_unreachable,snap_metadata
 from .traffic.scheduler import evaluate,TrafficSession,recover_blocked,verified_route,revalidate_witness
 from .uncertainty import estimate,unavailable,exact_target
@@ -138,7 +138,7 @@ class SearchEngine:
         if active():event('graph_activate',method='incremental' if previous is not None else 'full_compile' if dirty else 'prepared_hit',profile=network.profile,
                            tiles=len(self.records),walk_nodes=len(network.walk.osm_id),walk_edges=len(network.walk.edge_len),car_nodes=len(network.car.osm_id),
                            car_arcs=len(network.car.arc_edge),obstacles=len(network.obstacles),open_walk=len(self.open_index.walk),open_car=len(self.open_index.car),clean=network.clean,issues=network.issues)
-    def _isolated_walk(self,sources,target,coverage,cancel,radius,blocked=(),blocked_slots=None):
+    def _isolated_walk(self,sources,target,coverage,cancel,radius,blocked=(),blocked_slots=None,*,cost_views=None):
         # Disjoint physical components skip expensive weighted routing.
         n=self.network
         if not n.clean:return None
@@ -169,11 +169,72 @@ class SearchEngine:
             return coverage.clearance(src.point)>domain+SAFETY
         # Traffic isolation is only a local recovery hint, not a proof of
         # infeasibility: endpoints, partial arcs and transfer states differ.
+        if blocked and cost_views is not None and target is None and any(s.mode=='taxi' for s in sources):
+            # Use the solver's actual split topology, including finite prefixes
+            # and suffixes of partly closed arcs. This bounded hint is not a proof.
+            o=make_overlay(n,sources,target,cost_views);c=n.car
+            opened={k:set(getattr(self.open_index,k)) for k in kinds}
+            for i,src in enumerate(sources):
+                if src.mode!='taxi' or cost_views[i] is None or not sealed(i) or blocked_slots is not None and not blocked_slots[i]:continue
+                view=cost_views[i];seen=set();stack=[];nodes=set()
+                def offer(kind,v):
+                    if (kind,v) not in seen:seen.add((kind,v));stack.append((kind,v))
+                def visit(kind,v):
+                    if v<len(graphs[kind].lat):
+                        nodes.add((kind,v));return v not in opened[kind]
+                    return strictly_covered(o.point(kind,v),coverage.keys)
+                def stop(v):
+                    offer('stop',v)
+                def drive(a,arrived=False):
+                    if o.arc_cost(a,view)<inf:
+                        if arrived and o.stop(a):stop(o.arc(a)[1])
+                        offer('ride',a)
+                def board(v):
+                    for a in o.car_out(v):
+                        if o.stop(a):drive(a)
+                for root in src.roots:
+                    v=o.node(root)
+                    if root.graph=='walk':offer('access',v)
+                    else:
+                        offer('root',v)
+                        if any(c.arc_flags[a]&STOP for a in c.arcs(root.edge)):stop(v)
+                        board(v)
+                while stack and len(seen)<=2048:
+                    if cancel:cancel()
+                    kind,v=stack.pop()
+                    if kind=='ride':
+                        end=o.arc_end(v)
+                        if not visit('car',end):break
+                        if o.stop(v):stop(end)
+                        for a in o.turns(v):drive(a,True)
+                    elif kind in ('root','stop'):
+                        if not visit('car',v):break
+                        if kind=='stop':
+                            wn=o.other('car',v)
+                            if wn>=0:offer('egress',wn)
+                    else:
+                        if not visit('walk',v):break
+                        for z,*_ in o.walk_edges(v):offer(kind,z)
+                        if kind=='access':
+                            cn=o.other('walk',v)
+                            if cn>=0:board(cn)
+                else:
+                    if not stack and len(seen)<=2048 and any(not nodes & group for j,group in enumerate(entries) if i!=j):
+                        event('isolated_component',slot=i,size=len(nodes),sealed=True,traffic=True)
+                        return i,nodes,True
+            # Do not let the weaker undirected test override an open Taxi domain.
+            if all(s.mode=='taxi' for s in sources):return None
         if blocked:
+            if cost_views is not None:
+                # The original physical hint for other modes must not delete
+                # a partial arc on which an interior start can still depart.
+                blocked={a for a in blocked if any(v is not None and v.cost(a)==inf and not v.pieces.get(a) for v in cost_views)}
+                if not blocked:return None
             opened={k:set(getattr(self.open_index,k)) for k in kinds}
             for i,roots in enumerate(entries):
                 if blocked_slots is not None and (not blocked_slots[i] if i<len(sources) else any(not f and s.mode!='walking' for f,s in zip(blocked_slots,sources))):continue
                 if not sealed(i):continue
+                if cost_views is not None and target is None and i<len(sources) and sources[i].mode=='taxi':continue
                 strict=i<len(sources) and sources[i].mode=='car'
                 seen=set(roots);stack=list(roots)
                 while stack and len(seen)<=2048:
@@ -396,19 +457,23 @@ class SearchEngine:
         return tuple(changed)
 
     @traced('last_resort',lambda row:route_summary(row[2]))
-    def _last_resort(self,sources,target,coverage,cancel,radius,*,deadline=inf,cost_views=None,blocked=frozenset(),seed_point=None):
+    def _last_resort(self,sources,target,coverage,cancel,radius,*,deadline=inf,cost_views=None,blocked=frozenset(),seed_point=None,failed_nominal=False,traffic_island=None):
         """Exhaust alternate directed entries on the loaded physical graph."""
         key=(sources,target,coverage.keys,radius,blocked,seed_point,tuple(None if v is None else (v.costs,v.pieces) for v in cost_views or ()))
         memo=self.traffic_resort_memo if cost_views is not None else self.resort_memo
         if memo and memo[0]==key:return memo[1]
-        failed={}
+        failed={};initial_sources=sources
         if cost_views is not None and (target is not None or seed_point is not None) and any(s.mode=='car' for s in sources) and monotonic()<deadline:
             sources=self._reverse_traffic_recovery(sources,target,cost_views,blocked,failed,seed_point,cancel)
         for attempt in range(8):
             if monotonic()>=deadline:return sources,target,None
-            island=self._isolated_walk(sources,target,coverage,cancel,radius)
+            island=traffic_island if attempt==0 and sources==initial_sources else None
+            if island is None:island=self._isolated_walk(sources,target,coverage,cancel,radius)
+            skip=island is not None or (not attempt and failed_nominal and sources==initial_sources and not any(s.mode=='car' for s in sources))
+            result=None if skip else solve(self.network,sources,target,cancel=cancel,coverage=coverage,cost_views=cost_views,_failed_car=failed)
+            if result is None and island is None and cost_views is not None and blocked:
+                island=self._isolated_walk(sources,target,coverage,cancel,radius,blocked,blocked_slots=tuple(v is not None for v in cost_views),cost_views=cost_views)
             isolated=island[0] if island is not None else None
-            result=None if island is not None else solve(self.network,sources,target,cancel=cancel,coverage=coverage,cost_views=cost_views,_failed_car=failed)
             if result is not None:break
             if monotonic()>=deadline:return sources,target,None
             changed=list(sources)
@@ -443,10 +508,11 @@ class SearchEngine:
                     roots=()
                     if src.mode=='taxi':
                         c=self.network.car;tried={a.edge for a in src.roots if a.graph=='car'}
-                        def allowed(e):return e not in tried and (not cost_views or cost_views[i] is None or any(a not in blocked for a in c.arcs(e))) and (island is None or all(('car',v) not in island[1] for v in c.endpoints(e)))
+                        def allowed(e):return e not in tried and (not cost_views or cost_views[i] is None or any(a not in blocked and c.arc_flags[a]&STOP for a in c.arcs(e))) and (island is None or all(('car',v) not in island[1] for v in c.endpoints(e)))
                         if island is not None or not tried:
                             roots=safe_stops(self.network,None,src.point,pi*R,cancel,nearest_only=True,allowed=allowed)
-                    a=last_walk(self.network,src.point,src.roots,cancel,coverage=coverage)
+                    excluded={v for kind,v in island[1] if kind=='walk'} if cost_views is not None and island is not None and island[2] else None
+                    a=last_walk(self.network,src.point,src.roots,cancel,coverage=coverage,excluded=excluded)
                     changed[i]=extend_roots(src,tuple(roots)+((a,) if a is not None else ()))
             new_target=target
             if target and (isolated is None or isolated==len(sources)):
@@ -808,11 +874,9 @@ class _SearchRun:
     def _recover_closed_traffic(self,baseline,terminal,candidates):
         e=self.engine;cancel=self.timed_cancel
         closed=frozenset(a for a,o in self.traffic.observations.items() if o.state=='closed' or any(n==inf for _,_,_,n,_ in o.pieces))
-        # Only entirely closed arcs may be deleted in this local reachability hint.
-        fully_closed={a for a in closed if (o:=self.traffic.observations[a]).state=='closed' or o.nominal==inf or sum(r-l for l,r,_,nom,_ in o.pieces if nom==inf)>=1.}
-        island=e._isolated_walk(self.sources,self.target,self.coverage,cancel,self.radius,fully_closed,blocked_slots=self.enabled) if fully_closed else None
+        island=e._isolated_walk(self.sources,self.target,self.coverage,cancel,self.radius,closed,blocked_slots=self.enabled,cost_views=self.views) if closed else None
         if not (closed and (terminal or island and island[2] or self.traffic_missing and not (candidates and candidates[0][0]==0) and self.traffic_expansions>=1)):return
-        ss,tt,alternative=e._last_resort(self.sources,self.target,self.coverage,cancel,self.radius,deadline=self.connection_deadline,cost_views=self.views,blocked=closed,seed_point=baseline.point)
+        ss,tt,alternative=e._last_resort(self.sources,self.target,self.coverage,cancel,self.radius,deadline=self.connection_deadline,cost_views=self.views,blocked=closed,seed_point=baseline.point,failed_nominal=True,traffic_island=island)
         if not alternative:return
         # The recovery solve already used the nominal traffic view.
         # Revalidate new arcs on pinned evidence; never use traffic as the static optimistic bound.
@@ -824,6 +888,7 @@ class _SearchRun:
         rr=tuple(self.mobile[i] for i,src in enumerate(ss) if self.enabled[i] and src.position_assumption_uncertain)
         if retry is None:retry=evaluate(e.network,ss,tt,self.enabled,e.client,static=baseline,tolerance=self.tolerance,session=self.session,cache_only=self.traffic_only,cancel=cancel,coverage=self.coverage,on_validated=lambda tr:self.checkpoint(tr,ss,tt,rr),optimization_remaining=lambda:self.expansion_deadline-monotonic())
         self.sources,self.target,self.traffic,self.result,self.views,self.recovered_traffic=ss,tt,retry,retry.nominal,retry.nominal_views,rr
+        return bool(self.result and island and island[2] and self.target is None and all(s.mode=='taxi' for s in ss))
 
     def _certify_traffic(self,candidates,mandatory):
         e=self.engine;cancel=self.timed_cancel
@@ -1027,15 +1092,18 @@ class _SearchRun:
                     self.recover_last()
                 if self.session is not None and self.result and (not mandatory or terminal or not self.routes or self.traffic_missing):
                     self.sources,self.traffic,baseline,self.recovered_traffic=e._evaluate_and_recover_traffic(self.sources,self.target,self.result,self.enabled,tuple(self.positions[i].accuracy for i in self.mobile),self.mobile,self.car_recovery,self.radius,self.previous,self.tolerance,self.coverage,self.session,self.traffic_only,cancel,self.expansion_deadline,self.failed_traffic,self.checkpoint,allow_recovery=not self.blocked)
-                    self.result=self.traffic.nominal;self.views=self.traffic.nominal_views
+                    self.result=self.traffic.nominal;self.views=self.traffic.nominal_views;sealed_recovery=False
                     if self.result is None:
                         if self.restore_saved() or self.blocked:break
                         self.routes.clear();self.connected=False
                         self.failed_traffic=((e.key,self.sources,self.target,frozenset(self.session.run.snapshot)),self.traffic)
-                        self._recover_closed_traffic(baseline,terminal,candidates)
+                        sealed_recovery=self._recover_closed_traffic(baseline,terminal,candidates)
                     if self.result:self.checkpoint(self.traffic,self.sources,self.target,self.recovered_traffic)
                     if self.blocked:break
                     self.update_domains()
+                    if sealed_recovery and not (candidates and candidates[0][0]==0):
+                        self.meta=_incomplete_proof(self.meta);self.remember_current()
+                        self.retained=True;self.pending=False;self.optional_stop=True;self.reason=self.reason or 'retained_route';break
                     certified,outside_ok,mandatory=self._certify_traffic(candidates,mandatory)
                     if self.result:
                         if certified and self.traffic.reason not in TRAFFIC_ERRORS and self.traffic.reason!='time_limit' and not self.retained and not self._position_uncertain():mark_route(self.result,optimal=True,tiles=len(e.records))
