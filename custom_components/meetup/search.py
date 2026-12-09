@@ -475,18 +475,30 @@ class SearchEngine:
         return priority,not plausible,hint if plausible else rank,k
 
     def _rank_frontier(self,positions,sources,target,coverage,domains,snap_failed,failed_slot,result,traffic_missing,pairs,meta,unavailable_tiles,connection_area,cancel):
-        car=self.network.car;components={c for s in sources for c in s.competitor_components}
+        car=self.network.car
+        island=self.static_memo[2] if result is None and sources and self.static_memo else None
+        frontier_sources,frontier_target=sources,target
+        focused=island is not None and not island[2]
+        if focused:
+            i=island[0];frontier_sources,frontier_target=(sources[i:i+1],None) if i<len(sources) else ((),target)
+        components=set() if focused else {c for s in frontier_sources for c in s.competitor_components}
         component_tiles={point_tile(p) for p in meta.get('target_frontier',())}
+        def add_points(points):
+            if focused:
+                # Match OpenIndex's seam margin; include only genuinely missing cells.
+                component_tiles.update(point_tile((lat+dy,lon+dx)) for lat,lon in points for dy in (-2e-6,2e-6) for dx in (-2e-6,2e-6))
+                component_tiles.difference_update(coverage.keys)
+            else:component_tiles.update(map(point_tile,points))
         if result is None:
-            components.update(car.gps_components[car.edge_u[a.edge]] for s in sources for a in s.roots if a.graph=='car')
+            components.update(car.gps_components[car.edge_u[a.edge]] for s in frontier_sources for a in s.roots if a.graph=='car')
             labels=getattr(self.network,'_meetup_components',{})
             mixed=labels.get(('walk','car'),(None,None))[0]
-            if mixed and self.static_memo and self.static_memo[2] is not None:
-                roots=[a for src in sources for a in src.roots]+list(target.attachments if target else ())
+            if mixed and island is not None and not (target is None and ('car',) in labels and frontier_sources and all(s.mode=='car' for s in frontier_sources)):
+                roots=[a for src in frontier_sources for a in src.roots]+list(frontier_target.attachments if frontier_target else ())
                 ids={mixed[a.graph][v] for a in roots for v in getattr(self.network,a.graph).endpoints(a.edge)}
-                component_tiles.update(point_tile(getattr(self.network,k).point(v)) for k in mixed for v in getattr(self.open_index,k) if mixed[k][v] in ids)
+                add_points(getattr(self.network,k).point(v) for k in mixed for v in getattr(self.open_index,k) if mixed[k][v] in ids)
             elif self.open_index.walk:
-                roots=[a for src in sources for a in src.roots if a.graph=='walk']+list(target.walk+target.taxi_walk if target else ())
+                roots=[a for src in frontier_sources for a in src.roots if a.graph=='walk']+list(frontier_target.walk+frontier_target.taxi_walk if frontier_target else ())
                 walk=labels.get(('walk',),(None,None))[0]
                 if walk:
                     ids={walk['walk'][v] for a in roots for v in self.network.walk.endpoints(a.edge)}
@@ -495,20 +507,23 @@ class SearchEngine:
                     nodes=set()
                     for a in roots:walking_component(self.network,a,None,cancel=cancel,seen=nodes)
                     nodes=nodes.intersection(self.open_index.walk)
-                component_tiles.update(point_tile(self.network.walk.point(n)) for n in nodes)
-        component_tiles.update(point_tile(car.point(n)) for n in self.open_index.car if car.gps_components[n] in components)
+                add_points(self.network.walk.point(n) for n in nodes)
+        add_points(car.point(n) for n in self.open_index.car if car.gps_components[n] in components)
         candidates=[]
         snap_needed=[(not snap_failed or failed_slot is None or i==failed_slot) and coverage.clearance(p.point)<=r+SAFETY
                      for i,(p,r) in enumerate(zip(positions,domains))]
         repair_distances={}
         area=coverage.area;scores=meta.get('frontier_scores',{});target_tiles=set(meta.get('target_frontier_tiles',()))
         for k in coverage.frontier():
-            if k in unavailable_tiles or area+tile_area(k)>connection_area+1e-8:continue
+            if area+tile_area(k)>connection_area+1e-8:continue
+            # For an isolated component, an overhanging open node identifies its
+            # missing tile exactly. Overlapping enclosing balls are too loose.
+            repair_distance=min((distance(_tile_ball(t)[0],_tile_ball(k)[0]) if focused else max(0.,tile_distance(_tile_ball(t)[0],k)-_tile_ball(t)[1]) for t in component_tiles),default=inf)
+            repair_distances[k]=repair_distance
+            if k in unavailable_tiles:continue
             distances=tuple(tile_distance(p.point,k) for p in positions) if k not in scores else None
             snap=any(need and (distances[i] if distances is not None else tile_distance(p.point,k))<=r+SAFETY for i,(p,r,need) in enumerate(zip(positions,domains,snap_needed)))
             if snap_failed and not snap:continue
-            repair_distance=min((max(0.,tile_distance(_tile_ball(t)[0],k)-_tile_ball(t)[1]) for t in component_tiles),default=inf)
-            repair_distances[k]=repair_distance
             repair=repair_distance<=SAFETY
             rank=scores[k] if distances is None else min(distances)
             if snap_failed and failed_slot is not None:rank=distance(positions[failed_slot].point,_tile_ball(k)[0])
@@ -516,11 +531,13 @@ class SearchEngine:
                 center=_tile_ball(k)[0];d=tuple(distance(p.point,center) for p in positions)
                 rank=min((d[a]+d[b]-span for a,b,span in pairs),default=rank)+.1*max(d)
             candidates.append((0 if snap or k in target_tiles else 1 if repair else 2 if result is None or traffic_missing else 3,rank,k))
-        if component_tiles and candidates:
+        repair_blocked=False
+        if component_tiles and repair_distances:
             nearest=min(repair_distances.values())
+            repair_blocked=any(k in unavailable_tiles and d<=nearest+SAFETY for k,d in repair_distances.items())
             candidates=[(min(priority,1) if repair_distances[k]<=nearest+SAFETY else priority,rank,k) for priority,rank,k in candidates]
         candidates.sort(key=lambda row:self._frontier_order(row,meta,result))
-        return candidates
+        return candidates,repair_blocked
 
     def _hold_previous_point(self,result,sources,target,views,traffic,meta,enabled,recovered_traffic,retained,tolerance,modes,cancel):
         held=False
@@ -628,7 +645,7 @@ class SearchEngine:
         initial_keys=set(self.records)
         # Acquire source tiles first; defer speculative corridor until no route exists.
         warm=not cache_only
-        refresh=[]
+        refresh=[];unavailable_tiles=set()
         for k in sorted(seeds|set(self.records)):
             if cancel:cancel()
             old=self.records.get(k)
@@ -638,6 +655,7 @@ class SearchEngine:
         refresh.sort(key=lambda k:(k not in seeds,k))
         try:
             _,reason=self._acquire(refresh,cache_only=cache_only,cancel=timed_cancel,deadline=connection_deadline)
+            unavailable_tiles.update(k for k in refresh if k not in self.records)
             if reason not in _HARD_ERRORS and warm and max_extensions>0 and seeds<=self.records.keys() and len(seeds)>1 and len(self.records)<connection_tiles and self.provider.pbf_ready() and all(self.provider.pbf_serves(k) for k in seeds):
                 # Only a genuinely disconnected loaded tile domain needs an early corridor.
                 reached={next(iter(seeds))};todo=list(reached)
@@ -650,11 +668,12 @@ class SearchEngine:
                     batch=[k for k in hint if k not in self.records and self.provider.pbf_serves(k)][:connection_tiles-len(self.records)]
                     if batch and sum(map(tile_area,self.records))+sum(map(tile_area,batch))<=connection_area:
                         warm=False;_,error=self._acquire(batch,cache_only=False,cancel=timed_cancel,deadline=connection_deadline);reason=_prefer(reason,error)
+                        unavailable_tiles.update(k for k in batch if k not in self.records)
         except _SearchTimeout:reason='map_time_limit'
         if set(self.records)-initial_keys:self.map_span=max(self.map_span,span)
         missing=seeds-self.records.keys()
         if missing:return dict(status='waiting_for_osm_budget' if reason in ('request_budget','download_budget') else 'waiting_for_osm_tiles',route_available=False,search_pending=True,missing_tiles=len(missing),loaded_tiles=len(self.records),map_reason=reason)
-        remaining=max(0,max_extensions);repair_budget=2;unavailable_tiles=set()
+        remaining=max(0,max_extensions);repair_budget=2
         pairs=tuple((a,b,distance(positions[a].point,positions[b].point))
                     for a,b in (combinations(range(len(positions)),2) if anchor is None else ((i,anchor) for i in mobile)))
         previous=tuple(self.previous_snaps.get((source_ids[i],positions[i].mode)) for i in mobile) if len(source_ids)==len(positions) else ()
@@ -780,7 +799,7 @@ class SearchEngine:
                 if last_progress is not None:refresh_saved()
                 sources=();target=None;meta={};snap_failed=False;failed_slot=None;failed_radius=None
                 memory_ok=len(self.records)<connection_tiles and sum(len(r.elements) for r in self.records.values())<connection_elements
-                can_expand=not force_recovery and not blocked and max_extensions>0 and memory_ok and any(k not in unavailable_tiles and coverage.area+tile_area(k)<=connection_area+1e-8 for k in coverage.frontier())
+                can_expand=not force_recovery and not blocked and max_extensions>0 and memory_ok and any(coverage.area+tile_area(k)<=connection_area+1e-8 for k in coverage.frontier())
                 try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel,previous,tolerance,last_loaded=fallback_snap,can_expand=can_expand,allow_recovery=not blocked)
                 except SnapError as e:result=None;snap_failed=True;failed_slot=getattr(e,'slot',None);failed_radius=getattr(e,'radius',None);reason=reason if blocked else str(e)
                 if blocked and result is None:break
@@ -801,7 +820,7 @@ class SearchEngine:
                     sources,target,result=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline)
                     if result is None:update_domains()
                     accept_fallback()
-                if result is None and not snap_failed and warm and not blocked and budget and memory_ok and monotonic()<deadline:
+                if result is None and not snap_failed and not deferred and warm and not blocked and budget and memory_ok and monotonic()<deadline:
                     warm=False;area=coverage.area;batch=[]
                     try:hint=corridor(tuple(p.point for p in positions),limit=64 if connecting and self.provider.pbf_ready() else 24)
                     except ValueError:hint=()
@@ -839,7 +858,9 @@ class SearchEngine:
                 if session is None and result and meta.get('conditional_map_within_tolerance'):
                     if not retained and not any(enabled) and not any(x.position_assumption_uncertain for x in sources) and not (target and target.air_fallback):mark_route(result,optimal=True,tiles=len(self.records))
                     pending=False;reason='conditional_map_bound';break
-                candidates=self._rank_frontier(positions,sources,target,coverage,domains,snap_failed,failed_slot,result,traffic_missing,pairs,meta,unavailable_tiles,connection_area,cancel)
+                candidates,repair_blocked=self._rank_frontier(positions,sources,target,coverage,domains,snap_failed,failed_slot,result,traffic_missing,pairs,meta,unavailable_tiles,connection_area,cancel)
+                if deferred and repair_blocked and not any(p<=1 for p,_,_ in candidates):
+                    blocked=True;reason=reason or 'osm_unavailable';break
                 mandatory=bool(candidates and candidates[0][0]<2) or not meta.get('snap_covered',False)
                 area=coverage.area
                 budget=budget or bool(max_extensions>0 and candidates and candidates[0][0]<2)
@@ -989,7 +1010,7 @@ class SearchEngine:
         common=dict(map_cache_expired=any(r.source!='pbf' and not self.provider.current(r) for r in self.records.values()),search_pending=pending,search_area_km2=coverage.area,loaded_tiles=len(self.records),clean=self.network.clean,map_issues=self.network.issues,map_deferred=optional_stop,map_reason=reason,traffic_map_deferred=False)
         if result is None:
             if reason in ('request_budget','download_budget'):return dict(status='waiting_for_osm_budget',route_available=False,**common)
-            if traffic is not None:return dict(status='waiting_for_traffic_limit' if traffic.reason=='refresh_limit' else 'traffic_route_unavailable',traffic_reason=traffic.reason,route_available=False,**common)
+            if traffic is not None and not blocked:return dict(status='waiting_for_traffic_limit' if traffic.reason=='refresh_limit' else 'traffic_route_unavailable',traffic_reason=traffic.reason,route_available=False,**common)
             return dict(status='search_area_exhausted' if optional_stop else 'no_common_path' if not pending else 'waiting_for_osm_tiles',route_available=False,**common)
         optimum=result;modes=tuple(p.mode for p in positions)
         held=False
