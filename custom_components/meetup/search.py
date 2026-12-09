@@ -720,6 +720,43 @@ class SearchEngine:
             batch.append(k);area+=size
         return batch
 
+    def _initial_map(self,positions,seeds,span,cache_only,cancel,max_extensions,connection_tiles,connection_area,unavailable_tiles,acquire):
+        if self.map_span and span<self.map_span/3 and len(self.records)>8:
+            # Keep source tiles and their immediate neighborhood; the normal
+            # frontier proof still decides which more distant tiles are needed.
+            keep=seeds|Coverage(frozenset(seeds)).frontier()
+            self.records={k:r for k,r in self.records.items() if k in keep};self._invalidate_graph_memos();self.map_span=span
+        if self.records and seeds.isdisjoint(self.records.keys()|Coverage(frozenset(self.records)).frontier()):
+            self.records={};self._invalidate_graph_memos();self.map_span=None;self.witness_tiles.clear()
+        # A previous connection may legitimately exceed the optimization area.
+        if self.map_span is None or not self.records:self.map_span=span
+        initial_keys=set(self.records)
+        # Acquire source tiles first; defer speculative corridor until no route exists.
+        warm=not cache_only
+        refresh=[];timed_out=False
+        for k in sorted(seeds|set(self.records)):
+            if cancel:cancel()
+            old=self.records.get(k)
+            if old and self.provider.current(old):continue
+            refresh.append(k)
+            if old and (old.source=='pbf' or self.provider.pbf_serves(k)):self.records.pop(k,None)
+        refresh.sort(key=lambda k:(k not in seeds,k))
+        try:
+            _,error=acquire(refresh)
+            if error not in _HARD_ERRORS and warm and max_extensions>0 and seeds<=self.records.keys() and len(seeds)>1 and len(self.records)<connection_tiles and self.provider.pbf_ready() and all(self.provider.pbf_serves(k) for k in seeds):
+                # Only a genuinely disconnected loaded tile domain needs an early corridor.
+                reached={next(iter(seeds))};todo=list(reached)
+                for y,x in todo:
+                    for k in ((y-1,x),(y+1,x),(y,x-1),(y,x+1)):
+                        if k in self.records and k not in reached:reached.add(k);todo.append(k)
+                if not seeds<=reached:
+                    batch=self._corridor_batch(positions,sum(map(tile_area,self.records)),unavailable_tiles,limit=64,area_limit=connection_area,connection_tiles=connection_tiles,pbf_only=True)
+                    if batch:
+                        warm=False;acquire(batch,cache_only=False)
+        except _SearchTimeout:timed_out=True
+        if set(self.records)-initial_keys:self.map_span=max(self.map_span,span)
+        return warm,timed_out
+
     def _repair_conflicts(self,repair_budget,cache_only,cancel,expansion_deadline,profile,car_cap):
         seen={};conflicts=set()
         for k,record in self.records.items():
@@ -732,6 +769,26 @@ class SearchEngine:
             if r is not None:self.records[k]=r
         self.activate(cancel,profile=profile,max_speed_mps=car_cap)
         return repair_budget
+
+    def _recover_closed_traffic(self,sources,target,traffic,baseline,views,recovered,enabled,mobile,coverage,cancel,radius,connection_deadline,terminal,traffic_missing,candidates,traffic_expansions,session,tolerance,traffic_only,expansion_deadline,on_validated):
+        unchanged=sources,target,traffic,None,views,recovered
+        closed=frozenset(a for a,o in traffic.observations.items() if o.state=='closed' or any(n==inf for _,_,_,n,_ in o.pieces))
+        # Only entirely closed arcs may be deleted in this local reachability hint.
+        fully_closed={a for a in closed if (o:=traffic.observations[a]).state=='closed' or o.nominal==inf or sum(r-l for l,r,_,nom,_ in o.pieces if nom==inf)>=1.}
+        island=self._isolated_walk(sources,target,coverage,cancel,radius,fully_closed,blocked_slots=enabled) if fully_closed else None
+        if not (closed and (terminal or island and island[2] or traffic_missing and not (candidates and candidates[0][0]==0) and traffic_expansions>=1)):return unchanged
+        ss,tt,alternative=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline,cost_views=views,blocked=closed,seed_point=baseline.point)
+        if not alternative:return unchanged
+        # The recovery solve already used the nominal traffic view.
+        # Revalidate new arcs on pinned evidence; never use traffic as the static optimistic bound.
+        retry=revalidate_witness(self.network,ss,tt,enabled,replace(traffic,nominal=alternative,reason='optimality_unproven'),session,self.client,frozenset(session.run.snapshot),cancel)
+        if retry is None:
+            # Newly observed closure: the prior nominal view was insufficient.
+            baseline=solve(self.network,ss,tt,cancel=cancel,coverage=coverage)
+            if not baseline:return unchanged
+        rr=tuple(mobile[i] for i,src in enumerate(ss) if enabled[i] and src.position_assumption_uncertain)
+        if retry is None:retry=self._evaluate_traffic(ss,tt,baseline,enabled,tolerance,coverage,session,traffic_only,cancel,expansion_deadline,lambda tr:on_validated(tr,ss,tt,rr))
+        return ss,tt,retry,retry.nominal,retry.nominal_views,rr
 
     def _certify_traffic(self,sources,target,traffic,coverage,domains,mobile,tolerance,cancel,candidates,meta,recovered_traffic,mandatory):
         witness=traffic.upper or traffic.nominal
@@ -844,46 +901,15 @@ class SearchEngine:
         # connectivity. Bound connection acquisition separately by time and memory.
         connection_area=max(4096.,max_area);connection_tiles=128;connection_elements=1_500_000
         span=max(distance(a.point,b.point) for a in positions for b in positions)
-        if self.map_span and span<self.map_span/3 and len(self.records)>8:
-            # Keep source tiles and their immediate neighborhood; the normal
-            # frontier proof still decides which more distant tiles are needed.
-            keep=seeds|Coverage(frozenset(seeds)).frontier()
-            self.records={k:r for k,r in self.records.items() if k in keep};self._invalidate_graph_memos();self.map_span=span
-        if self.records and seeds.isdisjoint(self.records.keys()|Coverage(frozenset(self.records)).frontier()):
-            self.records={};self._invalidate_graph_memos();self.map_span=None;self.witness_tiles.clear()
-        # A previous connection may legitimately exceed the optimization area.
-        if self.map_span is None or not self.records:self.map_span=span
-        initial_keys=set(self.records)
-        # Acquire source tiles first; defer speculative corridor until no route exists.
-        warm=not cache_only
-        refresh=[];unavailable_tiles=set();reason=None;blocked=False
+        unavailable_tiles=set();reason=None;blocked=False
         def acquire(keys,*,cache_only=cache_only,deadline=connection_deadline):
             nonlocal reason,blocked
             loaded,error=self._acquire(keys,cache_only=cache_only,cancel=timed_cancel,deadline=deadline)
             unavailable_tiles.update(k for k in keys if k not in self.records)
             reason=_prefer(reason,error);blocked=blocked or error in _HARD_ERRORS
             return loaded,error
-        for k in sorted(seeds|set(self.records)):
-            if cancel:cancel()
-            old=self.records.get(k)
-            if old and self.provider.current(old):continue
-            refresh.append(k)
-            if old and (old.source=='pbf' or self.provider.pbf_serves(k)):self.records.pop(k,None)
-        refresh.sort(key=lambda k:(k not in seeds,k))
-        try:
-            acquire(refresh)
-            if reason not in _HARD_ERRORS and warm and max_extensions>0 and seeds<=self.records.keys() and len(seeds)>1 and len(self.records)<connection_tiles and self.provider.pbf_ready() and all(self.provider.pbf_serves(k) for k in seeds):
-                # Only a genuinely disconnected loaded tile domain needs an early corridor.
-                reached={next(iter(seeds))};todo=list(reached)
-                for y,x in todo:
-                    for k in ((y-1,x),(y+1,x),(y,x-1),(y,x+1)):
-                        if k in self.records and k not in reached:reached.add(k);todo.append(k)
-                if not seeds<=reached:
-                    batch=self._corridor_batch(positions,sum(map(tile_area,self.records)),unavailable_tiles,limit=64,area_limit=connection_area,connection_tiles=connection_tiles,pbf_only=True)
-                    if batch:
-                        warm=False;acquire(batch,cache_only=False)
-        except _SearchTimeout:reason='map_time_limit'
-        if set(self.records)-initial_keys:self.map_span=max(self.map_span,span)
+        warm,timed_out=self._initial_map(positions,seeds,span,cache_only,cancel,max_extensions,connection_tiles,connection_area,unavailable_tiles,acquire)
+        if timed_out:reason='map_time_limit'
         missing=seeds-self.records.keys()
         if missing:return dict(status='waiting_for_osm_budget' if reason in ('request_budget','download_budget') else 'waiting_for_osm_tiles',route_available=False,search_pending=True,missing_tiles=len(missing),loaded_tiles=len(self.records),map_reason=reason)
         remaining=max(0,max_extensions);repair_budget=2
@@ -1010,30 +1036,7 @@ class SearchEngine:
                         if restore_saved() or blocked:break
                         witnesses.routes.clear();witnesses.connected=False
                         failed_traffic=((self.key,sources,target,frozenset(session.run.snapshot)),traffic)
-                        closed=frozenset(a for a,o in traffic.observations.items() if o.state=='closed' or any(n==inf for _,_,_,n,_ in o.pieces))
-                        # Only entirely closed arcs may be deleted in this local reachability hint.
-                        fully_closed={a for a in closed if (o:=traffic.observations[a]).state=='closed' or o.nominal==inf or sum(r-l for l,r,_,nom,_ in o.pieces if nom==inf)>=1.}
-                        island=self._isolated_walk(sources,target,coverage,cancel,radius,fully_closed,blocked_slots=enabled) if fully_closed else None
-                        if closed and (terminal or island and island[2] or traffic_missing and not (candidates and candidates[0][0]==0) and traffic_expansions>=1):
-                            ss,tt,alternative=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline,cost_views=views,blocked=closed,seed_point=baseline.point)
-                            if alternative:
-                                # The recovery solve already used the nominal traffic view.
-                                # Revalidate new arcs on pinned evidence; never use a traffic
-                                # estimate as the static optimistic lower bound.
-                                recovered=revalidate_witness(self.network,ss,tt,enabled,replace(traffic,nominal=alternative,reason='optimality_unproven'),session,self.client,frozenset(session.run.snapshot),cancel)
-                                if recovered is not None:
-                                    sources,target,traffic=ss,tt,recovered
-                                    recovered_traffic=tuple(mobile[i] for i,s in enumerate(sources) if enabled[i] and s.position_assumption_uncertain)
-                                    result,views=traffic.nominal,traffic.nominal_views
-                                else:
-                                    # Newly observed closure: the prior nominal view was
-                                    # insufficient (notably lazy raster evidence).
-                                    baseline=solve(self.network,ss,tt,cancel=cancel,coverage=coverage)
-                                    if baseline:
-                                        sources,target=ss,tt
-                                        recovered_traffic=tuple(mobile[i] for i,s in enumerate(sources) if enabled[i] and s.position_assumption_uncertain)
-                                        traffic=self._evaluate_traffic(sources,target,baseline,enabled,tolerance,coverage,session,traffic_only,cancel,expansion_deadline,lambda tr:witnesses.checkpoint(tr,sources,target,recovered_traffic))
-                                        result,views=traffic.nominal,traffic.nominal_views
+                        sources,target,traffic,result,views,recovered_traffic=self._recover_closed_traffic(sources,target,traffic,baseline,views,recovered_traffic,enabled,mobile,coverage,cancel,radius,connection_deadline,terminal,traffic_missing,candidates,traffic_expansions,session,tolerance,traffic_only,expansion_deadline,witnesses.checkpoint)
                     if result:witnesses.checkpoint(traffic,sources,target,recovered_traffic)
                     if blocked:break
                     update_domains()
