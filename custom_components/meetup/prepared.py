@@ -11,7 +11,7 @@ from .tiles import atomic_write,records_key
 from .tile_grid import CAR_CAP
 
 MAGIC=b'MUPR\x06'
-FORMAT='csr-v10'
+FORMAT='csr-v11'
 MAX_BYTES=512*1024*1024
 
 

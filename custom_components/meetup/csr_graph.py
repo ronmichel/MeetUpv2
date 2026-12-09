@@ -14,8 +14,8 @@ HIGHWAYS=frozenset(ROADS)|FOOT
 ALLOW={'yes','designated','permissive','official','destination'}
 BARRIERS={'wall','fence','hedge','guard_rail','retaining_wall','jersey_barrier','city_wall','ditch','chain','block'}
 ACCESS_KEYS={'walk':('foot','access'),'car':('motorcar','motor_vehicle','vehicle','access')}
-PASSABLE={'car':{'entrance','cattle_grid','kerb','toll_booth','border_control'}}
-PASSABLE['walk']=PASSABLE['car']|{'bollard','cycle_barrier','stile','kissing_gate'}
+WALK_BARRIERS=BARRIERS-{'chain','block'}
+PASSABLE_CAR={'entrance','cattle_grid','kerb','toll_booth','border_control'}
 
 def selected_way(tags):
     return (tags.get('highway') in HIGHWAYS or tags.get('barrier') in BARRIERS
@@ -60,11 +60,13 @@ def accessible(tags,mode,side=None):
 
 
 def blocked_node(tags,mode):
-    barrier=tags.get('barrier');keys=ACCESS_KEYS[mode]
     if not tags:return False
-    if barrier in BARRIERS or tags.get('locked')=='yes' and barrier or not accessible(tags,mode):return True
-    explicit=next((tags[k] for k in keys if k in tags),None) in ALLOW
-    return bool(barrier and barrier not in PASSABLE[mode] and not explicit or mode=='car' and barrier=='kerb' and tags.get('kerb')=='raised' and not explicit)
+    barrier=tags.get('barrier')
+    if tags.get('locked')=='yes' and barrier or not accessible(tags,mode):return True
+    if mode=='walk':return barrier in WALK_BARRIERS
+    if barrier in BARRIERS:return True
+    explicit=next((tags[k] for k in ACCESS_KEYS['car'] if k in tags),None) in ALLOW
+    return bool(barrier and barrier not in PASSABLE_CAR and not explicit or barrier=='kerb' and tags.get('kerb')=='raised' and not explicit)
 
 def speed(tags,forward,cap=CAR_CAP):
     base=SPEEDS[ROADS.index(tags['highway'])] or cap*3.6
