@@ -952,7 +952,7 @@ class _SearchRun:
                 memory_ok=len(e.records)<self.connection_tiles and sum(len(r.elements) for r in e.records.values())<self.connection_elements
                 can_expand=not self.force_recovery and not self.blocked and self.max_extensions>0 and memory_ok and any(self.coverage.area+tile_area(k)<=self.connection_area+1e-8 for k in self.coverage.frontier())
                 try:self.sources,self.target,self.result=e._static(self.positions,self.mobile,self.anchor,self.radius,self.car_recovery,self.target_recovery,self.coverage,cancel,self.previous,self.tolerance,last_loaded=self.fallback_snap,can_expand=can_expand,allow_recovery=not self.blocked)
-                except SnapError as e:self.result=None;snap_failed=True;failed_slot=getattr(e,'slot',None);failed_radius=getattr(e,'radius',None);snap_reason=str(e);self.reason=_prefer(self.reason,snap_reason)
+                except SnapError as exc:self.result=None;snap_failed=True;failed_slot=getattr(exc,'slot',None);failed_radius=getattr(exc,'radius',None);snap_reason=str(exc);self.reason=_prefer(self.reason,snap_reason)
                 if self.blocked and self.result is None:break
                 if self.result is not None:self.retained=False
                 self.domains=[self.radius+self.car_recovery if p.mode=='car' and not p.stationary else max(self.radius,self.car_recovery) if snap_failed and not p.stationary else self.radius for p in self.positions]
