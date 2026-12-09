@@ -74,3 +74,20 @@ def test_replay_accepts_only_explicit_uncertain_estimate(monkeypatch):
     assert replay_accepted(dict(base,position_assumption_uncertain=True,uncertainty_status='position_assumption_uncertain'))
     assert replay_accepted(dict(base,within_tolerance=True))
     assert not replay_accepted(dict(base,route_available=False,position_assumption_uncertain=True,uncertainty_status='position_assumption_uncertain'))
+
+
+def test_paired_scenarios_cover_counts_modes_and_traffic():
+    import sys
+    from pathlib import Path
+    from unittest.mock import patch
+    with patch.object(sys,'path',[str(Path(__file__).parents[1]/'scripts'),*sys.path]):
+        from cleanup_compare import scenarios, PHASES
+    assert PHASES==('cold','unchanged','moved','restored')
+    for people in (2,3,4):
+        cases=list(scenarios(people))
+        assert len(cases)==len(set(cases))
+        for mode in ('walking','car','taxi'):
+            for fixed in (False,True):
+                group=(mode,)*(people-int(fixed))+('stationary',)*int(fixed)
+                assert ('fixed' if fixed else 'free',group,False) in cases
+                if mode!='walking':assert ('fixed' if fixed else 'free',group,True) in cases

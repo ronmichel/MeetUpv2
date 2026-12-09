@@ -1,10 +1,14 @@
 name: Validate clean-slate MeetUp
 on:
   push:
+    branches: [main, 'test/**']
   pull_request:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   offline:
     runs-on: ubuntu-latest
@@ -30,9 +34,22 @@ jobs:
           python -m pytest -q -s tests/test_coordinator_performance.py
   paired:
     if: github.event_name == 'pull_request'
+    name: Paired benchmark (${{ matrix.scale }}, ${{ matrix.people }} people)
     runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {scale: local, people: 2}
+          - {scale: city, people: 2}
+          - {scale: city, people: 3}
+          - {scale: city, people: 4}
+          - {scale: regional, people: 4}
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.13'
@@ -40,14 +57,17 @@ jobs:
       - name: Paired routing benchmark against PR base
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          SCALE: ${{ matrix.scale }}
+          PEOPLE: ${{ matrix.people }}
         run: |
+          set -euo pipefail
           git fetch --depth=1 origin "$BASE_SHA"
           git worktree add --detach "$RUNNER_TEMP/meetup-base" "$BASE_SHA"
-          python -u scripts/cleanup_compare.py --baseline "$RUNNER_TEMP/meetup-base" --scale city --repeat 3 --output "$RUNNER_TEMP/paired.json"
+          python -u scripts/cleanup_compare.py --baseline "$RUNNER_TEMP/meetup-base" --scale "$SCALE" --people "$PEOPLE" --repeat 3 --output "$RUNNER_TEMP/paired.json"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: paired-routing
+          name: paired-routing-${{ matrix.scale }}-${{ matrix.people }}
           path: ${{ runner.temp }}/paired.json
   hassfest:
     runs-on: ubuntu-latest
