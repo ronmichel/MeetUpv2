@@ -18,8 +18,9 @@ def load_fixtures(path):
 
 def replay(pbf,fixture,output,seed,availability_only=False,expect_map_unavailable=False):
     c=fixture['case'];points=c['points'];moved=c['moved'];modes=tuple(c['modes']);zone=c.get('zone_index')
-    if expect_map_unavailable and (not availability_only or (c['seed'],c['case'],modes)!=(4825572034410130,0,('walking','walking','walking'))):
-        raise ValueError('Expected map-error test requires the exact three-walker fixture and production deadlines')
+    map_error_fixtures={(4825572034410130,0,('walking','walking','walking')),(4830871730010530,11,('car','stationary','taxi'))}
+    if expect_map_unavailable and (not availability_only or (c['seed'],c['case'],modes) not in map_error_fixtures):
+        raise ValueError('Expected map-error test requires an exact PBF-edge fixture and production deadlines')
     traffic_seed=c.get('traffic_seed',seed)
     variants=[c.get('traffic_flags',[False]*len(modes))]
     if 'traffic_flags' not in c and any(m in ('car','taxi') for m in modes):
@@ -40,7 +41,7 @@ def replay(pbf,fixture,output,seed,availability_only=False,expect_map_unavailabl
             row.update(traffic_seed=traffic_seed,traffic_flags=flags)
             if availability_only:row['replay_accepted']=bool(row.get('route_available') and not row.get('audit_errors') and not row.get('error'))
             if expect_map_unavailable:
-                row['map_failure_accepted']=bool(not row.get('route_available') and row.get('status')=='waiting_for_osm_tiles' and row.get('map_reason')=='osm_unavailable' and not row.get('audit_errors') and not row.get('error'))
+                row['map_failure_accepted']=bool(not row.get('route_available') and row.get('status')=='waiting_for_osm_tiles' and row.get('map_reason')=='osm_unavailable' and row.get('pending') is True and not row.get('audit_errors') and not row.get('error'))
         if availability_only and {row.get('phase') for row in rows} != {'cold','unchanged','moved','restored'}:
             raise RuntimeError(f"Incomplete GPS phases for {c['seed']}/{c['case']}")
         all_rows.extend(rows)
@@ -56,7 +57,7 @@ def main():
     p.add_argument('--fixtures',type=Path,nargs='+');p.add_argument('--shard',type=int,default=0);p.add_argument('--shards',type=int,default=1)
     p.add_argument('--seed',type=int,default=0)
     p.add_argument('--availability-only',action='store_true',help='Use production deadlines; require an audited route rather than a certificate')
-    p.add_argument('--expect-map-unavailable',action='store_true',help='Separate error-handling regression for the exact three-walker PBF-edge snapshot')
+    p.add_argument('--expect-map-unavailable',action='store_true',help='Separate error-handling regression for the exact historical PBF-edge snapshots')
     a=p.parse_args()
     index=PBFIndex(a.pbf,a.pbf.with_suffix('.sqlite'));index.build()
     paths=a.fixtures or [Path(__file__).with_name(name) for name in ('oberbayern_failures.json','oberbayern_release_failures.json')]

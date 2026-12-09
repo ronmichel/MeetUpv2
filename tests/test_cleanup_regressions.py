@@ -144,7 +144,7 @@ def test_paid_recovery_is_bounded_and_not_a_free_vehicle(mode):
     with pytest.raises(SnapError):make_source(n,g,destination(a,0.,600.),mode,1.4,100.,walk_recovery=500.)
 
 
-def test_failed_covered_snap_does_not_load_remote_tiles(tmp_path,monkeypatch):
+def test_missing_snap_frontier_does_not_load_remote_tiles(tmp_path,monkeypatch):
     key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
     a=destination(center,270.,100.);b=destination(center,90.,100.)
     engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
@@ -152,11 +152,12 @@ def test_failed_covered_snap_does_not_load_remote_tiles(tmp_path,monkeypatch):
     requested=[]
     def acquire(keys,**kwargs):
         requested.extend(keys)
-        return 0,None
+        return 0,'osm_unavailable' if keys else None
     monkeypatch.setattr(engine,'_acquire',acquire)
     out=engine.calculate((Position(a,'walking',1.4,12.),Position(b,'stationary',1.4,0.)),(False,False),
                          radius=100.,cache_only=False,max_area=1500.)
-    assert not out['route_available'] and not out['search_pending']
+    assert not out['route_available'] and out['search_pending']
+    assert out['status']=='waiting_for_osm_tiles' and out['map_reason']=='osm_unavailable',out
     assert requested and set(requested)<=search.Coverage(frozenset((key,))).frontier()
 
 
@@ -237,18 +238,19 @@ def test_car_recovery_across_sealed_islands_is_explicit_uncertain_assumption(tmp
     assert not any(f['properties']['mode']=='car' for f in out['paths'][0]['features'])
 
 
-def test_failed_snap_only_checks_its_own_coverage(tmp_path,monkeypatch):
+def test_missing_snap_only_checks_its_own_frontier(tmp_path,monkeypatch):
     key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
     near_boundary=(n-1e-7,(w+e)/2)
     engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
     engine.records[key]=TileRecord(key,(),time.time(),'test')
     requested=[]
     def acquire(keys,**kwargs):
-        requested.extend(keys);return 0,None
+        requested.extend(keys);return 0,'osm_unavailable' if keys else None
     monkeypatch.setattr(engine,'_acquire',acquire)
     out=engine.calculate((Position(center,'car',1.4,12.),Position(near_boundary,'stationary',1.4,0.)),
                          (False,False),cache_only=False,max_area=1500.)
-    assert not out['route_available'] and not out['search_pending']
+    assert not out['route_available'] and out['search_pending']
+    assert out['status']=='waiting_for_osm_tiles' and out['map_reason']=='osm_unavailable',out
     assert requested and set(requested)<=search.Coverage(frozenset((key,))).frontier()
 
 
@@ -830,16 +832,16 @@ def test_isolated_frontier_does_not_promote_distant_tiles(tmp_path):
     positions=tuple(Position(p,'walking',1.4,0.) for p in (points[0],points[2]))
     def rank(unavailable):
         return engine._rank_frontier(positions,sources,None,coverage,[10.,10.],False,None,None,False,(),{},unavailable,4096.,None)
-    candidates,blocked=rank(set())
+    candidates,blocked,_=rank(set())
     near={k for p,_,k in candidates if p==1}
     far={k for p,_,k in candidates if p==2}
     assert near and far and not blocked
     assert point_tile(points[3]) in far
-    candidates,blocked=rank(near)
+    candidates,blocked,_=rank(near)
     assert blocked and candidates and all(p==2 for p,_,_ in candidates)
-    candidates,blocked=rank(far)
+    candidates,blocked,_=rank(far)
     assert not blocked and any(p==1 for p,_,_ in candidates)
-    candidates,blocked=rank(near-{next(iter(near))})
+    candidates,blocked,_=rank(near-{next(iter(near))})
     assert any(p==1 for p,_,_ in candidates)
 
 
@@ -913,3 +915,57 @@ def test_local_missing_flank_only_blocks_if_no_other_boundary(tmp_path,monkeypat
     else:
         assert requests==[east_key]
         assert out['status']=='waiting_for_osm_tiles' and out['map_reason']=='osm_unavailable'
+
+
+@pytest.mark.parametrize('local',sorted(set(search._MAP_ERRORS)-set(search._HARD_ERRORS)))
+@pytest.mark.parametrize('routing',['no_public_vehicle_snap','no_safe_walk_snap','no_target_snap'])
+def test_local_map_failure_precedes_routing_reason(local,routing):
+    assert search._prefer(local,routing)==search._prefer(routing,local)==local
+
+
+@pytest.mark.parametrize('available',['none','empty','road'])
+def test_missing_snap_frontier_after_zero_or_partial_download(tmp_path,monkeypatch,available):
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key)
+    a,b=(n-.00015,e-.00025),(n-.00015,e-.0015)
+    north=(key[0]-1,key[1])
+    road=osm([(n+.00015,a[1]),(n+.00015,b[1])],[((1,2),{})])
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    initial=TileRecord(key,(),time.time(),'test')
+    requests=[];calls=[]
+    def get_many(keys,**kwargs):
+        requests.extend(keys)
+        return tuple((k,initial,None) if k==key else
+                     (k,TileRecord(k,tuple(road) if available=='road' else (),time.time(),'test'),None)
+                     if k==north and available!='none' else (k,None,'osm_unavailable') for k in keys)
+    monkeypatch.setattr(engine.provider,'get_many',get_many)
+    original=engine._static
+    def static(*args,**kwargs):
+        calls.append(kwargs.get('last_loaded',False))
+        return original(*args,**kwargs)
+    monkeypatch.setattr(engine,'_static',static)
+    out=engine.calculate((Position(a,'car',1.4,25.),Position(b,'car',1.4,25.)),(False,False),cache_only=True)
+    assert north in requests
+    if available=='road':
+        assert out['route_available'],out
+        assert north in engine.records
+    else:
+        assert out['route_available'] is False and out['status']=='waiting_for_osm_tiles',out
+        assert out['map_reason']=='osm_unavailable' and out['search_pending'] is True,out
+        assert not any(calls)
+        assert len(engine.records)==(2 if available=='empty' else 1)
+
+
+def test_sealed_snap_error_overrides_irrelevant_map_failure(tmp_path,monkeypatch):
+    from custom_components.meetup.snapping import SnapError
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a,b=destination(center,270,100),destination(center,90,100)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.records[key]=TileRecord(key,(),time.time(),'test')
+    monkeypatch.setattr(engine,'_acquire',lambda *args,**kw:(0,'osm_unavailable'))
+    def static(*args,**kwargs):
+        exc=SnapError('no_public_vehicle_snap');exc.slot=0;exc.radius=100.
+        raise exc
+    monkeypatch.setattr(engine,'_static',static)
+    out=engine.calculate((Position(a,'car',1.4,25.),Position(b,'car',1.4,25.)),(False,False),cache_only=True)
+    assert out['route_available'] is False and out['status']=='no_common_path',out
+    assert out['map_reason']=='no_public_vehicle_snap' and out['search_pending'] is False,out
