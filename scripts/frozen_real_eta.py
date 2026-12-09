@@ -59,6 +59,7 @@ def prepare(a):
               traffic_tiles=len(snapshot),traffic_features=sum(map(len,snapshot.values())),
               osm_sha256=digest(records),traffic_sha256=digest(tuple(sorted(snapshot.items()))))
     a.output.write_bytes(pickle.dumps((case,records,snapshot,meta),protocol=4))
+    a.output.with_suffix('.json').write_text(json.dumps(meta,indent=2))
     print('FROZEN_INPUT',json.dumps(meta),flush=True)
 
 def worker(a):
@@ -70,6 +71,8 @@ def worker(a):
     from custom_components.meetup.traffic.matching import Matcher,TrafficCostView
     from test_traffic import FakeRun
     from compare_legacy import real_route_audit
+    from pytest import MonkeyPatch
+    from test_coordinator_performance import load_coordinator
     case,records,snapshot,meta=pickle.loads(a.fixture.read_bytes())
     assert digest(records)==meta['osm_sha256']
     assert digest(tuple(sorted(snapshot.items())))==meta['traffic_sha256']
@@ -79,7 +82,10 @@ def worker(a):
             self.run=FakeRun();self.run.snapshot.update(snapshot);return self.run
         def fetch(self,*args,**kwargs):raise AssertionError('traffic must not change')
     rows=[]
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory() as td, MonkeyPatch.context() as patch:
+        module=load_coordinator(patch)
+        coordinator=module.MeetingCoordinator.__new__(module.MeetingCoordinator)
+        coordinator.data={}
         client=FrozenClient()
         engine=SearchEngine(TileProvider(TileDisk(td)),PreparedDisk(td),client)
         engine.records={k:TileRecord(k,raw,time.time(),'frozen') for k,raw in records}
@@ -98,6 +104,9 @@ def worker(a):
                 source_ids=tuple('benchmark_'+str(i+1) for i in range(len(positions))),
                 on_progress=lambda r:progress.append((time.perf_counter()-start,r.get('travel_seconds'))))
             elapsed=time.perf_counter()-start
+            # Audit the real coordinator publication envelope, not the raw engine dict.
+            result=coordinator._snapshot_data(result,(positions,flags))
+            coordinator.data=result
             assert digest([(k,r.elements) for k,r in engine.records.items()])==meta['osm_sha256']
             assert client.run.snapshot==snapshot and client.run.requests==0
             audit=real_route_audit(result,positions,engine)
@@ -110,6 +119,7 @@ def worker(a):
                 walk_edges=len(engine.network.walk.edge_len),car_arcs=len(engine.network.car.arc_edge),
                 **{k:v for k,v in audit.items() if k!='map_reason'})
             rows.append(row);print('FROZEN_RESULT',json.dumps(row),flush=True)
+            a.output.write_text(json.dumps(dict(input=meta,rows=rows),indent=2))
             assert result.get('route_available') and not audit['audit_errors'],row
             assert result.get('map_reason')!='map_time_limit',row
         # Independently re-match the fixed payload on the fixed graph, outside measurement.

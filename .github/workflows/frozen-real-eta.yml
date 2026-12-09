@@ -42,6 +42,7 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/after" f44efc23cdcbd0bf19a78aa302ef1c2d86acd3d7
           mkdir -p "$RUNNER_TEMP/results"
           python -u scripts/frozen_real_eta.py prepare --root "$RUNNER_TEMP/after" --pbf "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" --logs "$RUNNER_TEMP/old-replay" "$RUNNER_TEMP/new-replay" --output "$RUNNER_TEMP/frozen.pkl"
+          cp "$RUNNER_TEMP/frozen.json" "$RUNNER_TEMP/results/input.json"
           for version in before after; do
             PYTHONHASHSEED=0 python -u scripts/frozen_real_eta.py worker --root "$RUNNER_TEMP/$version" --fixture "$RUNNER_TEMP/frozen.pkl" --output "$RUNNER_TEMP/results/$version.json"
           done
