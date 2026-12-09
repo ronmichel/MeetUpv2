@@ -1,0 +1,124 @@
+name: Paired random Oberbayern main vs PR54
+on:
+  push:
+    branches: ['diagnostic/paired-random-oberbayern-main-pr54']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  paired:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        people: [2, 3, 4]
+        batch: [0, 1]
+        distance:
+          - {min: 1, max: 5}
+          - {min: 5, max: 15}
+          - {min: 15, max: 25}
+          - {min: 25, max: 40}
+    env:
+      MAIN_SHA: '9d961cb41bba47c45f3867de07defac69156927b'
+      PR54_SHA: 'd6be8f234a9b2cf74b8bc0135160582880c39240'
+      PYTHONHASHSEED: '0'
+      PEOPLE: ${{ matrix.people }}
+      MIN_KM: ${{ matrix.distance.min }}
+      MAX_KM: ${{ matrix.distance.max }}
+      BATCH: ${{ matrix.batch }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pytest aiohttp
+      - uses: actions/download-artifact@v4
+        with:
+          name: oberbayern-pbf
+          run-id: 48320812694
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/osm
+      - name: Pin versions and generate shared fixture
+        run: |
+          set -euo pipefail
+          (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
+          mkdir -p "$RUNNER_TEMP/results/"{main,pr54}
+          git worktree add --detach "$RUNNER_TEMP/main" "$MAIN_SHA"
+          git worktree add --detach "$RUNNER_TEMP/pr54" "$PR54_SHA"
+          for version in main pr54; do
+            # Identical test instrumentation, including offline map-error audit.
+            # No production code is copied or changed in either worktree.
+            cp scripts/compare_legacy.py scripts/replay_oberbayern.py scripts/paired_random_oberbayern.py "$RUNNER_TEMP/$version/scripts/"
+          done
+          seed=$((202612100000 + MIN_KM*100 + PEOPLE*10 + BATCH))
+          printf 'main=%s\npr54=%s\nseed=%s\n' "$MAIN_SHA" "$PR54_SHA" "$seed" > "$RUNNER_TEMP/results/versions.txt"
+          cp "$RUNNER_TEMP/osm/SHA256SUMS" "$RUNNER_TEMP/results/PBF_SHA256SUMS"
+          python -u scripts/paired_random_oberbayern.py generate --pbf "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" --people "$PEOPLE" --min-km "$MIN_KM" --max-km "$MAX_KM" --seed "$seed" --cases 12 --output "$RUNNER_TEMP/results/fixtures.json" | tee "$RUNNER_TEMP/results/fixtures.log"
+          sha256sum "$RUNNER_TEMP/results/fixtures.json" > "$RUNNER_TEMP/results/fixture.sha256"
+      - name: Run both versions with identical GPS and traffic fixtures
+        run: |
+          set -euo pipefail
+          # Alternate order by batch to reduce systematic runner/cache bias.
+          versions=(main pr54)
+          if [ "$BATCH" = 1 ]; then versions=(pr54 main); fi
+          for version in "${versions[@]}"; do
+            (
+              cd "$RUNNER_TEMP/$version"
+              python -u scripts/paired_random_oberbayern.py run "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" "$RUNNER_TEMP/results/fixtures.json" "$RUNNER_TEMP/results/$version/random.json"
+            ) 2>&1 | tee "$RUNNER_TEMP/results/$version/random.log"
+          done
+          sha256sum -c "$RUNNER_TEMP/results/fixture.sha256"
+          python scripts/paired_random_oberbayern.py compare "$RUNNER_TEMP/results/fixtures.json" "$RUNNER_TEMP/results/main/random.json" "$RUNNER_TEMP/results/pr54/random.json" "$RUNNER_TEMP/results/paired.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: paired-${{ matrix.people }}-${{ matrix.distance.min }}-${{ matrix.batch }}
+          path: ${{ runner.temp }}/results/
+          retention-days: 90
+  aggregate:
+    if: always()
+    needs: paired
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: paired-*
+          path: paired
+      - name: Aggregate paired results
+        run: |
+          python - <<'PY'
+          import json,os,statistics
+          from pathlib import Path
+          from collections import Counter
+          files=list(Path('paired').glob('*/paired.json'))
+          total={k:Counter() for k in ('main','pr54')}
+          pairs=[]
+          for p in files:
+              d=json.loads(p.read_text())
+              for k,v in d['summary'].items():total[k].update(v)
+              pairs.extend(d['pairs'])
+          valid=[p for p in pairs if all(p[k].get('route_available') and not p[k].get('audit_errors') and not p[k].get('error') for k in total)]
+          details=dict(shards=len(files),summary=total,both_valid=len(valid),
+                       pr_only=sum(bool(p['pr54'].get('route_available')) and not p['main'].get('route_available') for p in pairs),
+                       main_only=sum(bool(p['main'].get('route_available')) and not p['pr54'].get('route_available') for p in pairs))
+          if valid:
+              details['paired_median_runtime_ratio']=statistics.median(p['pr54']['seconds']/p['main']['seconds'] for p in valid if p['main'].get('seconds',0)>0)
+              details['paired_median_eta_delta_s']=statistics.median(p['pr54']['eta']-p['main']['eta'] for p in valid)
+          print('PAIRED_OBERBAYERN_TOTAL',json.dumps(details))
+          Path('aggregate.json').write_text(json.dumps(details,indent=2))
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
+              print('### Paired Oberbayern comparison',file=f)
+              print(f'Completed shards: {len(files)}/24',file=f)
+              print('| Metric | main | PR54 |\n|---|---:|---:|',file=f)
+              for k in sorted(total['main'].keys()|total['pr54'].keys()):
+                  print(f'| {k} | {total["main"][k]} | {total["pr54"][k]} |',file=f)
+          assert len(files)==24 and len(pairs)==1152,'Incomplete paired matrix'
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: aggregate-paired-oberbayern
+          path: aggregate.json
