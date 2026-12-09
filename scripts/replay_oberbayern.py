@@ -37,6 +37,8 @@ def replay(pbf,fixture,output,seed,availability_only=False):
         for row in rows:
             row.update(traffic_seed=traffic_seed,traffic_flags=flags)
             if availability_only:row['replay_accepted']=bool(row.get('route_available') and not row.get('audit_errors') and not row.get('error'))
+        if availability_only and {row.get('phase') for row in rows} != {'cold','unchanged','moved','restored'}:
+            raise RuntimeError(f"Incomplete GPS phases for {c['seed']}/{c['case']}")
         all_rows.extend(rows)
         if any(row.get('certification_timeout') or row.get('error') or not row.get('replay_accepted') for row in rows):break
     out=dict(case=c,rows=all_rows)
@@ -68,6 +70,16 @@ def main():
         a.output.write_text(json.dumps(dict(results=out,stats=stats)))
         if not a.availability_only and (stats['audit_errors'] or stats['accepted']!=stats['calculations']):break
     print('REPLAY_SUMMARY',json.dumps(stats),flush=True)
+    import os
+    if summary:=os.environ.get('GITHUB_STEP_SUMMARY'):
+        with open(summary,'a') as f:
+            print("### Exact replay results",file=f)
+            print("| Case | Phase | Route | Certified | Compute s | ETA s |",file=f)
+            print("|---|---|---|---|---:|---:|",file=f)
+            for entry in out:
+                c=entry['case']
+                for row in entry['rows']:
+                    print(f"| {c['seed']}/{c['case']} | {row.get('phase')} | {bool(row.get('replay_accepted'))} | {bool(row.get('certified'))} | {row.get('seconds','–')} | {row.get('eta','–')} |",file=f)
     if stats['audit_errors'] or stats['accepted']!=stats['calculations']:raise SystemExit('Replay failed: availability/certification gate or route audit')
 
 

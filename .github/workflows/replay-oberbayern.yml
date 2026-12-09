@@ -1,11 +1,7 @@
 name: Exact routing replay
 on:
-  push:
-    branches: ['test/**']
-  workflow_run:
-    workflows: ['Random Oberbayern PBF routing']
-    types: [completed]
-    branches: [main, 'test/**']
+  pull_request:
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
     inputs:
       source_run:
@@ -16,21 +12,26 @@ on:
         description: Optional previous PBF case artifact name, e.g. pbf-3-15-0
         required: false
         type: string
+      certification:
+        description: Use extended 600 s certification instead of production deadlines
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.workflow_run.head_branch || github.ref_name }}
-  cancel-in-progress: false
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   collect:
-    if: github.event_name != 'workflow_run' || (github.event.workflow_run.head_repository.full_name == github.repository && (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'timed_out'))
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.cases.outputs.matrix }}
       count: ${{ steps.cases.outputs.count }}
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Select rolling failures or explicit manual replay
         id: cases
         env:
@@ -65,7 +66,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.13'
@@ -84,17 +85,19 @@ jobs:
           run-id: ${{ matrix.source_run }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/fixture
-      - name: Replay saved GPS and traffic (600 s certification deadline per GPS phase)
+      - name: Replay saved GPS and traffic
         env:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ matrix.shards }}
           CASE_ARTIFACT: ${{ matrix.artifact }}
           CASE_B64: ${{ matrix.case_b64 }}
           PBF_SHA256: ${{ matrix.checksum }}
+          CERTIFICATION: ${{ inputs.certification || false }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/results" "$RUNNER_TEMP/fixture"
           args=()
+          if [[ "$CERTIFICATION" != true ]]; then args+=(--availability-only); fi
           if [[ -n "$CASE_B64" ]]; then
             printf '%s  %s\n' "$PBF_SHA256" "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" | sha256sum -c -
             printf '%s' "$CASE_B64" | base64 -d > "$RUNNER_TEMP/fixture/random.json"
@@ -111,3 +114,24 @@ jobs:
           name: replay-${{ matrix.id }}
           path: ${{ runner.temp }}/results/
           retention-days: 30
+  replay-gate:
+    name: Replay regression gate
+    needs: [collect, replay]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Summarize
+        env:
+          COLLECT: ${{ needs.collect.result }}
+          REPLAY: ${{ needs.replay.result }}
+          COUNT: ${{ needs.collect.outputs.count }}
+        run: |
+          echo "### Exact routing replay" >> "$GITHUB_STEP_SUMMARY"
+          echo "Selected cases/shards: ${COUNT:-unknown}; collect: $COLLECT; replay: $REPLAY" >> "$GITHUB_STEP_SUMMARY"
+          test "$COLLECT" = success
+          if [[ "$COUNT" = 0 ]]; then
+            echo "::warning::No reproducible historical failures available; no routing cases tested"
+            test "$REPLAY" = skipped
+          else
+            test "$REPLAY" = success
+          fi
