@@ -236,17 +236,21 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         if can_fetch():
             pending_fetch=needs(lo or static,nom)
             if pending_fetch:return lo,nom,None,nv
+        # Identical optimistic costs cannot repair a failed nominal solve.
+        # Distinct lower costs may still identify evidence worth fetching.
+        if nom is None and (same or not can_fetch()):return None,None,None,nv
         up=None
         try:
             if lo is None and not monotone:lo=route(lv,role='lower')
             if can_fetch() and lo is not None:
                 pending_fetch=needs(lo)
                 if pending_fetch:return lo,nom,None,nv
+            if nom is None:return lo,None,None,nv
             uv=views('upper')
             if strict_fixed:
                 # Never move a strict-car park point merely because traffic is
                 # unknown in the pessimistic view. Verify that same destination.
-                reference=tuple(replace(p,nodes=(n,)) if p is not None else None for p,n in zip(nom.parkings,nom.parked_nodes)) if nom else None
+                reference=tuple(replace(p,nodes=(n,)) if p is not None else None for p,n in zip(nom.parkings,nom.parked_nodes))
                 verified=reference and verified_route(network,nom,nv,uv) and all(not f or s.mode!='car' or r.arcs for f,s,r in zip(flags,sources,nom.routes))
                 up=replace(nom,parkings=reference,forward=()) if verified else route(uv,parking_reference=reference) if reference else None
             else:
@@ -260,7 +264,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
                     # close the gap: the optimistic optimum is <= nominal.
                     # Search only that feasible horizon; absence is not a
                     # certificate of global unreachability.
-                    up=route(uv,max_seconds=nom.seconds+tolerance,group_tolerance=tolerance) if nom is not None else None
+                    up=route(uv,max_seconds=nom.seconds+tolerance,group_tolerance=tolerance)
                 else:up=route(uv,group_tolerance=tolerance)
             # A proof-only route is an optimistic traffic witness (and may
             # request evidence), but must never become nominal or upper.

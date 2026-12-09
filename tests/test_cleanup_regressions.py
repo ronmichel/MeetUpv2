@@ -675,3 +675,241 @@ def test_connection_after_45_seconds_still_fetches_traffic(tmp_path,monkeypatch)
     out=engine.calculate((Position(a,'car',1.4,0.),Position(b,'stationary',1.4,0.)),(True,False),radius=10.,max_extensions=0,on_progress=previews.append)
     assert out['route_available'] and out['travel_seconds']==pytest.approx(40.,abs=.001),out
     assert previews and all(p['route_available'] and p['travel_seconds']>=39.99 for p in previews)
+
+
+def test_free_meeting_requires_joint_component_not_pairwise(tmp_path):
+    from dataclasses import replace
+    from test_core import src
+    points=[xy(x,y) for y in (0,100,200) for x in (0,50)]
+    net=compile_network(osm(points,[((1,2),{}),((3,4),{}),((5,6),{})]))
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.network=net
+    coverage=search.Coverage(frozenset(point_tile(p) for p in points))
+    engine.open_index=search.OpenIndex.build(net,coverage)
+    a,b,c=(src(net,points[i],'walking') for i in (0,2,4))
+    sources=(replace(a,roots=a.roots+b.roots),replace(b,roots=b.roots+c.roots),replace(c,roots=c.roots+a.roots))
+    assert engine._isolated_walk(sources,None,coverage,None,1.) is not None
+
+
+def test_free_mixed_meeting_requires_common_car_component(tmp_path):
+    from test_core import src
+    points=[xy(x) for x in (0,100,200,300)]
+    net=compile_network(osm(points,[((1,2),{}),((2,3),{'highway':'footway'}),((3,4),{})]))
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.network=net
+    coverage=search.Coverage(frozenset(point_tile(p) for p in points))
+    engine.open_index=search.OpenIndex.build(net,coverage)
+    sources=(make_source(net,ConnectorGuard(net),points[0],'car',1.4,10.,0.),make_source(net,ConnectorGuard(net),points[-1],'car',1.4,10.,0.),src(net,points[1],'walking'))
+    island=engine._isolated_walk(sources,None,coverage,None,1.)
+    assert island is not None and island[0] in (0,1)
+
+
+@pytest.mark.parametrize('open_boundary',[False,True])
+def test_directed_car_failure_defers_only_reachable_frontier(tmp_path,monkeypatch,open_boundary):
+    from dataclasses import replace
+    from test_core import src
+    points=[xy(0),xy(100),xy(200)]
+    net=compile_network(osm(points,[((1,2,3),{})]))
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.network=net;engine.guard=ConnectorGuard(net)
+    coverage=search.Coverage(frozenset(point_tile(p) for p in points))
+    starts=(src(net,points[0],'car'),src(net,points[-1],'car'));engine.near_groups=(None,None)
+    engine.open_index=replace(search.OpenIndex.build(net,coverage),car=(net.car.arc_v[0],) if open_boundary else ())
+    monkeypatch.setattr(engine,'_isolated_walk',lambda *args,**kw:None)
+    monkeypatch.setattr(search,'make_source',lambda network,guard,p,*args,**kw:starts[0 if p==points[0] else 1])
+    calls=[]
+    def failed(*args,**kw):
+        kw['_failed_car'].update({0:{0},1:{0}})
+        return None
+    def retry(network,source,*args,**kw):
+        calls.append(source)
+        return source
+    monkeypatch.setattr(search,'solve',failed)
+    monkeypatch.setattr(search,'_retry_car',retry)
+    positions=tuple(Position(p,'car',1.4,12.) for p in (points[0],points[-1]))
+    engine._static(positions,(0,1),None,10.,500.,500.,coverage,None,can_expand=True)
+    assert bool(calls)!=open_boundary
+    if open_boundary:
+        assert engine.static_memo[2][2] is False
+        engine._static(positions,(0,1),None,10.,500.,500.,coverage,None,can_expand=False)
+        assert calls
+
+
+def test_traffic_isolation_does_not_recover_disabled_car(tmp_path):
+    from test_core import src
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    points=[destination(center,90.,x) for x in (0.,100.,200.,300.)]
+    net=compile_network(osm(points,[((1,2),{}),((2,3),{}),((3,4),{})]))
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.network=net
+    coverage=search.Coverage(frozenset(point_tile(p) for p in points))
+    engine.open_index=search.OpenIndex((),())
+    starts=(src(net,points[0],'car'),src(net,points[-1],'car'))
+    blocked=frozenset(range(len(net.car.arc_edge)))
+    assert engine._isolated_walk(starts,None,coverage,None,1.,blocked,blocked_slots=(False,True))[0]==1
+    assert engine._isolated_walk(starts,None,coverage,None,1.,blocked,blocked_slots=(False,False)) is None
+
+
+def test_fixed_traffic_reverse_recovery_precedes_weighted_solve(tmp_path,monkeypatch):
+    from test_core import src
+    from custom_components.meetup.traffic.matching import TrafficCostView
+    a,b=xy(0),xy(100)
+    net=compile_network(osm([a,b],[((1,2),{})]))
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.network=net;engine.guard=ConnectorGuard(net)
+    coverage=search.Coverage(frozenset(point_tile(p) for p in (a,b)))
+    engine.open_index=search.OpenIndex.build(net,coverage)
+    starts=(src(net,a,'car'),);goal=prepare_target(net,engine.guard,b,1.)
+    calls=[]
+    def reverse(*args):
+        calls.append('reverse')
+        return starts
+    original=search.solve
+    def counted(*args,**kw):
+        calls.append('solve')
+        return original(*args,**kw)
+    monkeypatch.setattr(engine,'_reverse_traffic_recovery',reverse)
+    monkeypatch.setattr(search,'solve',counted)
+    row=engine._last_resort(starts,goal,coverage,None,1.,cost_views=(TrafficCostView(net.car),))
+    assert row[2] is not None and calls==['reverse','solve']
+
+
+@pytest.mark.parametrize('local',['osm_unavailable','response_limit','overpass_busy'])
+@pytest.mark.parametrize('hard',search._HARD_ERRORS)
+def test_global_map_failure_has_priority(local,hard):
+    assert search._prefer(local,hard)==hard
+    assert search._prefer(hard,local)==hard
+    assert search._prefer('request_budget',hard)=='request_budget'
+
+
+@pytest.mark.parametrize('cache_only',[False,True])
+def test_provider_reports_missing_tile(tmp_path,cache_only):
+    key=point_tile(xy(0))
+    provider=TileProvider(TileDisk(tmp_path))
+    assert provider.get_many((key,),cache_only=cache_only)==((key,None,'osm_unavailable'),)
+
+
+def test_static_without_recovery_after_map_failure(tmp_path,monkeypatch):
+    from test_core import src
+    points=[xy(0),xy(100),xy(200)]
+    net=compile_network(osm(points,[((1,2,3),{})]))
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.network=net;engine.guard=ConnectorGuard(net)
+    coverage=search.Coverage(frozenset(point_tile(p) for p in points))
+    engine.open_index=search.OpenIndex.build(net,coverage)
+    engine.near_groups=(None,None)
+    starts=(src(net,points[0],'walking'),src(net,points[-1],'walking'))
+    monkeypatch.setattr(search,'make_source',lambda network,guard,p,*args,**kw:starts[0 if p==points[0] else 1])
+    calls=[]
+    def failed(*args,**kw):
+        calls.append('solve')
+        return None
+    def forbidden(*args,**kw):raise AssertionError('recovery after provider error')
+    monkeypatch.setattr(search,'solve',failed)
+    monkeypatch.setattr(search,'recovery_walk_roots',forbidden)
+    monkeypatch.setattr(search,'relax_source',forbidden)
+    positions=tuple(Position(p,'walking',1.4,12.) for p in (points[0],points[-1]))
+    assert engine._static(positions,(0,1),None,10.,500.,500.,coverage,None,allow_recovery=False)[2] is None
+    assert calls==['solve']
+
+
+def test_isolated_frontier_does_not_promote_distant_tiles(tmp_path):
+    from test_core import src
+    key=point_tile(xy(0));south,west,north,east=tile_bbox(key)
+    lat=(south+north)/2;lon=(west+east)/2
+    points=[(lat,lon),(lat,east+.001),(lat+.002,lon),(lat+.002,west-.001),(lat+.003,west-.001)]
+    net=compile_network(osm(points,[((1,2),{}),((3,4,5),{})]))
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.network=net
+    coverage=search.Coverage(frozenset((key,)))
+    engine.open_index=search.OpenIndex.build(net,coverage)
+    sources=(src(net,points[0],'walking'),src(net,points[2],'walking'))
+    island=engine._isolated_walk(sources,None,coverage,None,10.)
+    assert island is not None and island[0]==0 and not island[2]
+    engine.static_memo=(None,(sources,None,None),island,None)
+    positions=tuple(Position(p,'walking',1.4,0.) for p in (points[0],points[2]))
+    def rank(unavailable):
+        return engine._rank_frontier(positions,sources,None,coverage,[10.,10.],False,None,None,False,(),{},unavailable,4096.,None)
+    candidates,blocked=rank(set())
+    near={k for p,_,k in candidates if p==1}
+    far={k for p,_,k in candidates if p==2}
+    assert near and far and not blocked
+    assert point_tile(points[3]) in far
+    candidates,blocked=rank(near)
+    assert blocked and candidates and all(p==2 for p,_,_ in candidates)
+    candidates,blocked=rank(far)
+    assert not blocked and any(p==1 for p,_,_ in candidates)
+    candidates,blocked=rank(near-{next(iter(near))})
+    assert any(p==1 for p,_,_ in candidates)
+
+
+@pytest.mark.parametrize('error',['request_budget','overpass_unavailable'])
+@pytest.mark.parametrize('have_route',[False,True])
+def test_partial_download_checks_new_graph_once_without_recovery(tmp_path,monkeypatch,error,have_route):
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a=destination(center,270,100);b=destination(center,90,100)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{})])),time.time(),'test')
+    calls=[];downloads=[]
+    def acquire(keys,**kwargs):
+        keys=tuple(keys)
+        if not downloads:
+            downloads.append(keys);return 0,None
+        downloads.append(keys)
+        k=next(k for k in keys if k not in engine.records)
+        engine.records[k]=TileRecord(k,(),time.time(),'test')
+        return 1,error
+    original=engine._static
+    actual=search.proof
+    def static(*args,**kwargs):
+        calls.append(kwargs['allow_recovery'])
+        if have_route and len(calls)==1:return original(*args,**kwargs)
+        return (),None,None
+    def unresolved(*args,**kw):
+        meta=actual(*args,**kw)
+        meta.update(conditional_map_within_tolerance=False,within_tolerance=False,snap_covered=False,frontier_scores={},frontier_hints={},target_frontier=(),target_frontier_tiles=())
+        return meta
+    monkeypatch.setattr(search,'proof',unresolved)
+    def forbidden(*args,**kwargs):raise AssertionError('last resort after provider failure')
+    monkeypatch.setattr(engine,'_acquire',acquire)
+    monkeypatch.setattr(engine,'_static',static)
+    monkeypatch.setattr(engine,'_last_resort',forbidden)
+    out=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),(False,False),radius=10.,cache_only=True)
+    assert out['route_available']==have_route and out['map_reason']==error,out
+    if have_route:
+        assert out['estimate'] and not out['within_tolerance'] and out['travel_seconds']==pytest.approx(100/1.4,abs=.01)
+    else:assert out['status']==('waiting_for_osm_budget' if error=='request_budget' else 'waiting_for_osm_tiles')
+    assert calls==[True,False] and len(downloads)==2
+
+
+@pytest.mark.parametrize('alternate_available',[False,True])
+def test_local_missing_flank_only_blocks_if_no_other_boundary(tmp_path,monkeypatch,alternate_available):
+    key=point_tile(xy(0));south,west,north,east=tile_bbox(key)
+    lat=(south+north)/2;lon=(west+east)/2
+    a,b=(lat,lon),(lat+.002,lon)
+    points=[a,b,(lat,east+.001),(lat,west-.001),(lat+.002,west-.001),(lat+.002,lon-.002),(lat+.003,lon-.002)]
+    ways=[((3,1,4) if alternate_available else (3,1),{}),((2,6,7,5),{})]
+    raw=osm(points,ways+[((4,5),{})])
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.records[key]=TileRecord(key,tuple(raw[:-1]),time.time(),'test')
+    east_key,west_key=point_tile(points[2]),point_tile(points[3])
+    requests=[]
+    def acquire(keys,**kwargs):
+        loaded=0;missing=False
+        for k in keys:
+            if k in engine.records:continue
+            requests.append(k)
+            if k==west_key and alternate_available:
+                engine.records[k]=TileRecord(k,tuple(raw),time.time(),'test');loaded+=1
+            else:missing=True
+        return loaded,'osm_unavailable' if missing else None
+    def forbidden(*args,**kwargs):raise AssertionError('missing map is not an isolated road')
+    monkeypatch.setattr(engine,'_acquire',acquire)
+    monkeypatch.setattr(engine,'_last_resort',forbidden)
+    out=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),(False,False),radius=10.,cache_only=True,max_extensions=1)
+    assert out['route_available']==alternate_available,out
+    assert east_key in requests
+    if alternate_available:assert west_key in engine.records
+    else:
+        assert requests==[east_key]
+        assert out['status']=='waiting_for_osm_tiles' and out['map_reason']=='osm_unavailable'

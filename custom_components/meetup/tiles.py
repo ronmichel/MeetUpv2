@@ -182,7 +182,7 @@ class TileProvider:
         else:missing.update(local)
         for key,old in tuple(missing.items()):
             if old and time.time()-old.fetched<=self.ttl or cache_only or not self.overpass:
-                rows[key]=(key,old,None);missing.pop(key)
+                rows[key]=(key,old,None if old is not None else 'osm_unavailable');missing.pop(key)
         if active():event('tile_remote_batch',keys=tuple(missing))
         if not missing:return tuple(rows[k] for k in keys)
         groups=list(tile_clusters(missing))

@@ -1373,3 +1373,19 @@ def test_large_vector_memo_survives_20000_observations(monkeypatch):
     second=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01)
     assert second.nominal is out.nominal and client.run.requests==requests
     assert n._traffic_memo[1]['complete'] is memo
+
+
+def test_failed_nominal_skips_duplicate_proof_solves(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    a,b=xy(0),xy(100)
+    n=compile_network(osm([a,b],[((1,2),{'maxspeed':'36','oneway':'yes'})]))
+    starts=(src(n,a,'car'),);goal=prepare_target(n,ConnectorGuard(n),b,1.)
+    static=solve(n,starts,goal);assert static
+    calls=[]
+    def failed(*args,**kwargs):
+        calls.append(tuple(v.kind if v else None for v in kwargs['cost_views']))
+        return None
+    monkeypatch.setattr(scheduler,'solve',failed)
+    result=evaluate(n,starts,goal,[True],FakeClient((Feature((a,b),'residential',None,None,True),)),static=static,tolerance=.01)
+    assert result.nominal is None and result.upper is None and result.lower is None
+    assert calls==[('nominal',)]
