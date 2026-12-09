@@ -1389,3 +1389,63 @@ def test_failed_nominal_skips_duplicate_proof_solves(monkeypatch):
     result=evaluate(n,starts,goal,[True],FakeClient((Feature((a,b),'residential',None,None,True),)),static=static,tolerance=.01)
     assert result.nominal is None and result.upper is None and result.lower is None
     assert calls==[('nominal',)]
+
+
+@pytest.mark.parametrize('partial',[False,True])
+def test_sealed_taxi_traffic_island_recovers_only_failed_slot(tmp_path,monkeypatch,partial):
+    from custom_components.meetup import search
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.tile_grid import Coverage,point_tile,tile_bbox,destination
+    from custom_components.meetup.snapping import last_walk
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a,b,c,d=(destination(center,90.,m) for m in (0.,20.,250.,500.))
+    net=compile_network(osm([a,b,c,d],[((1,2),{}),((2,3),{'foot':'no','parking:both':'no'}),((3,4),{})]))
+    engine=search.SearchEngine(None,None);engine.network=net
+    coverage=Coverage(frozenset({key}));engine.open_index=OpenIndex.build(net,coverage)
+    starts=(src(net,a,'taxi',5.),src(net,d,'taxi',5.))
+    blocked=frozenset(i for i,edge in enumerate(net.car.arc_edge) if net.car.edge_way[edge]==101)
+    observation=Observation('vector',1.,1.,1.,((.4,.6,inf,inf,inf),)) if partial else Observation('closed')
+    view=TrafficCostView(net.car,{i:observation for i in blocked});views=(view,view)
+    assert solve(net,starts) is not None
+    assert solve(net,starts,cost_views=views) is None
+    island=engine._isolated_walk(starts,None,coverage,None,5.,blocked,blocked_slots=(True,True),cost_views=views)
+    assert island is not None and island[0]==0 and island[2]
+    opened=engine.open_index
+    engine.open_index=OpenIndex(tuple(v for k,v in island[1] if k=='walk'),tuple(v for k,v in island[1] if k=='car'))
+    assert engine._isolated_walk(starts,None,coverage,None,5.,blocked,blocked_slots=(True,False),cost_views=views) is None
+    engine.open_index=opened
+    calls=[]
+    def counted(network,sources,*args,**kwargs):
+        calls.append(sources)
+        return solve(network,sources,*args,**kwargs)
+    monkeypatch.setattr(search,'solve',counted)
+    recovered,_,result=engine._last_resort(starts,None,coverage,None,5.,cost_views=views,blocked=blocked,
+                                           failed_nominal=True,traffic_island=island)
+    assert result and len(calls)==1 and calls[0][0]!=starts[0] and recovered[1]==starts[1]
+    added=recovered[0].roots[len(starts[0].roots):]
+    assert {root.graph for root in added}=={'walk','car'}
+    assert recovered[0].position_assumption_uncertain and all(root.seconds==pytest.approx(root.meters/1.4) for root in added)
+    only_car=tuple(root for root in starts[0].roots if root.graph=='car')
+    assert only_car and last_walk(net,a,only_car,excluded={v for k,v in island[1] if k=='walk'})
+
+
+def test_prefetched_session_loads_new_static_tiles_before_nominal(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    from custom_components.meetup.tile_grid import destination
+    a,b=xy(0),xy(100)
+    c,d=destination(a,90.,12000.),destination(a,90.,12100.)
+    client=FakeClient();session=scheduler.TrafficSession(client.begin())
+    mock_observations(monkeypatch,lambda *args:Observation('vector',2.,2.,2.))
+    original=scheduler.solve;checks=[]
+    def checked(network,sources,target,*args,**kwargs):
+        if any(v is not None and v.kind=='nominal' for v in kwargs.get('cost_views',())):
+            expected=set().union(*(Matcher(network).tiles(arc) for arc in network.car.arcs(0)))
+            assert expected and all(session.run.get('vector',k) is not None for k in expected)
+            checks.append(expected)
+        return original(network,sources,target,*args,**kwargs)
+    monkeypatch.setattr(scheduler,'solve',checked)
+    for p,q in ((a,b),(c,d)):
+        network=compile_network(osm([p,q],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
+        starts=(src(network,p,'car'),);target=prepare_target(network,ConnectorGuard(network),q,1.)
+        assert evaluate(network,starts,target,[True],client,static=solve(network,starts,target),session=session).nominal
+    assert session.prefetched and len(checks)==2 and not checks[0]&checks[1]
