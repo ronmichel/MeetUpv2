@@ -1484,3 +1484,57 @@ def test_precheck_gated_on_closures_and_reuses_overlay(monkeypatch):
     mock_observations(monkeypatch,lambda self,a,run:Observation('closed') if a==0 else Observation('vector',2.,2.,2.))
     assert evaluate(net,starts,None,[True,True],FakeClient(),static=static,precheck=precheck).nominal
     assert overlays
+
+
+@pytest.mark.parametrize('mode',['car','taxi'])
+@pytest.mark.parametrize('legal_exit',[False,True])
+def test_phase_reverse_requires_legal_stop_after_nonstop_approach(mode,legal_exit):
+    from custom_components.meetup import search
+    from custom_components.meetup.solver import make_overlay
+    from custom_components.meetup.tile_grid import Coverage,point_tile,tile_bbox,destination
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a,b,c,d=(destination(center,90.,m) for m in (0.,100.,200.,300.))
+    p=destination(c,0.,30.)
+    net=compile_network(osm([a,b,c,d,p],[
+        ((1,2),{'foot':'no','oneway':'yes'}),
+        ((2,3),{'foot':'no','oneway':'yes','parking:both':'no'}),
+        ((3,4),{'foot':'no','oneway':'yes',**({} if legal_exit else {'parking:both':'no'})}),
+        ((3,5),{'highway':'footway'})]))
+    engine=search.SearchEngine(None,None);engine.network=net
+    coverage=Coverage(frozenset({key}));engine.open_index=search.OpenIndex.build(net,coverage)
+    starts=(src(net,a,mode,1.),src(net,c,'walking',1.))
+    o=make_overlay(net,starts,None,(None,None))
+    root=starts[0].roots[0]
+    terminal=('walk',net.walk.osm_id.index(3))
+    back=engine._directed_reach(o,starts[0],coverage,1.,reverse={terminal})
+    assert back is not None
+    hits={('ride',x) for x in o.car_out(o.node(root)) if mode=='car' or o.stop(x)}
+    assert bool(hits & back)==legal_exit
+    assert (solve(net,starts) is not None)==legal_exit
+    assert (engine._isolated_walk(starts,None,coverage,None,1.) is None)==legal_exit
+    # The reverse traversal must also notice an open incoming boundary.
+    if legal_exit:
+        engine.open_index=search.OpenIndex((),(net.car.osm_id.index(1),))
+        assert engine._directed_reach(o,starts[0],coverage,1.,reverse={terminal}) is None
+
+
+def test_after_failure_uses_smallest_sealed_hypothesis_only(monkeypatch):
+    from custom_components.meetup import search
+    from custom_components.meetup.tile_grid import Coverage,point_tile,tile_bbox,destination
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    points=[destination(center,90.,m) for m in (0.,20.,150.,200.,250.)]
+    net=compile_network(osm(points,[((1,2),{'highway':'footway'}),((3,4,5),{'highway':'footway'})]))
+    engine=search.SearchEngine(None,None);engine.network=net
+    coverage=Coverage(frozenset({key}));engine.open_index=search.OpenIndex.build(net,coverage)
+    starts=(src(net,points[2],'walking',1.),src(net,points[0],'walking',1.))
+    original=engine._directed_reach
+    def bounded(*args,**kwargs):
+        if kwargs.get('reverse') is not None:kwargs['limit']=1
+        return original(*args,**kwargs)
+    monkeypatch.setattr(engine,'_directed_reach',bounded)
+    assert solve(net,starts) is None
+    assert engine._isolated_walk(starts,None,coverage,None,1.,cost_views=(None,None)) is None
+    island=engine._isolated_walk(starts,None,coverage,None,1.,cost_views=(None,None),after_failure=True)
+    assert island is not None and island[0]==1 and island[2]
+    engine.open_index=search.OpenIndex(tuple(range(len(net.walk.osm_id))),())
+    assert engine._isolated_walk(starts,None,coverage,None,1.,cost_views=(None,None),after_failure=True) is None
