@@ -675,3 +675,30 @@ def test_connection_after_45_seconds_still_fetches_traffic(tmp_path,monkeypatch)
     out=engine.calculate((Position(a,'car',1.4,0.),Position(b,'stationary',1.4,0.)),(True,False),radius=10.,max_extensions=0,on_progress=previews.append)
     assert out['route_available'] and out['travel_seconds']==pytest.approx(40.,abs=.001),out
     assert previews and all(p['route_available'] and p['travel_seconds']>=39.99 for p in previews)
+
+
+def test_free_meeting_requires_joint_component_not_pairwise(tmp_path):
+    from dataclasses import replace
+    from test_core import src
+    points=[xy(x,y) for y in (0,100,200) for x in (0,50)]
+    net=compile_network(osm(points,[((1,2),{}),((3,4),{}),((5,6),{})]))
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.network=net
+    coverage=search.Coverage(frozenset(point_tile(p) for p in points))
+    engine.open_index=search.OpenIndex.build(net,coverage)
+    a,b,c=(src(net,points[i],'walking') for i in (0,2,4))
+    sources=(replace(a,roots=a.roots+b.roots),replace(b,roots=b.roots+c.roots),replace(c,roots=c.roots+a.roots))
+    assert engine._isolated_walk(sources,None,coverage,None,1.) is not None
+
+
+def test_free_mixed_meeting_requires_common_car_component(tmp_path):
+    from test_core import src
+    points=[xy(x) for x in (0,100,200,300)]
+    net=compile_network(osm(points,[((1,2),{}),((2,3),{'highway':'footway'}),((3,4),{})]))
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.network=net
+    coverage=search.Coverage(frozenset(point_tile(p) for p in points))
+    engine.open_index=search.OpenIndex.build(net,coverage)
+    sources=(src(net,points[0],'car'),src(net,points[-1],'car'),src(net,points[1],'walking'))
+    island=engine._isolated_walk(sources,None,coverage,None,1.)
+    assert island is not None and island[0] in (0,1)

@@ -138,6 +138,11 @@ class SearchEngine:
         mixed=any(s.mode!='walking' for s in sources) and (target is not None or any(s.mode!='car' for s in sources))
         kinds=('walk','car') if mixed else ('car',) if all(s.mode=='car' for s in sources) else ('walk',)
         if any(k not in kinds for group in entries for k,_ in group):return None
+        if mixed and target is None and not blocked:
+            cars=[i for i,s in enumerate(sources) if s.mode=='car']
+            if len(cars)>1:
+                island=self._isolated_walk(tuple(sources[i] for i in cars),None,coverage,cancel,radius)
+                if island is not None:return cars[island[0]],island[1],island[2]
         def neighbors(k,u):
             g=graphs[k]
             if k=='car':
@@ -194,7 +199,7 @@ class SearchEngine:
             separated=[i for i,ids in enumerate(components[:-1]) if not ids & components[-1]]
             if len(separated)==len(sources):separated.append(len(sources))
         else:
-            separated=[i for i,ids in enumerate(components) if any(not ids & other for j,other in enumerate(components) if i!=j)]
+            separated=[] if set.intersection(*components) else list(range(len(components)))
         if not separated:return None
         opened={labels[k][v] for k in kinds for v in getattr(self.open_index,k)}
         def rank(i):
