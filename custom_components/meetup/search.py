@@ -161,7 +161,7 @@ class SearchEngine:
         if blocked:
             opened={k:set(getattr(self.open_index,k)) for k in kinds}
             for i,roots in enumerate(entries):
-                if blocked_slots is not None and (i>=len(sources) or not blocked_slots[i]):continue
+                if blocked_slots is not None and (not blocked_slots[i] if i<len(sources) else any(not f and s.mode!='walking' for f,s in zip(blocked_slots,sources))):continue
                 if not sealed(i):continue
                 strict=i<len(sources) and sources[i].mode=='car'
                 seen=set(roots);stack=list(roots)
@@ -391,7 +391,7 @@ class SearchEngine:
         memo=self.traffic_resort_memo if cost_views is not None else self.resort_memo
         if memo and memo[0]==key:return memo[1]
         failed={}
-        if cost_views is not None and target is not None and any(s.mode=='car' for s in sources) and monotonic()<deadline:
+        if cost_views is not None and (target is not None or seed_point is not None) and any(s.mode=='car' for s in sources) and monotonic()<deadline:
             sources=self._reverse_traffic_recovery(sources,target,cost_views,blocked,failed,seed_point,cancel)
         for attempt in range(8):
             if monotonic()>=deadline:return sources,target,None

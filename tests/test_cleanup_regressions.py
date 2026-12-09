@@ -737,8 +737,9 @@ def test_directed_car_failure_defers_only_reachable_frontier(tmp_path,monkeypatc
 
 def test_traffic_isolation_does_not_recover_disabled_car(tmp_path):
     from test_core import src
-    points=[xy(0),xy(100),xy(200)]
-    net=compile_network(osm(points,[((1,2),{}),((2,3),{})]))
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    points=[destination(center,90.,x) for x in (0.,100.,200.,300.)]
+    net=compile_network(osm(points,[((1,2),{}),((2,3),{}),((3,4),{})]))
     engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
     engine.network=net
     coverage=search.Coverage(frozenset(point_tile(p) for p in points))
