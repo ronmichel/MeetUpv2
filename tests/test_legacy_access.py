@@ -1,6 +1,6 @@
 """Legacy access, connector and grid contracts, expressed on V2's CSR."""
 import pytest
-from custom_components.meetup.csr_graph import compile_network, directions, speed, FWD, BWD, STOP
+from custom_components.meetup.csr_graph import blocked_node, compile_network, directions, speed, FWD, BWD, STOP
 from custom_components.meetup.connector import ConnectorGuard
 from custom_components.meetup.snapping import make_source, safe_walk, safe_stops, SnapError
 from custom_components.meetup.solver import solve
@@ -151,3 +151,52 @@ def test_legacy_disconnected_nearest_start_uses_larger_public_component_for_stri
     assert distance(source.roots[0].point,pts[2])<1e-3
     result=solve(n,(source,),prepare_target(n,g,pts[3],100.))
     assert result and result.seconds==pytest.approx(distance(pts[2],pts[3])/10,abs=1e-4)
+
+
+@pytest.mark.parametrize('barrier',['gate','lift_gate','swing_gate','sliding_gate','sally_port',
+    'chain','block','log','debris','bus_trap','spikes','bollard','cycle_barrier','stile','kissing_gate'])
+def test_walk_barrier_blocklist_preserves_car_topology(barrier):
+    tags={'barrier':barrier}
+    assert not blocked_node(tags,'walk') and blocked_node(tags,'car')
+    points=[xy(0),xy(100),xy(200)]
+    data=osm(points,[((1,2,3),{})]);data[1]['tags']=tags
+    network=compile_network(data)
+    assert network.walk.edge_v[0]==network.walk.edge_u[1]
+    assert len(set(network.car.gps_components))==2
+    sources=tuple(make_source(network,ConnectorGuard(network),p,'walking',1.,1.) for p in (points[0],points[2]))
+    route=solve(network,sources)
+    assert route is not None and route.seconds==pytest.approx(100.,abs=.001)
+
+
+@pytest.mark.parametrize('tags',[
+    {'locked':'yes'}, {'locked':'yes','foot':'yes'}, {'foot':'no'}, {'access':'private'}, {'access':'no'}])
+def test_walk_gate_respects_explicit_restrictions(tags):
+    tags={'barrier':'gate',**tags}
+    assert blocked_node(tags,'walk')
+    points=[xy(0),xy(100),xy(200)]
+    data=osm(points,[((1,2,3),{})]);data[1]['tags']=tags
+    network=compile_network(data)
+    assert network.walk.edge_v[0]!=network.walk.edge_u[1]
+
+
+@pytest.mark.parametrize('barrier',['wall','fence','hedge','guard_rail','retaining_wall','jersey_barrier','city_wall','ditch'])
+def test_hard_barrier_still_blocks_both_modes(barrier):
+    assert blocked_node({'barrier':barrier,'foot':'yes','motorcar':'yes'},'walk')
+    assert blocked_node({'barrier':barrier,'foot':'yes','motorcar':'yes'},'car')
+
+
+@pytest.mark.parametrize('tags,blocked',[
+    ({},False), ({'locked':'yes'},False),
+    ({'barrier':'gate','motorcar':'yes'},False),
+    ({'barrier':'gate','motor_vehicle':'yes'},False),
+    ({'barrier':'gate','motorcar':'no','access':'yes'},True),
+    ({'barrier':'gate','locked':'yes','motorcar':'yes'},True),
+    ({'barrier':'chain','motorcar':'yes'},True),
+    ({'barrier':'block','motorcar':'yes'},True),
+    ({'barrier':'kerb','kerb':'raised'},True),
+    ({'barrier':'kerb','kerb':'raised','motorcar':'yes'},False),
+    ({'barrier':'entrance','access':'private'},True),
+    *[({'barrier':b},False) for b in ('entrance','cattle_grid','kerb','toll_booth','border_control')],
+])
+def test_car_barrier_allowlist_unchanged(tags,blocked):
+    assert blocked_node(tags,'car')==blocked

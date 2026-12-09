@@ -481,3 +481,29 @@ def test_active_graph_speed_cap_invalidates_all_graph_memos(tmp_path):
     assert engine.network.car.arc_base_time[0]==pytest.approx(engine.network.car.arc_len[0]/(200/3.6))
     engine.activate(max_speed_mps=200/3.6)
     assert engine.network.max_speed_mps==200/3.6
+
+
+def test_walk_barrier_snapshot_upgrade_keeps_raw_tiles(tmp_path,monkeypatch):
+    from custom_components.meetup import prepared, csr_graph
+    from custom_components.meetup.search import SearchEngine
+    points=[xy(0),xy(100),xy(200)]
+    raw=osm(points,[((1,2,3),{})]);raw[1]['tags']={'barrier':'gate'}
+    key=point_tile(points[0]);record=TileRecord(key,tuple(raw),time.time(),'test')
+    records={key:record};tiles=TileDisk(tmp_path);tiles.write(record)
+    disk=PreparedDisk(tmp_path)
+    assert prepared.FORMAT=='csr-v11'
+    with monkeypatch.context() as patch:
+        original=csr_graph.blocked_node
+        patch.setattr(csr_graph,'blocked_node',lambda tags,mode: True if mode=='walk' and tags.get('barrier')=='gate' else original(tags,mode))
+        patch.setattr(prepared,'FORMAT','csr-v10')
+        old=compile_network(raw)
+        assert old.walk.edge_v[0]!=old.walk.edge_u[1]
+        disk.save(records,old)
+    assert disk.load(records) is None
+    assert tiles.read(key)==record
+    engine=SearchEngine(TileProvider(tiles),disk)
+    engine.records={key:tiles.read(key)}
+    engine.activate()
+    assert engine.network.walk.edge_v[0]==engine.network.walk.edge_u[1]
+    assert list(engine.network.car.gps_components)==list(old.car.gps_components)
+    assert tiles.read(key)==record
