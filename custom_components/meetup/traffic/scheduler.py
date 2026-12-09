@@ -4,7 +4,7 @@ from math import inf,isfinite
 from time import monotonic
 from .matching import Evidence,Matcher,TrafficCostView,raster_candidate
 from ..overpass import FetchDeferred
-from ..solver import solve,continuous_relaxation
+from ..solver import solve,continuous_relaxation,make_overlay
 from ..csr_graph import FWD,GPS,ROADS,STOP
 from ..snapping import Attachment,snap_rank
 from ..tile_grid import project
@@ -97,7 +97,7 @@ def revalidate_witness(network,sources,target,flags,traffic,session,client,snaps
 
 
 @traced('traffic_eval',lambda r:dict(lower=r.lower.seconds if r.lower else None,nominal=r.nominal.seconds if r.nominal else None,upper=r.upper.seconds if r.upper else None,observed_arcs=len(r.observations),reason=r.reason,incomplete=r.incomplete,requests=r.requests))
-def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_only=False,cancel=None,max_requests=20,time_budget=None,session=None,coverage=None,on_validated=None,optimization_remaining=None):
+def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_only=False,cancel=None,max_requests=20,time_budget=None,session=None,coverage=None,on_validated=None,optimization_remaining=None,precheck=None):
     if len(flags)!=len(sources):raise ValueError('traffic/source dimension')
     session=session or TrafficSession(client.begin());run=session.run
     started=monotonic() if time_budget is not None else None
@@ -191,7 +191,14 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         if role=='nominal' and active():record('nominal_resolve_reason',reason='cost_or_domain_changed' if prior else 'initial_nominal',strict_fixed=strict_fixed)
         callback=cancel if role=='nominal' else check
         if callback:callback()
-        result=solve(network,sources,target,cost_views=costs,cancel=callback,coverage=coverage,**kwargs)
+        isolated=False
+        if role=='nominal' and precheck is not None and any(v is not None and not finite_domain(v) for v in costs):
+            started_check=monotonic()
+            overlay=make_overlay(network,sources,target,costs)
+            isolated=bool(precheck(costs,overlay))
+            kwargs['_overlay']=overlay
+            if active():record('traffic_isolation_precheck',isolated=isolated,seconds=monotonic()-started_check)
+        result=None if isolated else solve(network,sources,target,cost_views=costs,cancel=callback,coverage=coverage,**kwargs)
         witnesses[role]=(costs,result,kwargs.get('max_seconds',inf),reference)
         return result
     saved=None

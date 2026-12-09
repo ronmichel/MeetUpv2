@@ -141,6 +141,7 @@ class SearchEngine:
     def _directed_reach(self,o,src,coverage,radius,*,view=None,target=None,limit=2048,cancel=None,reverse=None):
         """Bounded reachability; reverse uses a conservative mode-specific superset."""
         n=self.network;c=n.car;opened={'walk':set(self.open_index.walk),'car':set(self.open_index.car)}
+        if reverse is None and coverage.clearance(src.point)<=max(radius,src.free_radius,max(a.meters for a in src.roots))+SAFETY:return None
         seen=set();stack=[];nodes=set();terminals=set()
         def offer(kind,v):
             if (kind,v) not in seen:seen.add((kind,v));stack.append((kind,v))
@@ -206,8 +207,7 @@ class SearchEngine:
         else:
             if not stack and len(seen)<=limit:
                 if reverse is not None:return seen
-                domain=max(radius,src.free_radius,max(a.meters for a in src.roots))
-                if coverage.clearance(src.point)>domain+SAFETY:return nodes,terminals
+                return nodes,terminals
         return None
 
     def _isolated_walk(self,sources,target,coverage,cancel,radius,blocked=(),blocked_slots=None,*,cost_views=None,overlay=None,after_failure=False):
@@ -223,15 +223,15 @@ class SearchEngine:
         o=overlay if overlay is not None else make_overlay(self.network,sources,target,views)
         roots=[{(a.graph,o.node(a)) for a in s.roots} for s in sources]
         goals={o.terminal(a.graph,o.node(a)) for a in target.attachments} if target else set()
-        # Fixed parking can use an arbitrary legal approach, including
-        # zero-drive egress; leave its exact feasibility to TargetSnap.
+        # Fixed parking uses a conservative superset of legal approach
+        # nodes (including zero-drive egress); TargetSnap decides feasibility.
         for i,src in enumerate(sources):
             if blocked_slots is not None and not blocked_slots[i]:continue
             reached=self._directed_reach(o,src,coverage,radius,view=views[i],target=target,cancel=cancel)
             if reached is None:continue
             nodes,terminals=reached
             if target:
-                if src.mode=='car' or terminals & goals:continue
+                if terminals & goals:continue
                 separated=True
             else:
                 separated=False;groups={}
@@ -363,7 +363,9 @@ class SearchEngine:
             failed.clear()
             isolated=self._isolated_walk(sources,target,coverage,cancel,radius)
             if isolated is not None:
-                if target and isolated[0]<len(sources):failed[isolated[0]]=set()
+                i,nodes,sealed=isolated
+                if i<len(sources) and (target or sources[i].mode=='car'):
+                    failed[i]={a for k,v in nodes if k=='car' for a in self.network.car.outgoing(v)} if sealed else set()
                 return None
             return solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance,proof_index=self.open_index,
                          _failed_car=failed if target or any(s.mode=='car' for s in sources) else None)
@@ -376,7 +378,7 @@ class SearchEngine:
             # branch ledger. A sealed normal component remains admissible.
             changed=list(sources)
             for i,src in enumerate(sources):
-                if src.mode!='walking' or target and failed and i not in failed or coverage.clearance(src.point)<=radius+SAFETY:continue
+                if src.mode!='walking' or isolated is not None and isolated[2] and i!=isolated[0] or target and failed and i not in failed or coverage.clearance(src.point)<=radius+SAFETY:continue
                 changed[i]=extend_roots(src,recovery_walk_roots(self.network,self.guard,src.roots[0],src.point,radius,coverage,cancel),uncertain=False)
             if tuple(changed)!=sources:
                 sources=tuple(changed)
@@ -397,7 +399,7 @@ class SearchEngine:
             if result is not None:break
             changed=list(sources)
             for i,src in enumerate(sources):
-                if target and failed and i not in failed:continue
+                if isolated is not None and isolated[2] and i!=isolated[0] or target and failed and i not in failed:continue
                 p=positions[mobile[i]]
                 if src.mode!='car':
                     if stage in ('gps','guarded') or stage=='unguarded' and coverage.clearance(src.point)>max(radius,recovery)+SAFETY:
@@ -669,7 +671,7 @@ class SearchEngine:
         def checkpoint(tr,ss,rr):
             if not _distant_car_walk(tr.nominal,ss,enabled,radius):on_validated(tr,ss,target,rr)
         def run(ss,base,validated):
-            return evaluate(self.network,ss,target,enabled,self.client,static=base,tolerance=tolerance,session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,on_validated=validated,optimization_remaining=lambda:expansion_deadline-monotonic())
+            return evaluate(self.network,ss,target,enabled,self.client,static=base,tolerance=tolerance,session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,on_validated=validated,optimization_remaining=lambda:expansion_deadline-monotonic(),precheck=lambda nv,o:self._isolated_walk(ss,target,coverage,cancel,radius,cost_views=nv,overlay=o))
         traffic=failed_traffic[1] if reuse_failure else run(sources,result,lambda tr:checkpoint(tr,sources,()))
         if allow_recovery and not reuse_failure and (traffic.nominal is None or _distant_car_walk(traffic.nominal,sources,enabled,radius) or monotonic()<expansion_deadline and traffic.reason!='time_limit' and any(f and s.mode=='car' and not r.arcs for f,s,r in zip(enabled,sources,traffic.nominal.routes))):
             pinned=frozenset(session.run.snapshot);evidence_count=len(pinned)
