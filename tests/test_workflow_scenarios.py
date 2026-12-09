@@ -83,6 +83,7 @@ def test_paired_scenarios_cover_counts_modes_and_traffic():
     with patch.object(sys,'path',[str(Path(__file__).parents[1]/'scripts'),*sys.path]):
         from cleanup_compare import scenarios, PHASES
     assert PHASES==('cold','unchanged','moved','restored')
+    assert ('free',('walking','taxi','taxi'),True) in tuple(scenarios(3))
     for people in (2,3,4):
         cases=list(scenarios(people))
         assert len(cases)==len(set(cases))

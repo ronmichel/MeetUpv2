@@ -69,8 +69,9 @@ def collect(repo):
     root = f'repos/{repo}/actions'
     runs = api(root + '/workflows/random-oberbayern.yml/runs?status=completed&per_page=100', 'workflow_runs')
     rows = []
-    # Legacy logs/PBFs have 30-day retention; newer artifacts may live longer.
-    cutoff = datetime.now(timezone.utc) - timedelta(days=30)
+    # GitHub log retention bounds selection; selected original PBFs must
+    # still exist. Never substitute newer maps for expired snapshots.
+    cutoff = datetime.now(timezone.utc) - timedelta(days=90)
     for run in sorted(runs, key=lambda r: r['updated_at'], reverse=True):
         if datetime.fromisoformat(run['updated_at']) < cutoff:
             break

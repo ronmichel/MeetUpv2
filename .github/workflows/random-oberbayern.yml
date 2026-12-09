@@ -21,7 +21,7 @@ jobs:
           name: oberbayern-pbf
           path: ${{ runner.temp }}/osm/
           compression-level: 0
-          retention-days: 30
+          retention-days: 90
   random:
     needs: osm
     runs-on: ubuntu-latest
@@ -64,4 +64,4 @@ jobs:
         with:
           name: pbf-${{ matrix.people }}-${{ matrix.distance.min }}-${{ matrix.batch }}
           path: ${{ runner.temp }}/results/
-          retention-days: 30
+          retention-days: 90

@@ -14,7 +14,8 @@ def scenarios(people):
         mobile=people-int(goal=='fixed')
         patterns=[(m,)*mobile for m in modes]
         if mobile==2:patterns.extend(combinations(modes,2))
-        elif mobile>=3:patterns.append(tuple(modes[i%3] for i in range(mobile)))
+        elif mobile>=3:
+            patterns.extend((tuple(modes[i%3] for i in range(mobile)),('walking',)+('taxi',)*(mobile-1)))
         for pattern in patterns:
             group=pattern+('stationary',) if goal=='fixed' else pattern
             for traffic in (False,True) if any(m in ('car','taxi') for m in pattern) else (False,):

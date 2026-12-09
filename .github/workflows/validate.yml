@@ -69,6 +69,16 @@ jobs:
         with:
           name: paired-routing-${{ matrix.scale }}-${{ matrix.people }}
           path: ${{ runner.temp }}/paired.json
+  paired-gate:
+    name: paired
+    if: github.event_name == 'pull_request' && always() && !cancelled()
+    needs: paired
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULT: ${{ needs.paired.result }}
+        run: test "$RESULT" = success
+
   hassfest:
     runs-on: ubuntu-latest
     steps:
