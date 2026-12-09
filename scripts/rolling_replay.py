@@ -69,9 +69,9 @@ def collect(repo):
     root = f'repos/{repo}/actions'
     runs = api(root + '/workflows/random-oberbayern.yml/runs?status=completed&per_page=100', 'workflow_runs')
     rows = []
-    # The source maps are retained for 30 days. Never silently replay an
-    # expired case on a different PBF or use a failed infrastructure job.
-    cutoff = datetime.now(timezone.utc) - timedelta(days=30)
+    # GitHub log retention bounds selection; selected original PBFs must
+    # still exist. Never substitute newer maps for expired snapshots.
+    cutoff = datetime.now(timezone.utc) - timedelta(days=90)
     for run in sorted(runs, key=lambda r: r['updated_at'], reverse=True):
         if datetime.fromisoformat(run['updated_at']) < cutoff:
             break
@@ -81,10 +81,6 @@ def collect(repo):
         if len(stamps) >= LIMIT and datetime.fromisoformat(run['updated_at']) < datetime.fromisoformat(stamps[LIMIT-1]):
             break
         run_id = run['id']
-        artifacts = api(f'{root}/runs/{run_id}/artifacts?per_page=100', 'artifacts')
-        if not any(a['name'] == 'oberbayern-pbf' and not a['expired'] for a in artifacts):
-            print(f'::warning::Run {run_id}: original PBF unavailable; cannot replay exactly')
-            continue
         for job in api(f'{root}/runs/{run_id}/jobs?filter=all&per_page=100', 'jobs'):
             if not job['name'].startswith('random (') or job['conclusion'] not in FAILURES:
                 continue
@@ -94,7 +90,14 @@ def collect(repo):
             elif not checksum:
                 raise RuntimeError(f"Missing original PBF checksum for job {job['id']}")
             rows.extend((stamp, run_id, checksum, case) for stamp, case in cases)
-    return newest(rows)
+    selected = newest(rows)
+    for run_id in sorted({row['source_run'] for row in selected}):
+        artifacts = api(f'{root}/runs/{run_id}/artifacts?per_page=100', 'artifacts')
+        if not any(a['name'] == 'oberbayern-pbf' and not a['expired'] for a in artifacts):
+            raise RuntimeError(f'Run {run_id}: original PBF unavailable for selected exact replay')
+    if len(selected) < LIMIT:
+        print(f'::warning::Only {len(selected)} of {LIMIT} historical failures available in retained logs')
+    return selected
 
 
 if __name__ == '__main__':

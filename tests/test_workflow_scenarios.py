@@ -74,3 +74,60 @@ def test_replay_accepts_only_explicit_uncertain_estimate(monkeypatch):
     assert replay_accepted(dict(base,position_assumption_uncertain=True,uncertainty_status='position_assumption_uncertain'))
     assert replay_accepted(dict(base,within_tolerance=True))
     assert not replay_accepted(dict(base,route_available=False,position_assumption_uncertain=True,uncertainty_status='position_assumption_uncertain'))
+
+
+def test_paired_scenarios_cover_counts_modes_and_traffic():
+    import sys
+    from pathlib import Path
+    from unittest.mock import patch
+    with patch.object(sys,'path',[str(Path(__file__).parents[1]/'scripts'),*sys.path]):
+        from cleanup_compare import scenarios, PHASES
+    assert PHASES==('cold','unchanged','moved','restored')
+    assert ('free',('walking','taxi','taxi'),True) in tuple(scenarios(3))
+    for people in (2,3,4):
+        cases=list(scenarios(people))
+        assert len(cases)==len(set(cases))
+        for mode in ('walking','car','taxi'):
+            for fixed in (False,True):
+                group=(mode,)*(people-int(fixed))+('stationary',)*int(fixed)
+                assert ('fixed' if fixed else 'free',group,False) in cases
+                if mode!='walking':assert ('fixed' if fixed else 'free',group,True) in cases
+
+
+def test_paired_gate_uses_matched_timing_and_keeps_correctness_strict(monkeypatch):
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from cleanup_compare import compare_phase
+    def row(seconds, **changes):
+        return dict(phase='cold',seconds=seconds,route_available=True,route_geometry_present=True,
+                    certified=True,eta=100.,uncertainty_status='estimated') | changes
+    # The independent medians imply a regression; only one pair is slow.
+    pairs=[dict(base=[row(b)],new=[row(n)]) for b,n in ((.1,.1),(.2,1.),(1.,1.))]
+    assert not compare_phase(pairs,'cold',False)['failures']
+    pairs=[dict(base=[row(.2)],new=[row(.4)]) for _ in range(3)]
+    assert compare_phase(pairs,'cold',False)['failures']==['median_runtime_regression']
+    same=compare_phase(pairs,'cold',True)
+    assert not same['failures'] and same['warnings']==['median_runtime_regression']
+    pairs[0]['new'][0]['route_available']=False
+    pairs[0]['new'][0]['audit_errors']=['stale_start']
+    assert {'missing_route','route_audit'}<=set(compare_phase(pairs,'cold',True)['failures'])
+
+
+def test_paired_remeasures_only_suspect_scenarios(monkeypatch):
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    import cleanup_compare as compare
+    calls=[]
+    def run(root,*args):
+        calls.append(root)
+        seconds=.4 if root=='new' and len(calls)<=6 else .2
+        return [dict(phase=p,seconds=seconds,route_available=True,route_geometry_present=True,eta=100.) for p in compare.PHASES]
+    monkeypatch.setattr(compare,'run',run)
+    roots=(('base','base'),('new','new'))
+    pairs,initial=compare.paired_trials(roots,None,('car','stationary'),True,3)
+    assert len(pairs)==10 and len(calls)==20
+    assert calls[:6]==['base','new','new','base','base','new']
+    assert initial['cold']['failures']==['median_runtime_regression']
+    assert not compare.compare_phase(pairs,'cold',False)['failures']
+    calls.clear()
+    monkeypatch.setattr(compare,'run',lambda *args:[dict(phase=p,seconds=.2,route_available=True,route_geometry_present=True,eta=100.) for p in compare.PHASES])
+    pairs,_=compare.paired_trials(roots,None,('car','stationary'),True,3)
+    assert len(pairs)==3

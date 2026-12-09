@@ -71,3 +71,19 @@ def test_log_api_captures_escape_sequences(monkeypatch):
         return '2026-12-08T10:00:00Z \x1b[36mfixture\x1b[0m'
     monkeypatch.setattr(rolling.subprocess, 'check_output', output)
     assert 'fixture' in rolling.api('repos/owner/repo/actions/jobs/1/logs')
+
+
+def test_collect_refuses_missing_original_pbf(monkeypatch):
+    import pytest
+    now = rolling.datetime.now(rolling.timezone.utc).isoformat()
+    def api(path, field=None):
+        if field == 'workflow_runs':
+            return [dict(id=1, updated_at=now, conclusion='failure', run_attempt=1)]
+        if field == 'jobs':
+            return [dict(id=2, name='random (2, 0, 5, 15)', conclusion='failure')]
+        if field == 'artifacts':
+            return [dict(name='oberbayern-pbf', expired=True)]
+        return 'PBF_SHA256 ' + 'c'*64 + '\n' + line(1, 'RANDOM_RESULT', {'case': case(1), 'result': {'route_available': False}})
+    monkeypatch.setattr(rolling, 'api', api)
+    with pytest.raises(RuntimeError, match='original PBF unavailable'):
+        rolling.collect('owner/repo')
