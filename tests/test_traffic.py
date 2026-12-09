@@ -1389,3 +1389,25 @@ def test_failed_nominal_skips_duplicate_proof_solves(monkeypatch):
     result=evaluate(n,starts,goal,[True],FakeClient((Feature((a,b),'residential',None,None,True),)),static=static,tolerance=.01)
     assert result.nominal is None and result.upper is None and result.lower is None
     assert calls==[('nominal',)]
+
+
+def test_prefetched_session_loads_new_static_tiles_before_nominal(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    from custom_components.meetup.tile_grid import destination
+    a,b=xy(0),xy(100)
+    c,d=destination(a,90.,12000.),destination(a,90.,12100.)
+    client=FakeClient();session=scheduler.TrafficSession(client.begin())
+    mock_observations(monkeypatch,lambda *args:Observation('vector',2.,2.,2.))
+    original=scheduler.solve;checks=[]
+    def checked(network,sources,target,*args,**kwargs):
+        if any(v is not None and v.kind=='nominal' for v in kwargs.get('cost_views',())):
+            expected=set().union(*(Matcher(network).tiles(arc) for arc in network.car.arcs(0)))
+            assert expected and all(session.run.get('vector',k) is not None for k in expected)
+            checks.append(expected)
+        return original(network,sources,target,*args,**kwargs)
+    monkeypatch.setattr(scheduler,'solve',checked)
+    for p,q in ((a,b),(c,d)):
+        network=compile_network(osm([p,q],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
+        starts=(src(network,p,'car'),);target=prepare_target(network,ConnectorGuard(network),q,1.)
+        assert evaluate(network,starts,target,[True],client,static=solve(network,starts,target),session=session).nominal
+    assert session.prefetched and len(checks)==2 and not checks[0]&checks[1]

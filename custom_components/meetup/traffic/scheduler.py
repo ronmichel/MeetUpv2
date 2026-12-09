@@ -312,13 +312,14 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         if changed and session.on_evidence:session.on_evidence()
         return changed
     # Acquire the first relevant batch before expensive nominal/proof solves.
-    if not session.prefetched and not cache_only and run.requests<max_requests:
-        session.prefetched=True
+    if can_fetch():
         needed=needs(static,witnesses.get('checkpoint'))
-        if strategy!='raster' and 'vector' not in session.exhausted:
-            for k in session.preferred:
-                if run.get('vector',k) is None and ('vector',k) not in session.attempted:needed.setdefault(('vector',k),0.)
-        acquire(needed)
+        if not session.prefetched:
+            session.prefetched=True
+            if strategy!='raster' and 'vector' not in session.exhausted:
+                for k in session.preferred:
+                    if run.get('vector',k) is None and ('vector',k) not in session.attempted:needed.setdefault(('vector',k),0.)
+        if needed:acquire(needed)
     # Rematch previous observations against this run's pinned snapshot;
     # expired/missing/new evidence changes the memo key by value.
     refresh()
