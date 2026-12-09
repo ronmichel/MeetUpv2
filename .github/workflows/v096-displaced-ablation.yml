@@ -1,0 +1,89 @@
+name: v0.9.6 displaced historical AP comparison
+on:
+  push:
+    branches: ['replay/v096-displaced-ablation']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  historical:
+    name: Historical AP comparison ${{ matrix.id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {id: 48030345002-4803034500212520-9, source_run: '48030345002'}
+          - {id: 48009429549-4800942954912541-3, source_run: '48009429549'}
+          - {id: 48009429549-4800942954910130-9, source_run: '48009429549'}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pytest aiohttp
+      - uses: actions/download-artifact@v4
+        with:
+          name: oberbayern-pbf
+          run-id: ${{ matrix.source_run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/osm
+      - uses: actions/download-artifact@v4
+        with:
+          name: replay-${{ matrix.id }}
+          run-id: '48260101624'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/fixture
+      - name: Verify original map and replay every cumulative AP on one runner
+        env:
+          PYTHONHASHSEED: '0'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/fixture" "$RUNNER_TEMP/results"
+          (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
+          test -s "$RUNNER_TEMP/fixture/replay.json"
+          for entry in main:68dcebf00ef965a56c78d7aa2ae2839f67e7a67e ap4:65b780e54b98832f4536289dbaf75fdb80a74623 ap2:99ac5a9a38db3646dc4b725e9a94cb929ac54ef8 ap1:57596de8fc9fbb57650fafae837133182576d756 ap3:937cc6bab800b993d1aab05915a4f66ff19de8dd; do
+            label=${entry%%:*}; sha=${entry#*:}
+            git fetch --depth=1 origin "$sha"
+            git worktree add --detach "$RUNNER_TEMP/$label" "$sha"
+            mkdir -p "$RUNNER_TEMP/results/$label"
+            echo "PAIR_VARIANT $label $sha"
+            set +e
+            (cd "$RUNNER_TEMP/$label" && python -u scripts/replay_oberbayern.py --pbf "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" --fixtures "$RUNNER_TEMP/fixture/replay.json" --availability-only --output "$RUNNER_TEMP/results/$label/replay.json") | tee "$RUNNER_TEMP/results/$label/replay.log"
+            code=${PIPESTATUS[0]}
+            set -e
+            test -s "$RUNNER_TEMP/results/$label/replay.json"
+            echo "PAIR_EXIT $label $code"
+          done
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          root=Path(os.environ['RUNNER_TEMP'])/'results'
+          summary=Path(os.environ['GITHUB_STEP_SUMMARY'])
+          with summary.open('a') as f:
+              print('### Historical routing comparison on identical PBF and runner',file=f)
+              print('| Variant | Phase | Route | ETA s | Compute s | Solver calls | First route s | Tiles | Audit |',file=f)
+              print('|---|---|---|---:|---:|---:|---:|---:|---|',file=f)
+              for label in ('main','ap4','ap2','ap1','ap3'):
+                  d=json.loads((root/label/'replay.json').read_text())
+                  for entry in d['results']:
+                      if {r['phase'] for r in entry['rows']}!={'cold','unchanged','moved','restored'}:
+                          raise RuntimeError(f'{label}: incomplete phases')
+                      for r in entry['rows']:
+                          calls=sum(v[0] for v in r.get('solver_work',{}).values())
+                          # Flight log is emitted only for slow/non-optimal calculations.
+                          logs=r.get('flight_logs',[])
+                          first=None
+                          if logs:
+                              paths=list((root/label/'flight').rglob(logs[-1]))
+                              if paths:first=json.loads(paths[0].read_text())['meta'].get('first_route_seconds')
+                          print(f"| {label} | {r['phase']} | {r.get('route_available')} | {r.get('eta')} | {r.get('seconds')} | {calls} | {first} | {r.get('loaded_tiles')} | {r.get('audit_errors')} |",file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ap-historical-${{ matrix.id }}
+          path: ${{ runner.temp }}/results/
+          retention-days: 30
