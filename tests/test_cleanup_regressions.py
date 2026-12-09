@@ -699,7 +699,7 @@ def test_free_mixed_meeting_requires_common_car_component(tmp_path):
     engine.network=net
     coverage=search.Coverage(frozenset(point_tile(p) for p in points))
     engine.open_index=search.OpenIndex.build(net,coverage)
-    sources=(src(net,points[0],'car'),src(net,points[-1],'car'),src(net,points[1],'walking'))
+    sources=(make_source(net,ConnectorGuard(net),points[0],'car',1.4,10.,0.),make_source(net,ConnectorGuard(net),points[-1],'car',1.4,10.,0.),src(net,points[1],'walking'))
     island=engine._isolated_walk(sources,None,coverage,None,1.)
     assert island is not None and island[0] in (0,1)
 
@@ -713,7 +713,7 @@ def test_directed_car_failure_defers_only_reachable_frontier(tmp_path,monkeypatc
     engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
     engine.network=net;engine.guard=ConnectorGuard(net)
     coverage=search.Coverage(frozenset(point_tile(p) for p in points))
-    starts=(src(net,points[0],'car'),src(net,points[-1],'car'))
+    starts=(src(net,points[0],'car'),src(net,points[-1],'car'));engine.near_groups=(None,None)
     engine.open_index=replace(search.OpenIndex.build(net,coverage),car=(net.car.arc_v[0],) if open_boundary else ())
     monkeypatch.setattr(engine,'_isolated_walk',lambda *args,**kw:None)
     monkeypatch.setattr(search,'make_source',lambda network,guard,p,*args,**kw:starts[0 if p==points[0] else 1])
@@ -733,3 +733,41 @@ def test_directed_car_failure_defers_only_reachable_frontier(tmp_path,monkeypatc
         assert engine.static_memo[2][2] is False
         engine._static(positions,(0,1),None,10.,500.,500.,coverage,None,can_expand=False)
         assert calls
+
+
+def test_traffic_isolation_does_not_recover_disabled_car(tmp_path):
+    from test_core import src
+    points=[xy(0),xy(100),xy(200)]
+    net=compile_network(osm(points,[((1,2),{}),((2,3),{})]))
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.network=net
+    coverage=search.Coverage(frozenset(point_tile(p) for p in points))
+    engine.open_index=search.OpenIndex((),())
+    starts=(src(net,points[0],'car'),src(net,points[-1],'car'))
+    blocked=frozenset(range(len(net.car.arc_edge)))
+    assert engine._isolated_walk(starts,None,coverage,None,1.,blocked,blocked_slots=(False,True))[0]==1
+    assert engine._isolated_walk(starts,None,coverage,None,1.,blocked,blocked_slots=(False,False)) is None
+
+
+def test_fixed_traffic_reverse_recovery_precedes_weighted_solve(tmp_path,monkeypatch):
+    from test_core import src
+    from custom_components.meetup.traffic.matching import TrafficCostView
+    a,b=xy(0),xy(100)
+    net=compile_network(osm([a,b],[((1,2),{})]))
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.network=net;engine.guard=ConnectorGuard(net)
+    coverage=search.Coverage(frozenset(point_tile(p) for p in (a,b)))
+    engine.open_index=search.OpenIndex.build(net,coverage)
+    starts=(src(net,a,'car'),);goal=prepare_target(net,engine.guard,b,1.)
+    calls=[]
+    def reverse(*args):
+        calls.append('reverse')
+        return starts
+    original=search.solve
+    def counted(*args,**kw):
+        calls.append('solve')
+        return original(*args,**kw)
+    monkeypatch.setattr(engine,'_reverse_traffic_recovery',reverse)
+    monkeypatch.setattr(search,'solve',counted)
+    row=engine._last_resort(starts,goal,coverage,None,1.,cost_views=(TrafficCostView(net.car),))
+    assert row[2] is not None and calls==['reverse','solve']

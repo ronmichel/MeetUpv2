@@ -127,7 +127,7 @@ class SearchEngine:
         if active():event('graph_activate',method='incremental' if previous is not None else 'full_compile' if dirty else 'prepared_hit',profile=network.profile,
                            tiles=len(self.records),walk_nodes=len(network.walk.osm_id),walk_edges=len(network.walk.edge_len),car_nodes=len(network.car.osm_id),
                            car_arcs=len(network.car.arc_edge),obstacles=len(network.obstacles),open_walk=len(self.open_index.walk),open_car=len(self.open_index.car),clean=network.clean,issues=network.issues)
-    def _isolated_walk(self,sources,target,coverage,cancel,radius,blocked=()):
+    def _isolated_walk(self,sources,target,coverage,cancel,radius,blocked=(),blocked_slots=None):
         # Disjoint physical components skip expensive weighted routing.
         n=self.network
         if not n.clean:return None
@@ -161,6 +161,7 @@ class SearchEngine:
         if blocked:
             opened={k:set(getattr(self.open_index,k)) for k in kinds}
             for i,roots in enumerate(entries):
+                if blocked_slots is not None and (i>=len(sources) or not blocked_slots[i]):continue
                 if not sealed(i):continue
                 strict=i<len(sources) and sources[i].mode=='car'
                 seen=set(roots);stack=list(roots)
@@ -390,6 +391,8 @@ class SearchEngine:
         memo=self.traffic_resort_memo if cost_views is not None else self.resort_memo
         if memo and memo[0]==key:return memo[1]
         failed={}
+        if cost_views is not None and target is not None and any(s.mode=='car' for s in sources) and monotonic()<deadline:
+            sources=self._reverse_traffic_recovery(sources,target,cost_views,blocked,failed,seed_point,cancel)
         for attempt in range(8):
             if monotonic()>=deadline:return sources,target,None
             island=self._isolated_walk(sources,target,coverage,cancel,radius)
@@ -398,7 +401,7 @@ class SearchEngine:
             if result is not None:break
             if monotonic()>=deadline:return sources,target,None
             changed=list(sources)
-            if not attempt and cost_views is not None and any(s.mode=='car' for s in sources):
+            if not attempt and cost_views is not None and target is None and any(s.mode=='car' for s in sources):
                 changed=list(self._reverse_traffic_recovery(sources,target,cost_views,blocked,failed,seed_point,cancel))
                 if tuple(changed)!=sources:
                     sources=tuple(changed);failed.clear();continue
@@ -855,8 +858,8 @@ class SearchEngine:
                         closed=frozenset(a for a,o in traffic.observations.items() if o.state=='closed' or any(n==inf for _,_,_,n,_ in o.pieces))
                         # Only entirely closed arcs may be deleted in this local reachability hint.
                         fully_closed={a for a in closed if (o:=traffic.observations[a]).state=='closed' or o.nominal==inf or sum(r-l for l,r,_,nom,_ in o.pieces if nom==inf)>=1.}
-                        island=self._isolated_walk(sources,target,coverage,cancel,radius,fully_closed) if fully_closed and all(enabled[i] for i,s in enumerate(sources) if s.mode!='walking') else None
-                        if closed and (terminal or island and island[2] or traffic_missing and not mandatory and traffic_expansions>=1):
+                        island=self._isolated_walk(sources,target,coverage,cancel,radius,fully_closed,blocked_slots=enabled) if fully_closed else None
+                        if closed and (terminal or island and island[2] or traffic_missing and not (candidates and candidates[0][0]==0) and traffic_expansions>=1):
                             ss,tt,alternative=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline,cost_views=views,blocked=closed,seed_point=baseline.point)
                             if alternative:
                                 # The recovery solve already used the nominal traffic view.
