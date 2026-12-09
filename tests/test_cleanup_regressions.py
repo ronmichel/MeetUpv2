@@ -772,3 +772,42 @@ def test_fixed_traffic_reverse_recovery_precedes_weighted_solve(tmp_path,monkeyp
     monkeypatch.setattr(search,'solve',counted)
     row=engine._last_resort(starts,goal,coverage,None,1.,cost_views=(TrafficCostView(net.car),))
     assert row[2] is not None and calls==['reverse','solve']
+
+
+@pytest.mark.parametrize('local',['osm_unavailable','response_limit','overpass_busy'])
+@pytest.mark.parametrize('hard',search._HARD_ERRORS)
+def test_global_map_failure_has_priority(local,hard):
+    assert search._prefer(local,hard)==hard
+    assert search._prefer(hard,local)==hard
+    assert search._prefer('request_budget',hard)=='request_budget'
+
+
+@pytest.mark.parametrize('cache_only',[False,True])
+def test_provider_reports_missing_tile(tmp_path,cache_only):
+    key=point_tile(xy(0))
+    provider=TileProvider(TileDisk(tmp_path))
+    assert provider.get_many((key,),cache_only=cache_only)==((key,None,'osm_unavailable'),)
+
+
+def test_static_without_recovery_after_map_failure(tmp_path,monkeypatch):
+    from test_core import src
+    points=[xy(0),xy(100),xy(200)]
+    net=compile_network(osm(points,[((1,2,3),{})]))
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.network=net;engine.guard=ConnectorGuard(net)
+    coverage=search.Coverage(frozenset(point_tile(p) for p in points))
+    engine.open_index=search.OpenIndex.build(net,coverage)
+    engine.near_groups=(None,None)
+    starts=(src(net,points[0],'walking'),src(net,points[-1],'walking'))
+    monkeypatch.setattr(search,'make_source',lambda network,guard,p,*args,**kw:starts[0 if p==points[0] else 1])
+    calls=[]
+    def failed(*args,**kw):
+        calls.append('solve')
+        return None
+    def forbidden(*args,**kw):raise AssertionError('recovery after provider error')
+    monkeypatch.setattr(search,'solve',failed)
+    monkeypatch.setattr(search,'recovery_walk_roots',forbidden)
+    monkeypatch.setattr(search,'relax_source',forbidden)
+    positions=tuple(Position(p,'walking',1.4,12.) for p in (points[0],points[-1]))
+    assert engine._static(positions,(0,1),None,10.,500.,500.,coverage,None,allow_recovery=False)[2] is None
+    assert calls==['solve']

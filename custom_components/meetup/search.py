@@ -34,8 +34,13 @@ def tile_distance(p,key):
     return max(0.,distance(p,center)-radius)
 
 
+_BUDGET_ERRORS=('request_budget','download_budget','budget_ledger_error','overpass_query_error')
+_HARD_ERRORS=_BUDGET_ERRORS+('overpass_unavailable','overpass_cooldown','map_time_limit')
+
+
 def _prefer(old,new):
-    return new if new and (not old or new not in ('overpass_cooldown','overpass_busy','map_time_limit','osm_unavailable')) else old
+    def rank(reason):return 3 if reason in _BUDGET_ERRORS else 2 if reason in _HARD_ERRORS else 1 if reason else 0
+    return new if rank(new)>rank(old) else old
 
 
 def _witness_current(old,network,result,records,compiled):
@@ -216,8 +221,8 @@ class SearchEngine:
         event('isolated_component',slot=i,size=size,sealed=not open_);return i,seen,not open_
 
     @traced('static_routing',lambda row:route_summary(row[2]))
-    def _static(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.,*,last_loaded=False,can_expand=False):
-        key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous,self.near_groups,tolerance,last_loaded,can_expand,self.network.max_speed_mps)
+    def _static(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.,*,last_loaded=False,can_expand=False,allow_recovery=True):
+        key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous,self.near_groups,tolerance,last_loaded,can_expand,allow_recovery,self.network.max_speed_mps)
         if self.static_memo and self.static_memo[0]==key:
             event('static_cache_hit');return self.static_memo[1]
         sources=[]
@@ -231,7 +236,7 @@ class SearchEngine:
                 normal=radius+recovery if p.mode=='car' else max(radius,recovery)
                 clearance=coverage.clearance(p.point)
                 try:source=make_source(self.network,self.guard,p.point,p.mode,p.walking_mps,radius,recovery,cancel=cancel,previous=prev,accuracy=p.accuracy,walk_recovery=recovery,
-                                       last_resort=last_loaded or clearance>normal+SAFETY)
+                                       last_resort=allow_recovery and (last_loaded or clearance>normal+SAFETY))
                 except SnapError as exc:
                     event('snap_error',slot=i,mode=p.mode,reason=error_code(exc))
                     exc.slot=i
@@ -271,7 +276,7 @@ class SearchEngine:
                          _failed_car=failed if target or any(s.mode=='car' for s in sources) else None)
         result=route()
         normal=result is not None
-        if not normal and can_expand and isolated is not None and not isolated[2]:
+        if not normal and (not allow_recovery or can_expand and isolated is not None and not isolated[2]):
             row=(sources,target,None);self.static_memo=(key,row,isolated,None);return row
         if result is None:
             # Add independent roots rather than replace them in a joint
@@ -543,7 +548,7 @@ class SearchEngine:
             except SnapError:pass
         return result,traffic,held
 
-    def _evaluate_and_recover_traffic(self,sources,target,result,enabled,accuracy,mobile,car_recovery,radius,previous,tolerance,coverage,session,cache_only,cancel,expansion_deadline,failed_traffic,on_validated):
+    def _evaluate_and_recover_traffic(self,sources,target,result,enabled,accuracy,mobile,car_recovery,radius,previous,tolerance,coverage,session,cache_only,cancel,expansion_deadline,failed_traffic,on_validated,*,allow_recovery=True):
         baseline=result;recovered_traffic=()
         failure_key=(self.key,sources,target,frozenset(session.run.snapshot))
         reuse_failure=failed_traffic is not None and failed_traffic[0]==failure_key
@@ -551,7 +556,7 @@ class SearchEngine:
             if not _distant_car_walk(tr.nominal,ss,enabled,radius):on_validated(tr,ss,target,rr)
         traffic=failed_traffic[1] if reuse_failure else evaluate(self.network,sources,target,enabled,self.client,static=result,tolerance=tolerance,
             session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,on_validated=lambda tr:checkpoint(tr,sources,()),optimization_remaining=lambda:expansion_deadline-monotonic())
-        if not reuse_failure and (traffic.nominal is None or _distant_car_walk(traffic.nominal,sources,enabled,radius) or monotonic()<expansion_deadline and traffic.reason!='time_limit' and any(f and s.mode=='car' and not r.arcs for f,s,r in zip(enabled,sources,traffic.nominal.routes))):
+        if allow_recovery and not reuse_failure and (traffic.nominal is None or _distant_car_walk(traffic.nominal,sources,enabled,radius) or monotonic()<expansion_deadline and traffic.reason!='time_limit' and any(f and s.mode=='car' and not r.arcs for f,s,r in zip(enabled,sources,traffic.nominal.routes))):
             pinned=frozenset(session.run.snapshot);evidence_count=len(pinned)
             recovered,changed=recover_blocked(self.network,sources,target,enabled,accuracy,car_recovery,traffic,session,self.client,previous,cancel,cache_only=cache_only,near_radius=radius)
             # No Cartesian recovery search. Compare the single
@@ -633,7 +638,7 @@ class SearchEngine:
         refresh.sort(key=lambda k:(k not in seeds,k))
         try:
             _,reason=self._acquire(refresh,cache_only=cache_only,cancel=timed_cancel,deadline=connection_deadline)
-            if warm and max_extensions>0 and seeds<=self.records.keys() and len(seeds)>1 and len(self.records)<connection_tiles and self.provider.pbf_ready() and all(self.provider.pbf_serves(k) for k in seeds):
+            if reason not in _HARD_ERRORS and warm and max_extensions>0 and seeds<=self.records.keys() and len(seeds)>1 and len(self.records)<connection_tiles and self.provider.pbf_ready() and all(self.provider.pbf_serves(k) for k in seeds):
                 # Only a genuinely disconnected loaded tile domain needs an early corridor.
                 reached={next(iter(seeds))};todo=list(reached)
                 for y,x in todo:
@@ -658,7 +663,7 @@ class SearchEngine:
         if session:session.preferred.update(self.witness_tiles)
         modes={positions[i].mode for i in mobile}
         profile='walk' if modes=={'walking'} else 'car' if anchor is None and modes=={'car'} else 'both'
-        optional_stop=False;pending=True;result=None;meta={};sources=();target=None;traffic=None;views=None;blocked=False;recovered_traffic=()
+        optional_stop=False;pending=True;result=None;meta={};sources=();target=None;traffic=None;views=None;blocked=reason in _HARD_ERRORS;recovered_traffic=()
         saved_routes={};retained=False;traffic_missing=False;fallback_snap=False
         failed_traffic=None;traffic_expansions=0;force_recovery=False
         fallback_meta=dict(within_tolerance=False,conditional_map_within_tolerance=False,proof_scope='physical_lower_only',conditional_lower_seconds=0.)
@@ -776,8 +781,9 @@ class SearchEngine:
                 sources=();target=None;meta={};snap_failed=False;failed_slot=None;failed_radius=None
                 memory_ok=len(self.records)<connection_tiles and sum(len(r.elements) for r in self.records.values())<connection_elements
                 can_expand=not force_recovery and not blocked and max_extensions>0 and memory_ok and any(k not in unavailable_tiles and coverage.area+tile_area(k)<=connection_area+1e-8 for k in coverage.frontier())
-                try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel,previous,tolerance,last_loaded=fallback_snap,can_expand=can_expand)
-                except SnapError as e:result=None;snap_failed=True;failed_slot=getattr(e,'slot',None);failed_radius=getattr(e,'radius',None);reason=str(e)
+                try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel,previous,tolerance,last_loaded=fallback_snap,can_expand=can_expand,allow_recovery=not blocked)
+                except SnapError as e:result=None;snap_failed=True;failed_slot=getattr(e,'slot',None);failed_radius=getattr(e,'radius',None);reason=reason if blocked else str(e)
+                if blocked and result is None:break
                 if result is not None:retained=False
                 domains=[radius+car_recovery if p.mode=='car' and not p.stationary else max(radius,car_recovery) if snap_failed and not p.stationary else radius for p in positions]
                 if anchor is not None:domains[anchor]=max(radius,target_recovery if positions[anchor].zone else radius)
@@ -791,7 +797,7 @@ class SearchEngine:
                 budget=connecting or remaining>0
                 island=self.static_memo[2] if result is None and sources else None
                 deferred=can_expand and island is not None and not island[2]
-                if island is not None and island[2]:
+                if not blocked and island is not None and island[2]:
                     sources,target,result=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline)
                     if result is None:update_domains()
                     accept_fallback()
@@ -808,19 +814,22 @@ class SearchEngine:
                         if not connecting:remaining-=1
                         loaded,error=self._acquire(batch,cache_only=cache_only,cancel=cancel,deadline=deadline)
                         unavailable_tiles.update(k for k in batch if k not in self.records)
+                        reason=_prefer(reason,error)
+                        blocked=error in _HARD_ERRORS
                         if loaded:
                             traffic_expansions+=int(traffic_missing);continue
-                        reason=_prefer(reason,error)
+                        if blocked:break
                 if result:
                     mark_route(result,static=True,tiles=len(self.records))
                     if session is not None:meta=dict(fallback_meta,**snap_metadata(self.network,self.open_index,sources,target,result,coverage,tuple(domains[i] for i in mobile)))
                     else:
                         meta=fallback_meta.copy();remember(None,sources,target,recovered_traffic)
+                        if blocked:break
                         proof_key=(tolerance,tuple(domains[i] for i in mobile),sources,target,result)
                         if self.proof_memo is None or self.proof_memo[0]!=proof_key:
                             self.proof_memo=(proof_key,proof(self.network,self.open_index,sources,target,result,coverage,proof_key[1],tolerance,cancel))
                         meta=dict(self.proof_memo[1]);remember(None,sources,target,recovered_traffic)
-                elif sources and not deferred and sealed_unreachable(self.network,self.open_index,sources,target,coverage,tuple(domains[i] for i in mobile),cancel):
+                elif sources and not blocked and not deferred and sealed_unreachable(self.network,self.open_index,sources,target,coverage,tuple(domains[i] for i in mobile),cancel):
                     sources,target,result=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline)
                     if result is None:
                         pending=self.resort_memo is None or self.resort_memo[2];reason=('map_time_limit' if monotonic()>=connection_deadline else 'map_step_limit') if pending else 'sealed_unreachable_conditional';break
@@ -837,22 +846,22 @@ class SearchEngine:
                 eligible=any(connecting or p<2 or area+tile_area(k)<=max_area+1e-8 for p,_,k in candidates)
                 terminal=not eligible or not budget or blocked or not memory_ok or monotonic()>=deadline
                 traffic=None;views=None;recovered_traffic=()
-                if terminal and deferred:
+                if terminal and deferred and not blocked:
                     force_recovery=True;continue
-                if terminal and snap_failed and not connected:
+                if terminal and snap_failed and not connected and not blocked:
                     try:sources,target,result=self._static(positions,mobile,anchor,radius,car_recovery,target_recovery,coverage,cancel,previous,tolerance,last_loaded=True)
                     except SnapError:pass
                     if not accept_fallback() and sources and not fallback_snap and budget and memory_ok and not blocked and monotonic()<deadline:
                         # A distant loaded snap can require a corridor beyond the exhausted local snap frontier.
                         fallback_snap=True;reason=None;continue
-                if terminal and result is None and sources and not connected:
+                if terminal and result is None and sources and not connected and not blocked:
                     sources,target,result=self._last_resort(sources,target,coverage,cancel,radius,deadline=connection_deadline)
                     accept_fallback()
                 if session is not None and result and (not mandatory or terminal or not saved_routes or traffic_missing):
-                    sources,traffic,baseline,recovered_traffic=self._evaluate_and_recover_traffic(sources,target,result,enabled,tuple(positions[i].accuracy for i in mobile),mobile,car_recovery,radius,previous,tolerance,coverage,session,traffic_only,cancel,expansion_deadline,failed_traffic,remember)
+                    sources,traffic,baseline,recovered_traffic=self._evaluate_and_recover_traffic(sources,target,result,enabled,tuple(positions[i].accuracy for i in mobile),mobile,car_recovery,radius,previous,tolerance,coverage,session,traffic_only,cancel,expansion_deadline,failed_traffic,remember,allow_recovery=not blocked)
                     result=traffic.nominal;views=traffic.nominal_views
                     if result is None:
-                        if restore_saved():break
+                        if restore_saved() or blocked:break
                         saved_routes.clear();connected=False
                         failed_traffic=((self.key,sources,target,frozenset(session.run.snapshot)),traffic)
                         closed=frozenset(a for a,o in traffic.observations.items() if o.state=='closed' or any(n==inf for _,_,_,n,_ in o.pieces))
@@ -880,6 +889,7 @@ class SearchEngine:
                                         traffic=evaluate(self.network,sources,target,enabled,self.client,static=baseline,tolerance=tolerance,session=session,cache_only=traffic_only,cancel=cancel,coverage=coverage,on_validated=lambda tr:remember(tr,sources,target,recovered_traffic),optimization_remaining=lambda:expansion_deadline-monotonic())
                                         result,views=traffic.nominal,traffic.nominal_views
                     if result:remember(traffic,sources,target,recovered_traffic)
+                    if blocked:break
                     witness=traffic.upper or traffic.nominal
                     update_domains()
                     # Re-evaluate the optimistic outside horizon against the
@@ -943,18 +953,21 @@ class SearchEngine:
                     if area+size>(connection_area if connecting or priority<2 else max_area)+1e-8:continue
                     batch_priority=priority;batch.append(k);area+=size
                 if not batch:
-                    if deferred:force_recovery=True;continue
+                    if deferred and not blocked:force_recovery=True;continue
                     pending=False;optional_stop=True;reason=reason or 'area_limit_or_no_frontier';break
                 if not connecting and batch_priority>=2:remaining-=1
                 if active():event('expansion',connecting=connecting,mandatory=mandatory,selected=[(p,score,k) for p,score,k in candidates if k in batch],deadline_remaining_seconds=deadline-monotonic())
                 loaded,error=self._acquire(batch,cache_only=cache_only,cancel=cancel,deadline=deadline)
                 unavailable_tiles.update(k for k in batch if k not in self.records)
+                reason=_prefer(reason,error)
+                blocked=error in _HARD_ERRORS
                 if not loaded:
-                    reason=_prefer(reason,error) or 'osm_unavailable'
-                    # A missing local tile must not suppress other available frontier tiles.
-                    blocked=bool(error and error in ('request_budget','download_budget','overpass_cooldown','overpass_unavailable','budget_ledger_error','map_time_limit'));continue
+                    reason=reason or 'osm_unavailable'
+                    if blocked:break
+                    continue
                 traffic_expansions+=int(traffic_missing)
-                self.map_span=max(self.map_span,span);reason=None;force_recovery=False
+                self.map_span=max(self.map_span,span);force_recovery=False
+                if not blocked and not error:reason=None
             except _SearchTimeout:
                 event('deadline',reason='map_time_limit');result=None;reason='map_time_limit';pending=True
                 if connected and monotonic()<connection_deadline and not restore_saved():
@@ -980,7 +993,7 @@ class SearchEngine:
             return dict(status='search_area_exhausted' if optional_stop else 'no_common_path' if not pending else 'waiting_for_osm_tiles',route_available=False,**common)
         optimum=result;modes=tuple(p.mode for p in positions)
         held=False
-        if monotonic()<expansion_deadline:
+        if not blocked and monotonic()<expansion_deadline:
             try:result,traffic,held=self._hold_previous_point(result,sources,target,views,traffic,meta,enabled,recovered_traffic,retained,tolerance,modes,timed_cancel)
             except _SearchTimeout:pass
         if session is None and any(enabled) and any(f and r.arcs for f,r in zip(enabled,result.routes)):
@@ -996,7 +1009,7 @@ class SearchEngine:
             matcher=Matcher.shared(self.network,self.client)
             self.witness_tiles={k for f,r in zip(enabled,result.routes) if f for a in r.arcs for k in matcher.tiles(a)}
         uncertain=bool(recovered_traffic) or bool(target and target.air_fallback) or any(s.position_assumption_uncertain for s in sources)
-        if uncertain or retained:meta=_incomplete_proof(meta)
+        if uncertain or retained or blocked:meta=_incomplete_proof(meta)
         data=publish(result,positions,mobile,meta,traffic)
         data['near_groups']=list(self.near_groups)
         data['graph_evidence']=self.key.hex()
