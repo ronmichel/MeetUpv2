@@ -383,7 +383,7 @@ class SearchEngine:
             # branch ledger. A sealed normal component remains admissible.
             changed=list(sources)
             for i,src in enumerate(sources):
-                if src.mode!='walking' or isolated is not None and isolated[2] and i!=isolated[0] or target and failed and i not in failed or coverage.clearance(src.point)<=radius+SAFETY:continue
+                if src.mode!='walking' or target and failed and i not in failed or coverage.clearance(src.point)<=radius+SAFETY:continue
                 changed[i]=extend_roots(src,recovery_walk_roots(self.network,self.guard,src.roots[0],src.point,radius,coverage,cancel),uncertain=False)
             if tuple(changed)!=sources:
                 sources=tuple(changed)

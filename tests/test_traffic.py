@@ -1411,3 +1411,73 @@ def test_prefetched_session_loads_new_static_tiles_before_nominal(monkeypatch):
         starts=(src(network,p,'car'),);target=prepare_target(network,ConnectorGuard(network),q,1.)
         assert evaluate(network,starts,target,[True],client,static=solve(network,starts,target),session=session).nominal
     assert session.prefetched and len(checks)==2 and not checks[0]&checks[1]
+
+
+@pytest.mark.parametrize('partial',[False,True])
+def test_unified_taxi_sealed_closure_recovers_only_failed_slot(tmp_path,monkeypatch,partial):
+    from custom_components.meetup import search
+    from custom_components.meetup.tile_grid import Coverage,point_tile,tile_bbox,destination
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a,b,c,d=(destination(center,90.,m) for m in (0.,20.,250.,500.))
+    net=compile_network(osm([a,b,c,d],[((1,2),{}),((2,3),{'foot':'no','parking:both':'no'}),((3,4),{})]))
+    engine=search.SearchEngine(None,None);engine.network=net
+    coverage=Coverage(frozenset({key}));engine.open_index=search.OpenIndex.build(net,coverage)
+    starts=(src(net,a,'taxi',5.),src(net,d,'taxi',5.))
+    closed={i for i,edge in enumerate(net.car.arc_edge) if net.car.edge_way[edge]==101}
+    observation=Observation('vector',1.,1.,1.,((.4,.6,inf,inf,inf),)) if partial else Observation('closed')
+    view=TrafficCostView(net.car,{i:observation for i in closed});views=(view,view)
+    assert solve(net,starts) is not None and solve(net,starts,cost_views=views) is None
+    island=engine._isolated_walk(starts,None,coverage,None,5.,cost_views=views)
+    assert island is not None and island[0]==0 and island[2]
+    # The same topology may admit a meeting when the other source has no closures.
+    assert solve(net,starts,cost_views=(view,None)) is not None
+    assert engine._isolated_walk(starts,None,coverage,None,5.,cost_views=(view,None)) is None
+    opened=engine.open_index
+    engine.open_index=search.OpenIndex(tuple(v for k,v in island[1] if k=='walk'),tuple(v for k,v in island[1] if k=='car'))
+    assert engine._isolated_walk(starts,None,coverage,None,5.,cost_views=views,blocked_slots=(True,False)) is None
+    engine.open_index=opened
+    calls=[]
+    def counted(network,sources,*args,**kwargs):
+        calls.append(sources);return solve(network,sources,*args,**kwargs)
+    monkeypatch.setattr(search,'solve',counted)
+    recovered,_,result=engine._last_resort(starts,None,coverage,None,5.,cost_views=views,after_failure=True,island=island)
+    assert result and len(calls)==1 and calls[0][0]!=starts[0] and recovered[1]==starts[1]
+    added=recovered[0].roots[len(starts[0].roots):]
+    assert {root.graph for root in added}=={'walk','car'}
+    assert recovered[0].position_assumption_uncertain and all(root.seconds==pytest.approx(root.meters/1.4) for root in added)
+
+
+@pytest.mark.parametrize('mode',['walking','car','taxi'])
+def test_unified_directed_sink_can_be_entered_by_other_source(mode):
+    from custom_components.meetup import search
+    from custom_components.meetup.tile_grid import Coverage,point_tile,tile_bbox,destination
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a,b,c=(destination(center,90.,m) for m in (0.,100.,200.))
+    net=compile_network(osm([a,b,c],[((1,2,3),{'oneway':'yes','oneway:foot':'yes'})]))
+    engine=search.SearchEngine(None,None);engine.network=net
+    coverage=Coverage(frozenset({key}));engine.open_index=search.OpenIndex.build(net,coverage)
+    starts=(src(net,c,mode,1.),src(net,a,mode,1.))
+    assert solve(net,starts) is not None
+    assert engine._isolated_walk(starts,None,coverage,None,1.) is None
+
+
+def test_precheck_gated_on_closures_and_reuses_overlay(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    a,b=xy(0),xy(100)
+    net=compile_network(osm([a,b],[((1,2),{})]))
+    starts=(src(net,a,'car'),src(net,b,'car'));static=solve(net,starts)
+    overlays=[]
+    def precheck(views,overlay):
+        overlays.append(overlay);return False
+    original=scheduler.solve
+    def checked(*args,**kw):
+        if overlays and any(v and v.kind=='nominal' for v in kw.get('cost_views',())):
+            assert kw.get('_overlay') is overlays[-1]
+        return original(*args,**kw)
+    monkeypatch.setattr(scheduler,'solve',checked)
+    mock_observations(monkeypatch,lambda *args:Observation('vector',2.,2.,2.))
+    assert evaluate(net,starts,None,[True,True],FakeClient(),static=static,precheck=precheck).nominal
+    assert not overlays
+    mock_observations(monkeypatch,lambda self,a,run:Observation('closed') if a==0 else Observation('vector',2.,2.,2.))
+    assert evaluate(net,starts,None,[True,True],FakeClient(),static=static,precheck=precheck).nominal
+    assert overlays

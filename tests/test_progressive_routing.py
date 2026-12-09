@@ -331,7 +331,7 @@ def test_local_traffic_isolation_does_not_change_physical_components():
     assert engine._isolated_walk(sources,None,coverage,None,1.) is None
 
 
-def test_blocked_fixed_car_isolation_does_not_transfer_to_walk():
+def test_blocked_fixed_car_isolation_accounts_for_legal_walk_egress():
     from custom_components.meetup import search
     from custom_components.meetup.csr_graph import compile_network
     from custom_components.meetup.bounds import OpenIndex
@@ -347,6 +347,9 @@ def test_blocked_fixed_car_isolation_does_not_transfer_to_walk():
     sources=(src(net,points[0],'car'),)
     target=prepare_target(net,ConnectorGuard(net),points[-1],1.)
     assert engine._isolated_walk(sources,target,coverage,None,1.) is None
-    island=engine._isolated_walk(sources,target,coverage,None,1.,set(net.car.arcs(1)))
-    assert island is not None and island[0]==0 and island[2]
-    assert all(k=='car' for k,v in island[1])
+    # A stoppable arrival may still continue to the fixed destination on foot.
+    from custom_components.meetup.traffic.matching import Observation,TrafficCostView
+    from custom_components.meetup.solver import solve
+    blocked=set(net.car.arcs(1));view=TrafficCostView(net.car,{a:Observation('closed') for a in blocked})
+    assert solve(net,sources,target,cost_views=(view,)) is not None
+    assert engine._isolated_walk(sources,target,coverage,None,1.,cost_views=(view,)) is None

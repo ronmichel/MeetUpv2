@@ -748,7 +748,11 @@ def test_traffic_isolation_does_not_recover_disabled_car(tmp_path):
     engine.open_index=search.OpenIndex((),())
     starts=(src(net,points[0],'car'),src(net,points[-1],'car'))
     blocked=frozenset(range(len(net.car.arc_edge)))
-    assert engine._isolated_walk(starts,None,coverage,None,1.,blocked,blocked_slots=(False,True))[0]==1
+    # The unblocked participant can drive to the closed participant's root.
+    from custom_components.meetup.traffic.matching import TrafficCostView,Observation
+    view=TrafficCostView(net.car,{a:Observation('closed') for a in blocked})
+    assert solve(net,starts,cost_views=(None,view)) is not None
+    assert engine._isolated_walk(starts,None,coverage,None,1.,blocked,blocked_slots=(False,True)) is None
     assert engine._isolated_walk(starts,None,coverage,None,1.,blocked,blocked_slots=(False,False)) is None
 
 
