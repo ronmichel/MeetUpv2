@@ -1,0 +1,53 @@
+name: Frozen real ETA comparison
+on:
+  push:
+    branches: [diagnostic/frozen-real-eta-4807693071912540]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  frozen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pytest aiohttp
+      - uses: actions/download-artifact@v4
+        with:
+          name: oberbayern-pbf
+          run-id: 48076930719
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/osm
+      - uses: actions/download-artifact@v4
+        with:
+          name: replay-48076930719-4807693071912540-5
+          run-id: 48269271907
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/old-replay
+      - uses: actions/download-artifact@v4
+        with:
+          name: replay-48076930719-4807693071912540-5
+          run-id: 48300694477
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/new-replay
+      - name: Freeze inputs and compare exact revisions
+        run: |
+          set -euo pipefail
+          (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
+          git fetch --depth=1 origin 937cc6bab800b993d1aab05915a4f66ff19de8dd f44efc23cdcbd0bf19a78aa302ef1c2d86acd3d7
+          git worktree add --detach "$RUNNER_TEMP/before" 937cc6bab800b993d1aab05915a4f66ff19de8dd
+          git worktree add --detach "$RUNNER_TEMP/after" f44efc23cdcbd0bf19a78aa302ef1c2d86acd3d7
+          mkdir -p "$RUNNER_TEMP/results"
+          python -u scripts/frozen_real_eta.py prepare --root "$RUNNER_TEMP/after" --pbf "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" --logs "$RUNNER_TEMP/old-replay" "$RUNNER_TEMP/new-replay" --output "$RUNNER_TEMP/frozen.pkl"
+          for version in before after; do
+            PYTHONHASHSEED=0 python -u scripts/frozen_real_eta.py worker --root "$RUNNER_TEMP/$version" --fixture "$RUNNER_TEMP/frozen.pkl" --output "$RUNNER_TEMP/results/$version.json"
+          done
+          python -u scripts/frozen_real_eta.py compare --results "$RUNNER_TEMP/results/before.json" "$RUNNER_TEMP/results/after.json" --output "$RUNNER_TEMP/results/comparison.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frozen-eta-comparison
+          path: ${{ runner.temp }}/results/
