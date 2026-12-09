@@ -140,7 +140,7 @@ class SearchEngine:
                            tiles=len(self.records),walk_nodes=len(network.walk.osm_id),walk_edges=len(network.walk.edge_len),car_nodes=len(network.car.osm_id),
                            car_arcs=len(network.car.arc_edge),obstacles=len(network.obstacles),open_walk=len(self.open_index.walk),open_car=len(self.open_index.car),clean=network.clean,issues=network.issues)
     def _directed_reach(self,o,src,coverage,radius,*,view=None,target=None,limit=2048,cancel=None,reverse=None):
-        """Bounded reachability; reverse uses a conservative mode-specific superset."""
+        """Bounded phase-aware reachability on the solver overlay."""
         n=self.network;c=n.car;opened={'walk':set(self.open_index.walk),'car':set(self.open_index.car)}
         if reverse is None and coverage.clearance(src.point)<=max(radius,src.free_radius,max(a.meters for a in src.roots))+SAFETY:return None
         seen=set();stack=[];nodes=set();terminals=set()
@@ -159,12 +159,12 @@ class SearchEngine:
             for a in o.car_out(v):
                 if src.mode=='car' or o.stop(a):drive(a)
         if reverse is not None:
-            # Relax transfers/turns in reverse, never exclude a legal arrival.
-            # A larger backward set can only make the precheck inconclusive.
             for kind,v in reverse:
-                if kind=='walk' and src.mode!='car':offer('walk',v)
+                if kind=='walk' and src.mode!='car':
+                    offer('access',v)
+                    if src.mode=='taxi':offer('egress',v)
                 cn=o.other('walk',v) if kind=='walk' else v
-                if cn>=0 and src.mode!='walking':offer('car',cn)
+                if cn>=0 and src.mode!='walking':offer('stop',cn)
         else:
             for a in src.roots:
                 v=o.node(a)
@@ -176,15 +176,25 @@ class SearchEngine:
             if cancel:cancel()
             kind,v=stack.pop()
             if reverse is not None:
-                if not visit(kind,v):break
-                if kind=='walk':
-                    for z,*_ in o.walk_edges(v,reverse=True):offer('walk',z)
-                else:
+                if kind=='ride':
+                    _,u,end,*_=o.arc(v)
+                    if not visit('car',u) or not visit('car',end):break
+                    for a in o.reverse_turns(v):
+                        if isfinite(o.arc_cost(a,view)):offer('ride',a)
+                    if src.mode=='taxi' and o.stop(v):
+                        w=o.other('car',u)
+                        if w>=0:offer('access',w)
+                elif kind=='stop':
+                    if not visit('car',v):break
+                    outgoing={a for a in o.car_out(v) if o.stop(a) and isfinite(o.arc_cost(a,view))}
                     for a in o.car_in(v):
-                        if isfinite(o.arc_cost(a,view)):offer('car',o.arc(a)[1])
-                if src.mode=='taxi':
-                    other=o.other(kind,v)
-                    if other>=0:offer('car' if kind=='walk' else 'walk',other)
+                        if isfinite(o.arc_cost(a,view)) and (o.stop(a) or outgoing.intersection(o.turns(a))):offer('ride',a)
+                else:
+                    if not visit('walk',v):break
+                    for z,*_ in o.walk_edges(v,reverse=True):offer(kind,z)
+                    if kind=='egress':
+                        cn=o.other('walk',v)
+                        if cn>=0:offer('stop',cn)
             elif kind=='ride':
                 _,u,end,*_=o.arc(v)
                 if not visit('car',u) or not visit('car',end):break
@@ -222,7 +232,17 @@ class SearchEngine:
             if physical is not None:return physical
         views=cost_views or (None,)*len(sources)
         o=overlay if overlay is not None else make_overlay(self.network,sources,target,views)
-        roots=[{(a.graph,o.node(a)) for a in s.roots} for s in sources]
+        c=self.network.car
+        def root_states(src):
+            states=set()
+            for a in src.roots:
+                v=o.node(a)
+                if a.graph=='walk':states.add(('access',v))
+                else:
+                    if any(c.arc_flags[x]&STOP for x in c.arcs(a.edge)):states.add(('stop',v))
+                    states.update(('ride',x) for x in o.car_out(v) if src.mode=='car' or o.stop(x))
+            return states
+        roots=[root_states(s) for s in sources];hypothesis=None
         goals={o.terminal(a.graph,o.node(a)) for a in target.attachments} if target else set()
         # Fixed parking uses a conservative superset of legal approach
         # nodes (including zero-drive egress); TargetSnap decides feasibility.
@@ -242,10 +262,13 @@ class SearchEngine:
                     j=group[0];back=self._directed_reach(o,sources[j],coverage,radius,view=views[j],cancel=cancel,reverse=terminals)
                     if back is not None and any(not back & roots[k] for k in group):
                         separated=True;break
+                if after_failure and not separated and (hypothesis is None or len(nodes)<len(hypothesis[1])):
+                    hypothesis=(i,nodes,True)
             if separated:
                 event('isolated_component',slot=i,size=len(nodes),sealed=True,traffic=cost_views is not None)
                 return i,nodes,True
-        return None
+        if hypothesis is not None:event('isolated_component',slot=hypothesis[0],size=len(hypothesis[1]),sealed=True,traffic=cost_views is not None,hypothesis=True)
+        return hypothesis
 
     def _physical_island(self,sources,target,coverage,cancel,radius):
         # Disjoint physical components skip expensive weighted routing.
