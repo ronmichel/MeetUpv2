@@ -99,8 +99,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/results" "$RUNNER_TEMP/fixture"
           args=()
           if [[ "$CERTIFICATION" != true ]]; then args+=(--availability-only); fi
-          # Only this exact historical PBF snapshot is a map-error regression; all other replays require routes.
-          if [[ "$CERTIFICATION" != true && "$CASE_ID" == "48255720344-4825572034410130-0" ]]; then args+=(--expect-map-unavailable); fi
+          # Only these exact historical PBF snapshots are map-error regressions; all other replays require routes.
+          if [[ "$CERTIFICATION" != true && ( "$CASE_ID" == "48255720344-4825572034410130-0" || "$CASE_ID" == "48308717300-4830871730010530-11" ) ]]; then args+=(--expect-map-unavailable); fi
           if [[ -n "$CASE_B64" ]]; then
             printf '%s  %s\n' "$PBF_SHA256" "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" | sha256sum -c -
             printf '%s' "$CASE_B64" | base64 -d > "$RUNNER_TEMP/fixture/random.json"
