@@ -1,0 +1,40 @@
+name: Unified precheck first nominal diagnosis
+on:
+  push:
+    branches: ['diagnostic/unified-precheck-case6']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pytest aiohttp
+      - uses: actions/download-artifact@v4
+        with:
+          name: oberbayern-pbf
+          run-id: 48320812694
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/osm
+      - uses: actions/download-artifact@v4
+        with:
+          name: replay-48320812694-4832081269412540-2
+          run-id: 48337849089
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/fixture
+      - name: Replay exact four-taxi fixture
+        run: |
+          set -euo pipefail
+          (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
+          mkdir -p "$RUNNER_TEMP/results"
+          PYTHONHASHSEED=0 python -u scripts/diagnose_unified_precheck.py "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" "$RUNNER_TEMP/fixture/replay.json" "$RUNNER_TEMP/results"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: four-taxi-recovery-validation
+          path: ${{ runner.temp }}/results/
