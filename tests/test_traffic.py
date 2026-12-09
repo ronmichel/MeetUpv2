@@ -1478,6 +1478,9 @@ def test_precheck_gated_on_closures_and_reuses_overlay(monkeypatch):
     mock_observations(monkeypatch,lambda *args:Observation('vector',2.,2.,2.))
     assert evaluate(net,starts,None,[True,True],FakeClient(),static=static,precheck=precheck).nominal
     assert not overlays
+    # Distinct graph: do not reuse the memo for the previous mock evidence.
+    net=compile_network(osm([a,b],[((1,2),{})]))
+    starts=(src(net,a,'car'),src(net,b,'car'));static=solve(net,starts)
     mock_observations(monkeypatch,lambda self,a,run:Observation('closed') if a==0 else Observation('vector',2.,2.,2.))
     assert evaluate(net,starts,None,[True,True],FakeClient(),static=static,precheck=precheck).nominal
     assert overlays
