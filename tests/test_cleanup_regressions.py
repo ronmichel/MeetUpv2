@@ -652,12 +652,12 @@ def test_traffic_witness_survives_timeout_before_map_proof(tmp_path,monkeypatch)
     assert out['map_reason']=='map_time_limit'
 
 
-def test_remote_car_last_resort_prefers_substantial_main_network():
+def test_remote_car_last_resort_uses_geometric_nearest_network():
     p=xy(0);a=xy(-750);b=xy(-790);c=xy(950);d=xy(6500)
     net=compile_network(osm([a,b,c,d],[((1,2),{}),((3,4),{})]))
     src=make_source(net,ConnectorGuard(net),p,'car',1.4,100.,500.,last_resort=True)
-    assert src.position_assumption_uncertain and src.roots[0].meters==pytest.approx(950.,abs=.05)
-    assert net.car.gps_components[net.car.edge_u[src.roots[0].edge]]==net.car.main_component_id
+    assert src.position_assumption_uncertain and src.roots[0].meters==pytest.approx(750.,abs=.05)
+    assert net.car.edge_way[src.roots[0].edge]==100
 
 
 def test_connection_after_45_seconds_still_fetches_traffic(tmp_path,monkeypatch):

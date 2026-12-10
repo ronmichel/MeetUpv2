@@ -77,24 +77,15 @@ def strict_car(network,p,radius,wide,*,cancel=None,previous=None,excluded=(),tri
         if n is None:return any(a not in excluded for a in car.arcs(e))
         return any(a not in excluded for a in car.outgoing(n)) or not any(
             a in excluded and car.arc_flags[a]&STOP for a in row(car.node_in_offsets,car.node_in_arcs,n))
-    competitors=()
-    if last or len(car.component_lengths)==1 and not tried and not batch:
-        hit=None
-        if last and components is None and len(car.component_lengths)>1:
-            main=car.main_component_id
-            if main>=0 and car.component_lengths[main]>=5000.:hit=index.nearest(p,wide,lambda e,q:component(e)==main and available(e,q),cancel,rank=rank,tie=.011 if previous is not None else 0.)
-        if hit is None:hit=index.nearest(p,wide,available,cancel,rank=rank,tie=.011 if previous is not None else 0.)
-        hits=[hit] if hit else []
-    else:
+    if batch:
         hits=[h for h in index.radius(p,wide,cancel) if available(h[0],h[2])]
-        if hits:
-            hit=min(hits,key=lambda h:(-car.component_lengths[component(h[0])],*rank(*h)))
-            competitors=tuple(sorted({component(h[0]) for h in hits}-{component(hit[0])}))
-            if not batch:hits=[hit]
+    else:
+        hit=index.nearest(p,wide,available,cancel,rank=rank,tie=.011 if previous is not None else 0.)
+        hits=[hit] if hit else []
     if not hits:raise SnapError('no_public_vehicle_snap')
     d=max(h[3] for h in hits)
     return Source(p,'car',0.,tuple(Attachment('car',*h,0.) for h in hits),max(radius,d) if last else wide if d>radius else radius,
-                  competitors,d>radius,position_assumption_uncertain=last or bool(excluded) or bool(tried))
+                  recovered=d>radius,position_assumption_uncertain=last or bool(excluded) or bool(tried))
 
 
 def paid_roots(network,guard,p,mode,radius,cancel,*,broad=False,nearest=False):

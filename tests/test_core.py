@@ -64,12 +64,18 @@ def test_taxi_never_assumes_occupied_vehicle():
     assert s.free_radius==0 and all(r.seconds>0 for r in s.roots)
 
 
-def test_strict_car_main_comparison_and_uncharged():
+def test_strict_car_nearest_component_and_uncharged():
     a,b,c,d=xy(0),xy(10),xy(0,40),xy(300,40)
     n=compile_network(osm([a,b,c,d],[((1,2),{}),((3,4),{})]))
     s=src(n,a,'car',10)
-    assert s.roots[0].edge==1 and s.roots[0].seconds==0 and s.recovered
-    assert s.competitor_components
+    assert n.car.edge_way[s.roots[0].edge]==100
+    assert s.roots[0].seconds==0 and not s.recovered
+    assert not s.competitor_components
+    # Two cars on the same small component can meet without any recovery.
+    other=src(n,b,'car',10)
+    assert n.car.edge_way[other.roots[0].edge]==100
+    result=solve(n,(s,other))
+    assert result is not None and distance(result.point,interpolate(a,b,.5))<.001
 
 
 def test_oneway_and_precompiled_no_turn():
