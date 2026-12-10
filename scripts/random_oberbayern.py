@@ -122,7 +122,9 @@ def main():
             if r.get('route_available'):stats['available']+=1
             if r.get('certified'):stats['certified']+=1
             if r.get('position_assumption_uncertain'):stats['uncertain']+=1
-            if r.get('error') or not r.get('route_available') or r.get('audit_errors'):
+            r['map_failure_accepted']=not a.overpass_poly and bench.offline_map_failure(r)
+            if r['map_failure_accepted']:stats['offline_map_unavailable']+=1
+            if r.get('error') or (not r.get('route_available') and not r['map_failure_accepted']) or r.get('audit_errors'):
                 failures.append(dict(case=i,phase=r.get('phase'),reason=r.get('error',r.get('map_reason')),
                                      status=r.get('status'),audit=r.get('audit_errors'),sampling=case['sampling']))
             print('RANDOM_RESULT',json.dumps(dict(case=case,result=r)),flush=True)

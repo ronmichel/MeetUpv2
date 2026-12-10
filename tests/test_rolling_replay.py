@@ -87,3 +87,10 @@ def test_collect_refuses_missing_original_pbf(monkeypatch):
     monkeypatch.setattr(rolling, 'api', api)
     with pytest.raises(RuntimeError, match='original PBF unavailable'):
         rolling.collect('owner/repo')
+
+
+def test_rolling_skips_verified_offline_map_errors_only():
+    c=case(0);d=case(1)
+    log='\n'.join([line(0,'RANDOM_CASE',c),line(1,'RANDOM_RESULT',dict(case=c,result=dict(route_available=False,map_failure_accepted=True))),
+                   line(2,'RANDOM_CASE',d),line(3,'RANDOM_RESULT',dict(case=d,result=dict(route_available=False,map_reason='osm_unavailable')))])
+    assert [row['case'] for _,row in rolling.failed_cases(log)[1]]==[1]
