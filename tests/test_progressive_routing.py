@@ -434,3 +434,23 @@ def test_shared_directed_reach_honors_partial_closure_limit_and_frontier(limit,o
         back=o.directed_reach({('stop',v)},'car',view,reverse=True,limit=64)
         assert not any(('ride',a) in back for a in o.car_out(u))
         assert o.directed_reach({('root',v)},'car',view,limit=64) is not None
+
+
+@pytest.mark.parametrize('open_frontier',[False,True])
+def test_directed_isolation_is_conservative_on_split_oneway(open_frontier):
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.solver import make_overlay,solve
+    from custom_components.meetup.traffic.matching import TrafficCostView,Observation
+    from custom_components.meetup.bounds import OpenIndex
+    from test_core import xy,osm,src
+    from math import inf
+    net=compile_network(osm([xy(0),xy(100),xy(200)],[((1,2),{'oneway':'yes','foot':'no'}),((2,3),{'oneway':'yes','foot':'no'})]))
+    starts=(src(net,xy(0),'car'),src(net,xy(200),'car'))
+    arc=next(iter(net.car.arcs(starts[0].roots[0].edge)))
+    view=TrafficCostView(net.car,{arc:Observation('closed')})
+    views=(view,view);o=make_overlay(net,starts,None,views)
+    frontier=OpenIndex((),tuple(range(len(net.car.osm_id))) if open_frontier else ())
+    assert solve(net,starts,cost_views=views) is None
+    island=o.isolated(starts,views,frontier)
+    assert (island is None)==open_frontier
+    assert o.isolated(starts,(None,None),OpenIndex((),())) is None

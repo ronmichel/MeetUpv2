@@ -121,6 +121,7 @@ class TransferOverlay:
     def directed_reach(self,seeds,mode,view=None,*,reverse=False,egress=False,open_index=None,limit=inf,cancel=None):
         """Unweighted reach on the split solver graph; None means inconclusive."""
         seen=set(seeds);stack=list(seen)
+        opened={k:set(getattr(open_index,k)) for k in ('walk','car')} if open_index is not None else {'walk':set(),'car':set()}
         def add(kind,v):
             state=(kind,v)
             if state not in seen:seen.add(state);stack.append(state)
@@ -135,7 +136,7 @@ class TransferOverlay:
             kind,v=stack.pop()
             if kind=='ride':
                 _,u,n,*_=self.arc(v)
-                if open_index is not None and (u in open_index.car or n in open_index.car):return None
+                if u in opened['car'] or n in opened['car']:return None
                 if reverse:
                     for a in self.reverse_turns(v):drive(a)
                     if mode=='taxi' and self.stop(v):
@@ -147,7 +148,7 @@ class TransferOverlay:
                         if self.stop(a) and isfinite(self.arc_cost(a,view)):add('stop',n)
                         drive(a)
             elif kind in ('root','stop'):
-                if open_index is not None and v in open_index.car:return None
+                if v in opened['car']:return None
                 if reverse:
                     outgoing={a for a in self.car_out(v) if self.stop(a) and isfinite(self.arc_cost(a,view))}
                     for a in self.car_in(v):
@@ -157,13 +158,36 @@ class TransferOverlay:
                     w=self.other('car',v)
                     if w>=0:add('egress',w)
             else:
-                if open_index is not None and v in open_index.walk:return None
+                if v in opened['walk']:return None
                 for z,*_ in self.walk_edges(v,reverse=reverse):add(kind,z)
                 c=self.other('walk',v)
                 if c>=0:
                     if reverse and kind=='egress':add('stop',c)
                     elif not reverse and kind=='access' and mode=='taxi':board(c)
         return seen
+
+    def isolated(self,sources,views,open_index,*,limit=2048,cancel=None,after_failure=False):
+        """Bounded free-meeting isolation; incomplete domains cannot prove disconnection."""
+        domains=[]
+        for i,(src,view) in enumerate(zip(sources,views)):
+            seeds={(('access' if a.graph=='walk' else 'root'),self.node(a)) for a in src.roots}
+            seeds.update(('stop',self.node(a)) for a in src.roots if a.graph=='car')
+            seen=self.directed_reach(seeds,src.mode,view,open_index=open_index,limit=limit,cancel=cancel)
+            if seen is None:continue
+            nodes=set();support=set()
+            for k,v in seen:
+                if k=='ride':
+                    _,u,n,*_=self.arc(v);nodes.update((('car',u),('car',n)))
+                    if self.stop(v):support.update(self.terminal('car',z) for z in (u,n))
+                else:
+                    kind='car' if k in ('root','stop') else 'walk'
+                    nodes.add((kind,v));support.add(self.terminal(kind,v))
+            domains.append((i,nodes,support))
+        # A continuous meeting on any traversed split piece also shares
+        # its endpoint support. The support sets deliberately overestimate.
+        if not domains or not (after_failure or len(domains)>1 and not set.intersection(*(d[2] for d in domains))):return None
+        i,nodes,_=min(domains,key=lambda d:(len(d[1]),d[0]))
+        return i,{(k,v) for k,v in nodes if v<len(self.graph(k).osm_id)},True
 
     def piece_key(self,kind,e,l,r):
         if kind=='car':

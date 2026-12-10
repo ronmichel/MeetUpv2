@@ -371,6 +371,9 @@ class SearchEngine:
             prior=not attempt and sources==initial and after_failure
             if not (prior and known):
                 island=self._isolated_walk(sources,target,coverage,cancel,radius);failed.clear()
+            if island is None and cost_views is not None and target is None:
+                overlay=make_overlay(self.network,sources,target,cost_views)
+                island=overlay.isolated(sources,cost_views,self.open_index,cancel=cancel,after_failure=prior)
             skip=island is not None or prior and (known or not any(s.mode=='car' for s in sources))
             result=None if skip else solve(self.network,sources,target,cancel=cancel,coverage=coverage,cost_views=cost_views,_failed_car=failed)
             if result is not None:break
@@ -528,7 +531,7 @@ class SearchEngine:
         def checkpoint(tr,ss,rr):
             if not _distant_car_walk(tr.nominal,ss,enabled,radius,baseline):on_validated(tr,ss,target,rr)
         def run(ss,base,validated):
-            return evaluate(self.network,ss,target,enabled,self.client,static=base,tolerance=tolerance,session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,on_validated=validated,optimization_remaining=optimization_remaining)
+            return evaluate(self.network,ss,target,enabled,self.client,static=base,tolerance=tolerance,session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,on_validated=validated,optimization_remaining=optimization_remaining,open_index=self.open_index)
         traffic=failed_traffic[1] if reuse_failure else run(sources,result,lambda tr:checkpoint(tr,sources,()))
         if allow_recovery and not reuse_failure and (traffic.nominal is None or _distant_car_walk(traffic.nominal,sources,enabled,radius,baseline) or optimization_remaining()>0 and traffic.reason!='time_limit' and any(f and s.mode=='car' and not r.arcs for f,s,r in zip(enabled,sources,traffic.nominal.routes))):
             accepted=[]
@@ -764,7 +767,7 @@ class _SearchRun:
         e=self.engine;cancel=self.timed_cancel
         closed=frozenset(a for v in self.views if v is not None for a in v.states if not isfinite(v.cost(a)))
         if not (closed and (terminal or self.traffic_missing and self.traffic_expansions>=1 and not (candidates and candidates[0][0]<=1))):return
-        ss,tt,alternative=e._last_resort(self.sources,self.target,self.coverage,cancel,self.radius,deadline=self.connection_deadline,cost_views=self.views,blocked=closed,seed_point=baseline.point,after_failure=True)
+        ss,tt,alternative=e._last_resort(self.sources,self.target,self.coverage,cancel,self.radius,deadline=self.connection_deadline,cost_views=self.views,blocked=closed,seed_point=baseline.point,after_failure=self.traffic.reason=='traffic_no_route')
         if not alternative:return
         # The recovery solve already used the nominal traffic view.
         # Revalidate new arcs on pinned evidence; never use traffic as the static optimistic bound.
