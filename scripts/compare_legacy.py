@@ -466,8 +466,9 @@ def modern(data,people,scenario=None):
                             timing[name]=timing.get(name,0.)+time.perf_counter()-start;phase_name=old
                     return run
                 for owner,name,label in ((search.SearchEngine,'activate','graph_activation'),
-                    (search.SearchEngine,'_acquire','map_acquisition'),(search.SearchEngine,'_static','static_routing'),
-                    (search.SearchEngine,'_last_resort','map_recovery'),(search,'proof','map_proof'),
+                    (search.SearchEngine,'_acquire','map_acquisition'),
+                    (search.SearchEngine,'_route_positions' if hasattr(search.SearchEngine,'_route_positions') else '_static','static_routing'),
+                    (search.SearchEngine,'_route_model' if hasattr(search.SearchEngine,'_route_model') else '_last_resort','map_recovery'),(search,'proof','map_proof'),
                     (search,'evaluate','traffic_routing'),(search,'estimate','sensitivity')):
                     patch.setattr(owner,name,timed(getattr(owner,name),label))
                 flags=tuple(data.get('traffic_flags',tuple(traffic and m in ('car','taxi') for m in modes)))
