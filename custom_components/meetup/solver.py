@@ -706,7 +706,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     if len(views)!=len(sources):raise ValueError('traffic/source dimension')
     incumbent=None;incumbent_overlay=None
     if incumbents and not (fixed and any(s.mode=='car' for s in sources)) and parking_reference is None:
-        if any(s.mode=='taxi' for s in sources):incumbent_overlay=_overlay if _overlay is not None else make_overlay(network,sources,target,views)
+        if any(s.mode=='taxi' for s in sources):incumbent_overlay=_prepared[0] if _prepared is not None else _overlay if _overlay is not None else make_overlay(network,sources,target,views)
         for candidate in incumbents:
             if candidate is None:continue
             priced=reprice_witness(network,sources,target,candidate,views,incumbent_overlay)

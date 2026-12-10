@@ -11,11 +11,11 @@ from .tile_grid import Coverage,SAFETY,R,CAR_CAP,point_tile,tile_bbox,tile_area,
 from .tiles import records_key
 from .csr_graph import compile_network,routing_element,STOP,row
 from .connector import ConnectorGuard
-from .snapping import Attachment,make_source,strict_car,relax_source,last_walk,safe_walk,safe_stops,walking_component,recovery_walk_roots,extend_roots,SnapError
+from .snapping import Attachment,make_source,strict_car,relax_source,last_walk,safe_walk,safe_stops,walking_component,recovery_walk_roots,extend_roots,SnapError,recover_blocked,distant_car_walk
 from .zone_approach import prepare_target
 from .solver import solve,make_overlay
 from .bounds import OpenIndex,proof,outside_for_result,sealed_unreachable,snap_metadata
-from .traffic.scheduler import evaluate,TrafficSession,recover_blocked,verified_route,revalidate_witness,distant_car_walk
+from .traffic.scheduler import evaluate,TrafficSession,verified_route,revalidate_witness
 from .uncertainty import estimate,unavailable,exact_target
 from .traffic.matching import TrafficCostView,Matcher
 from .proximity import classify,nearby_groups

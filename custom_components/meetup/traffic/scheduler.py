@@ -5,9 +5,7 @@ from time import monotonic
 from .matching import Evidence,Matcher,TrafficCostView,raster_candidate
 from ..overpass import FetchDeferred
 from ..solver import solve,continuous_relaxation,make_overlay,route_evidence,reprice_witness
-from ..csr_graph import FWD,GPS,ROADS,STOP
-from ..snapping import Attachment,snap_rank
-from ..tile_grid import project
+from ..csr_graph import ROADS,STOP
 from ..flightlog import active,record,traced
 
 
@@ -44,6 +42,26 @@ class TrafficSession:
         left=min(self.remaining() if self.remaining else inf,remaining() if remaining else inf)
         if left<=0:raise FetchDeferred('time_limit')
         return client.fetch(self.run,kind,key,timeout=min(8.,left),cache_only=cache_only)
+
+    def acquire(self,client,keys,*,cache_only=False,max_requests=20,cancel=None,remaining=None):
+        changed=False;seconds=0.
+        for kind,k in keys:
+            if cancel:cancel()
+            if self.run.get(kind,k) is not None or (kind,k) in self.attempted:continue
+            if self.run.requests>=max_requests:break
+            if kind in self.exhausted:continue
+            self.attempted.add((kind,k));start=monotonic()
+            try:
+                self.fetch(client,kind,k,cache_only=cache_only,remaining=remaining)
+                if self.run.get(kind,k) is None:raise FetchDeferred('no_tile_progress')
+                changed=True
+            except FetchDeferred as exc:
+                self.failure=str(exc)
+                if self.failure=='request_budget':self.exhausted.add(kind)
+                break
+            finally:seconds+=max(0.,monotonic()-start)
+        if changed and self.on_evidence:self.on_evidence()
+        return changed,seconds
 
 
 def verified_route(network,result,nominal,pessimistic):
@@ -276,22 +294,10 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         return weights
     def acquire(needed):
         nonlocal fetch_seconds
-        changed=False
-        for kind,k in sorted(needed,key=lambda k:(needed[k]<=0.,k[1] not in session.preferred,-needed[k],k))[:max(0,max_requests-run.requests)]:
-            if cancel:cancel()
-            try:
-                session.attempted.add((kind,k))
-                start=monotonic()
-                try:session.fetch(client,kind,k,cache_only=cache_only,remaining=optional_remaining if saved and not saved[2] else None)
-                finally:fetch_seconds+=max(0.,monotonic()-start)
-                if run.get(kind,k) is None:raise FetchDeferred('no_tile_progress')
-                changed=True
-            except FetchDeferred as exc:
-                session.failure=str(exc)
-                if session.failure=='request_budget':session.exhausted.add(kind)
-                break
-        if changed and session.on_evidence:session.on_evidence()
-        return changed
+        keys=sorted(needed,key=lambda k:(needed[k]<=0.,k[1] not in session.preferred,-needed[k],k))
+        changed,seconds=session.acquire(client,keys,cache_only=cache_only,max_requests=max_requests,cancel=cancel,
+                                        remaining=optional_remaining if saved and not saved[2] else None)
+        fetch_seconds+=seconds;return changed
     # Acquire the first relevant batch before expensive nominal/proof solves.
     if not session.prefetched and not cache_only and run.requests<max_requests:
         session.prefetched=True
@@ -348,87 +354,3 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         now=monotonic();expired=sum(getattr(t,'expires',inf)<=now for t in run.snapshot.values())
         record('traffic_cache_end',pinned=len(run.snapshot),expired_but_pinned=expired,required=len(required),missing=missing,fetch_seconds=fetch_seconds,requests=run.requests)
     return TrafficResult(nominal,lower,upper,observations,nominal_views,incomplete,reason,run.requests,alternative_gap)
-
-
-def _start_evidence(network,root,matcher,run,probe=None):
-    """Only direct, complete vector evidence can prove a blocked/open start."""
-    c=network.car
-    if root.fraction<=0. or root.fraction>=1.:
-        n=c.edge_u[root.edge] if root.fraction<=0. else c.edge_v[root.edge]
-        departures=tuple((a,0.) for a in c.outgoing(n))
-    else:
-        departures=tuple((a,root.fraction if c.arc_flags[a]&FWD else 1-root.fraction) for a in c.arcs(root.edge))
-    if probe is not None:probe({key for a,_ in departures for key in matcher.tiles(a)})
-    states=[]
-    for a,f in departures:
-        o=matcher.observe(a,run)
-        rate=next((v for l,r,_,v,_ in o.pieces if l<=f<r),o.nominal)
-        if o.state=='closed' or any(r>f and v==inf for _,r,_,v,_ in o.pieces):rate=inf
-        if not o.known or o.state=='raster_green':states.append('unknown')
-        else:states.append('blocked' if rate==inf else 'open')
-    return 'open' if 'open' in states else 'blocked' if states and all(x=='blocked' for x in states) else 'unknown'
-
-
-def distant_car_walk(route,baseline,radius):
-    walked=sum(d for mode,_,_,d,_ in route.steps if mode=='walk')
-    return walked>radius and (not route.arcs or baseline is not None and
-        walked>radius+sum(d for mode,_,_,d,_ in baseline.steps if mode=='walk'))
-
-
-def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,session,client,previous=(),cancel=None,*,cache_only=False,max_requests=20,near_radius=100.,baseline=None,open_index=None):
-    """Try the GPS accuracy domain first, then a wider confirmed-blockage fallback."""
-    matcher=Matcher.shared(network,client);out=list(sources);changed=[]
-    c=network.car
-    if getattr(client,'strategy','vector')=='raster':return tuple(out),()
-    def probe(keys):
-        for k in sorted(keys):
-            if cancel:cancel()
-            if session.run.get('vector',k) is not None or ('vector',k) in session.attempted:continue
-            if session.run.requests>=max_requests or 'vector' in session.exhausted or session.failure and session.failure!='request_budget':return
-            session.attempted.add(('vector',k))
-            try:session.fetch(client,'vector',k,cache_only=cache_only)
-            except FetchDeferred as exc:session.failure=str(exc);return
-            if session.on_evidence:session.on_evidence()
-    stranded=traffic.nominal is None and any(o.state=='closed' or any(n==inf for _,_,_,n,_ in o.pieces) for o in traffic.observations.values())
-    for i,(src,flag,acc) in enumerate(zip(sources,flags,accuracy)):
-        if cancel:cancel()
-        if not flag or src.mode!='car' or recovery<=0:continue
-        route=traffic.nominal.routes[i] if traffic.nominal else None
-        distant=route is None or distant_car_walk(route,baseline.routes[i] if baseline is not None else None,near_radius)
-        if route is not None and not distant and (route.arcs or target is not None):continue
-        radius=min(max(0.,acc or 0.),recovery)
-        if not radius and not distant:continue
-        root=src.roots[0]
-        state=_start_evidence(network,root,matcher,session.run,probe)
-        if active():record('traffic_start_recovery',slot=i,state=state,root_edge=root.edge,root_meters=root.meters,radius=radius)
-        if state=='unknown' or state!='blocked' and not (distant or stranded and radius>0):continue
-        # Probe only after a failed or degraded route. A finite pocket is not
-        # a failure unless the pinned evidence actually cuts its departures.
-        view=TrafficCostView(c,matcher.bulk(session.run,cancel))
-        def pocket(a):
-            o=make_overlay(network,(),target,(view,),extra=(a,))
-            seen=o.directed_reach({('root',o.node(a))},'car',view,open_index=open_index,limit=256,cancel=cancel)
-            if seen is None:return set()
-            boundary={b for k,v in seen for b in (o.turns(v) if k=='ride' else o.car_out(v) if k=='root' else ()) if not isfinite(o.arc_cost(b,view))}
-            goals={o.node(b) for b in target.parking_cuts} if target else set()
-            if not boundary or any(k=='stop' and v in goals for k,v in seen):return set()
-            return {a.edge}|{c.arc_edge[o.arc(v)[0]] for k,v in seen if k=='ride'}
-        dead=pocket(root)
-        if state!='blocked' and not dead:continue
-        wide=max(near_radius+recovery,acc or 0.) if distant else radius
-        prior=previous[i] if previous else None
-        candidates=sorted(network.car_index.radius(src.point,wide,cancel),key=lambda h:(h[3]>radius,snap_rank(h,prior)))
-        for e,f,p,d in candidates:
-            if cancel:cancel()
-            if e==root.edge or e in dead or (i,c.edge_way[e],c.point(c.edge_u[e]),c.point(c.edge_v[e])) in session.tried_starts or not any(c.arc_flags[b]&GPS for b in c.arcs(e)):continue
-            a=Attachment('car',e,f,p,d,0.);before=len(session.run.snapshot)
-            if _start_evidence(network,a,matcher,session.run,probe)!='open':continue
-            if len(session.run.snapshot)!=before:view=TrafficCostView(c,matcher.bulk(session.run,cancel))
-            trapped=pocket(a)
-            if trapped:dead.update(trapped);continue
-            uncertain=d>radius
-            out[i]=replace(src,roots=(a,),free_radius=max(src.free_radius,wide if uncertain else radius),recovered=True,
-                           position_assumption_uncertain=src.position_assumption_uncertain or uncertain)
-            if active():record('traffic_start_recovered',slot=i,edge=e,meters=d,wide=uncertain)
-            changed.append(i);break
-    return tuple(out),tuple(changed)

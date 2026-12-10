@@ -202,7 +202,8 @@ def test_pinned_traffic_closure_reopens_geographic_search(tmp_path,monkeypatch,e
 
 
 def test_confirmed_blocked_start_recovery_respects_accuracy():
-    from custom_components.meetup.traffic.scheduler import TrafficSession,recover_blocked
+    from custom_components.meetup.traffic.scheduler import TrafficSession
+    from custom_components.meetup.snapping import recover_blocked
     a,b,c,d=xy(0),xy(100),xy(0,20),xy(100,20)
     n=compile_network(osm([a,b,c,d],[((1,2),{'oneway':'yes','foot':'no'}),((3,4),{'oneway':'yes'}),((2,4),{'oneway':'yes','foot':'no'})]))
     s=src(n,a,'car',1.)
@@ -767,7 +768,7 @@ def test_validated_checkpoint_precedes_optional_proof_timeout(monkeypatch):
 
 
 def test_partial_closure_after_snap_blocks_departure(monkeypatch):
-    from custom_components.meetup.traffic.scheduler import _start_evidence
+    from custom_components.meetup.snapping import _start_evidence
     from custom_components.meetup.snapping import Attachment
     a,b=xy(0),xy(100)
     n=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
@@ -1300,7 +1301,8 @@ def test_bulk_interior_matches_full_observation_without_tile_enumeration(zoom,mo
 @pytest.mark.parametrize('accuracy',[None,100.])
 def test_recovery_does_not_move_unknown_start_or_short_local_egress(accuracy):
     from types import SimpleNamespace
-    from custom_components.meetup.traffic.scheduler import recover_blocked,TrafficSession
+    from custom_components.meetup.traffic.scheduler import TrafficSession
+    from custom_components.meetup.snapping import recover_blocked
     a,b,c,d=xy(0),xy(200),xy(0,200),xy(200,200)
     n=compile_network(osm([a,b,c,d],[((1,2),{}),((3,4),{}),((2,4),{})]))
     sources=(src(n,a,'car'),);target=prepare_target(n,ConnectorGuard(n),b,1.)
@@ -1424,7 +1426,8 @@ def test_completed_failure_reused_only_for_monotone_unchanged_split_domain(monke
 def test_driven_start_pocket_skips_next_trapped_geometric_candidate(open_frontier):
     from math import isfinite
     from types import SimpleNamespace
-    from custom_components.meetup.traffic.scheduler import recover_blocked,TrafficSession
+    from custom_components.meetup.traffic.scheduler import TrafficSession
+    from custom_components.meetup.snapping import recover_blocked
     from custom_components.meetup.bounds import OpenIndex
     a,b,c,d,e,f,g,h=xy(0),xy(30),xy(300),xy(0,20),xy(30,20),xy(0,60),xy(300,60),xy(300,20)
     n=compile_network(osm([a,b,c,d,e,f,g,h],[((1,2),{'oneway':'yes'}),((2,3),{'oneway':'yes'}),((4,5),{'oneway':'yes'}),((5,8),{'oneway':'yes'}),((6,7),{'oneway':'yes'})]))
