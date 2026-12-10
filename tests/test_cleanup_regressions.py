@@ -1009,3 +1009,24 @@ def test_recovery_roots_survive_clean_append_and_static_optimization(tmp_path):
     # Full recompile invalidates generation-local recovery IDs.
     engine._invalidate_graph_memos();engine.activate()
     assert run._carried_roots()==((),())
+
+
+@pytest.mark.parametrize('delta,replace_current',[
+    (-3e-13,False),(0.,False),(3e-13,False),(-.01,True)])
+def test_restore_saved_does_not_discard_certificate_for_roundoff(delta,replace_current):
+    from types import SimpleNamespace
+    run=search._SearchRun.__new__(search._SearchRun)
+    run.refresh=lambda:None
+    run.enabled=();run.mobile=();run.radius=100.
+    run.sources=();run.target=None;run.traffic=None;run.views=None;run.recovered_traffic=()
+    run.result=SimpleNamespace(seconds=970.1759606666559,routes=())
+    current=run.result
+    run.meta={'within_tolerance':True,'conditional_map_within_tolerance':True}
+    run.retained=False;run.pending=True;run.optional_stop=False;run.reason=None
+    saved=search._Witness(SimpleNamespace(seconds=current.seconds+delta,routes=()),(),None,
+                          search._FALLBACK_META,None,None,(),None,{},None)
+    run.routes={():saved}
+    assert run.restore_saved()
+    assert run.retained is replace_current
+    assert (run.result is saved.result) is replace_current
+    assert run.meta['within_tolerance'] is not replace_current
