@@ -9,7 +9,7 @@ from functools import lru_cache
 from itertools import combinations,chain
 from .tile_grid import Coverage,SAFETY,R,CAR_CAP,point_tile,tile_bbox,tile_area,distance,corridor,strictly_covered,project
 from .tiles import records_key
-from .csr_graph import compile_network,routing_element,GPS,STOP,row
+from .csr_graph import compile_network,routing_element,STOP,row
 from .connector import ConnectorGuard
 from .snapping import Attachment,make_source,strict_car,relax_source,last_walk,safe_walk,safe_stops,walking_component,recovery_walk_roots,extend_roots,SnapError
 from .zone_approach import prepare_target
@@ -65,12 +65,12 @@ def _witness_current(old,network,result,records,compiled):
     return True
 
 
-def _retry_car(network,src,radius,wide,seen,cancel,*,previous=None,last=False,tried=None):
+def _retry_car(network,src,radius,wide,seen,cancel,*,previous=None,last=False,tried=None,allowed=None):
     if wide is None or wide<=0:return src
     if tried is None:tried=set()
     tried.update(a.edge for a in src.roots)
     try:alt=strict_car(network,src.point,radius,wide,cancel=cancel,previous=previous,
-                       excluded=seen,tried=tried,last=last)
+                       excluded=seen,tried=tried,last=last,allowed=allowed)
     except SnapError:return src
     return replace(extend_roots(src,alt.roots),free_radius=max(src.free_radius,alt.free_radius))
 
@@ -354,6 +354,37 @@ class SearchEngine:
         return solve(self.network,sources,target,cancel=cancel,coverage=coverage,cost_views=cost_views,
                      _failed_car=failed if target or any(s.mode=='car' for s in sources) else None,**options),None
 
+    def _recovery_candidates(self,sources,target,coverage,cancel,radius,failed,island,tried,*,stage=None,positions=(),recovery=0.,previous=(),rejected=None,cost_views=None,blocked=()):
+        """Select eligible slots once; local and loaded-map recovery differ only in domains."""
+        last=stage is None;n=self.network;c=n.car;changed=list(sources)
+        for i,src in enumerate(sources):
+            if island is not None and (last or island[2]) and i!=island[0] or target and failed and i not in failed:continue
+            if src.mode=='car':
+                if last:
+                    if island is not None and island[2]:rejected[i].update(a for kind,v in island[1] if kind=='car' for a in c.outgoing(v))
+                    seen=rejected[i]|set(failed.get(i,()))
+                    if cost_views is not None and cost_views[i] is not None:seen.update(a for a in blocked if not isfinite(cost_views[i].cost(a)))
+                    r,wide=src.free_radius,pi*R
+                elif stage in ('gps','car_nearest') and i in failed:
+                    r=radius;seen=failed[i]
+                    wide=positions[i].accuracy if stage=='gps' else max(radius+recovery,coverage.clearance(src.point)-SAFETY) if src.roots[0].meters>radius else radius+recovery
+                else:continue
+                changed[i]=_retry_car(n,src,r,wide,seen,cancel,previous=previous[i] if previous else None,last=last,tried=tried[i])
+            elif last:
+                roots=()
+                if src.mode=='taxi':
+                    taxi_tried={a.edge for a in src.roots if a.graph=='car'}
+                    def allowed(e):return e not in taxi_tried and (not cost_views or cost_views[i] is None or any(c.arc_flags[a]&STOP and isfinite(cost_views[i].cost(a)) for a in c.arcs(e))) and (island is None or all(('car',v) not in island[1] for v in c.endpoints(e)))
+                    if island is not None or not taxi_tried:
+                        roots=safe_stops(n,None,src.point,pi*R,cancel,nearest_only=True,allowed=allowed)
+                excluded={v for kind,v in island[1] if kind=='walk'} if island is not None and island[2] else None
+                a=last_walk(n,src.point,src.roots,cancel,coverage=coverage,excluded=excluded)
+                changed[i]=extend_roots(src,tuple(roots)+((a,) if a is not None else ()))
+            elif stage in ('gps','guarded') or stage=='unguarded' and coverage.clearance(src.point)>max(radius,recovery)+SAFETY:
+                changed[i]=relax_source(n,self.guard,src,radius,recovery,positions[i].accuracy,stage,cancel,
+                                        wide=coverage.clearance(src.point)-SAFETY if stage=='guarded' else 0.)
+        return tuple(changed)
+
     @traced('static_routing',lambda row:route_summary(row[2]))
     def _static(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.,*,last_loaded=False,can_expand=False,allow_recovery=True,carried=()):
         key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous,self.near_groups,tolerance,last_loaded,can_expand,allow_recovery,self.network.max_speed_mps,carried)
@@ -434,26 +465,17 @@ class SearchEngine:
             if all(sources[i].mode=='car' and any(c.arc_v[a] in opened for a in arcs) for i,arcs in failed.items()):
                 row=(sources,target,None);self.static_memo=(key,row,(min(failed),set(),False),None);return row
         # GPS, nearest Car retry, then paid access. Car alternatives are sequential.
-        tried=[set() for _ in sources]
+        tried=[set() for _ in sources];mobile_positions=tuple(positions[i] for i in mobile)
         for stage in ('gps','car_nearest','guarded','unguarded'):
             if result is not None:break
-            changed=list(sources)
-            for i,src in enumerate(sources):
-                if isolated is not None and isolated[2] and i!=isolated[0] or target and failed and i not in failed:continue
-                p=positions[mobile[i]]
-                if src.mode!='car':
-                    if stage in ('gps','guarded') or stage=='unguarded' and coverage.clearance(src.point)>max(radius,recovery)+SAFETY:
-                        changed[i]=relax_source(self.network,self.guard,src,radius,recovery,p.accuracy,stage,cancel,
-                                                wide=coverage.clearance(src.point)-SAFETY if stage=='guarded' else 0.)
-                elif stage in ('gps','car_nearest') and i in failed:
-                    wide=p.accuracy if stage=='gps' else max(radius+recovery,coverage.clearance(src.point)-SAFETY) if src.roots[0].meters>radius else radius+recovery
-                    changed[i]=_retry_car(self.network,src,radius,wide,failed[i],cancel,previous=previous[i] if previous else None,tried=tried[i])
+            changed=self._recovery_candidates(sources,target,coverage,cancel,radius,failed,isolated,tried,
+                                              stage=stage,positions=mobile_positions,recovery=recovery,previous=previous)
             new_target=target
             if target and (stage=='guarded' or stage=='unguarded' and coverage.clearance(target.point)>max(radius,target_recovery)+SAFETY):
                 extra=tuple(a for a in safe_walk(self.network,self.guard if stage=='guarded' else None,target.point,max(radius,target_recovery),cancel) if a not in target.walk)
                 if extra:new_target=replace(target,walk=target.walk+extra,recovered=True,air_fallback=True)
-            if tuple(changed)!=sources or new_target!=target:
-                sources=tuple(changed);target=new_target
+            if changed!=sources or new_target!=target:
+                sources=changed;target=new_target
                 if active():event('recovery_stage',stage=stage,sources=[snap_summary(x) for x in sources],target=snap_summary(target) if target else None)
                 result=route()
         row=(sources,target,result);self.static_memo=(key,row,isolated,solve_key if normal else None);return row
@@ -505,14 +527,11 @@ class SearchEngine:
                             if min(l,r)<f<max(l,r):return True
                 return False
             if any(reaches(a.edge,a.fraction) for a in src.roots):continue
-            tried={a.edge for a in src.roots}
             def accept(e,q):
-                if e in tried or not any(c.arc_flags[a]&GPS for a in c.arcs(e)):return False
                 u,v=c.endpoints(e)
                 f=0. if q==c.point(u) else 1. if q==c.point(v) else project(src.point,c.point(u),c.point(v),length=c.edge_len[e])[0]
                 return reaches(e,f)
-            hit=n.car_index.nearest(src.point,pi*R,accept,cancel)
-            if hit:changed[i]=replace(extend_roots(src,(Attachment('car',*hit,0.),)),free_radius=max(src.free_radius,hit[3]))
+            changed[i]=_retry_car(n,src,src.free_radius,pi*R,(),cancel,last=True,allowed=accept)
         if tuple(changed)!=sources:event('recovery_stage',stage='directed_car')
         return tuple(changed)
 
@@ -539,40 +558,22 @@ class SearchEngine:
             isolated=island[0] if island is not None else None
             if result is not None:break
             if monotonic()>=deadline:return sources,target,None
-            changed=list(sources)
             if not attempt and island is None and cost_views is not None and target is None and any(s.mode=='car' for s in sources):
-                changed=list(self._recover_car_toward(sources,target,cost_views,blocked,failed,seed_point,cancel))
-                if tuple(changed)!=sources:
-                    sources=tuple(changed);continue
-            for i,src in enumerate(sources):
-                if isolated is not None and i!=isolated or target and failed and i not in failed:continue
-                if src.mode=='car':
-                    c=self.network.car
-                    if island is not None and island[2]:rejected[i].update(a for kind,v in island[1] if kind=='car' for a in c.outgoing(v))
-                    exhausted=rejected[i]|set(failed.get(i,()))
-                    if cost_views is not None and cost_views[i] is not None:exhausted.update(a for a in blocked if not isfinite(cost_views[i].cost(a)))
-                    changed[i]=_retry_car(self.network,src,src.free_radius,pi*R,exhausted,cancel,
-                                          last=True,tried=tried[i])
-                else:
-                    roots=()
-                    if src.mode=='taxi':
-                        c=self.network.car;taxi_tried={a.edge for a in src.roots if a.graph=='car'}
-                        def allowed(e):return e not in taxi_tried and (not cost_views or cost_views[i] is None or any(c.arc_flags[a]&STOP and isfinite(cost_views[i].cost(a)) for a in c.arcs(e))) and (island is None or all(('car',v) not in island[1] for v in c.endpoints(e)))
-                        if island is not None or not taxi_tried:
-                            roots=safe_stops(self.network,None,src.point,pi*R,cancel,nearest_only=True,allowed=allowed)
-                    excluded={v for kind,v in island[1] if kind=='walk'} if island is not None and island[2] else None
-                    a=last_walk(self.network,src.point,src.roots,cancel,coverage=coverage,excluded=excluded)
-                    changed[i]=extend_roots(src,tuple(roots)+((a,) if a is not None else ()))
+                changed=self._recover_car_toward(sources,target,cost_views,blocked,failed,seed_point,cancel)
+                if changed!=sources:
+                    sources=changed;continue
+            changed=self._recovery_candidates(sources,target,coverage,cancel,radius,failed,island,tried,
+                                              rejected=rejected,cost_views=cost_views,blocked=blocked)
             new_target=target
             if target and (isolated is None or isolated==len(sources)):
                 a=last_walk(self.network,target.point,target.walk,cancel,reverse=True,coverage=coverage)
                 if a is not None:new_target=replace(target,walk=target.walk+(a,),radius=max(target.radius,a.meters),recovered=True,air_fallback=True)
-            if tuple(changed)==sources and new_target==target:break
+            if changed==sources and new_target==target:break
             # A different participant or target can make a rejected island viable again.
             for i in range(len(sources)):
                 if new_target!=target or any(j!=i and a!=b for j,(a,b) in enumerate(zip(sources,changed))):
                     rejected[i].clear();tried[i].clear()
-            sources=tuple(changed);target=new_target
+            sources=changed;target=new_target
             if active():event('recovery_stage',stage='last_resort',sources=[snap_summary(x) for x in sources],target=snap_summary(target) if target else None)
         else:result=None;attempt=8  # bounded recovery is not an impossibility proof
         row=(sources,target,result);setattr(self,attr,(key,row,attempt==8))

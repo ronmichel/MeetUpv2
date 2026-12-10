@@ -1088,6 +1088,11 @@ def test_car_recovery_replaces_root_in_geometric_order():
     assert second.position_assumption_uncertain and third.position_assumption_uncertain
     assert all(x.roots[0].seconds==0. for x in (original,second,third))
     assert search._retry_car(net,third,5.,105.,set(),None,tried=tried)==third
+    # A directed admissibility filter must still use the same nearest-first,
+    # single-root selection (including public-road eligibility).
+    directed=search._retry_car(net,original,5.,105.,(),None,last=True,
+                               allowed=lambda e,q:net.car.edge_way[e]==102)
+    assert directed.roots==third.roots and directed.position_assumption_uncertain
 
 
 def test_car_recovery_never_reenters_previously_rejected_island(tmp_path):

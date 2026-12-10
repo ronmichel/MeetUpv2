@@ -64,11 +64,12 @@ def snap_rank(hit,previous=None):
     return (round(d,2),distance(q,previous),d,e,f) if previous is not None else (d,e,f)
 
 
-def strict_car(network,p,radius,wide,*,cancel=None,previous=None,excluded=(),tried=(),last=False):
+def strict_car(network,p,radius,wide,*,cancel=None,previous=None,excluded=(),tried=(),last=False,allowed=None):
     car=network.car;index=network.car_index
     def rank(*hit):return snap_rank(hit,previous)
     def available(e,q):
         if car.gps_components[car.edge_u[e]]<0 or e in tried or not any(car.arc_flags[a]&GPS for a in car.arcs(e)):return False
+        if allowed is not None and not allowed(e,q):return False
         if not excluded:return True
         u,v=car.endpoints(e)
         n=u if q==car.point(u) else v if q==car.point(v) else None
