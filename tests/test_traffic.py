@@ -1445,3 +1445,40 @@ def test_driven_start_pocket_skips_next_trapped_geometric_candidate(open_frontie
         assert changed==(0,)
         assert n.car.edge_way[recovered[0].roots[0].edge]==104
         assert recovered[0].roots[0].meters==pytest.approx(60.,abs=.01)
+
+
+
+def test_geometric_escape_does_not_depend_on_eta_and_retries_failed_candidate(monkeypatch):
+    from dataclasses import replace
+    from custom_components.meetup import search
+    from custom_components.meetup.solver import Result,Route
+    from custom_components.meetup.traffic.scheduler import TrafficResult,TrafficSession
+    points=[xy(0,y) for y in (0,20,40)]+[xy(300,y) for y in (0,20,40)]
+    net=compile_network(osm(points,[((1,4),{}),((2,5),{}),((3,6),{})]))
+    original=src(net,points[0],'car')
+    candidates=tuple(replace(original,roots=src(net,p,'car').roots,recovered=True,position_assumption_uncertain=True) for p in points[1:3])
+    engine=search.SearchEngine(None,None,FakeClient());engine.network=net
+    session=TrafficSession(engine.client.begin())
+    def result(seconds,walk=0.):
+        steps=(('car',points[0],points[3],300.,0),)
+        if walk:steps+=(('walk',points[3],points[4],walk,None),)
+        return Result(points[3],(Route(seconds,steps),),0,0,None)
+    static=result(10.);degraded=result(100.,150.);escaped=result(120.)
+    calls=[];published=[]
+    def recover(network,sources,*args,**kwargs):
+        available=[s for s in candidates if (0,net.car.edge_way[s.roots[0].edge],net.car.point(net.car.edge_u[s.roots[0].edge]),net.car.point(net.car.edge_v[s.roots[0].edge])) not in session.tried_starts]
+        return ((available[0],),(0,)) if available else (sources,())
+    def evaluate(network,sources,target,flags,client,*,static,on_validated,**kw):
+        calls.append(sources)
+        nominal=escaped if sources==(candidates[1],) else degraded
+        tr=TrafficResult(nominal,None,None,{},(None,),False,'optimality_unproven',0)
+        on_validated(tr)
+        return tr
+    monkeypatch.setattr(search,'recover_blocked',recover)
+    monkeypatch.setattr(search,'solve',lambda *args,**kw:static)
+    monkeypatch.setattr(search,'evaluate',evaluate)
+    sources,traffic,_,slots=engine._evaluate_and_recover_traffic((original,),None,static,(True,),(10.,),(0,),100.,10.,(),.1,None,session,True,None,lambda:45.,None,lambda tr,ss,tt,rr:published.append(tr.nominal))
+    assert calls==[(original,),(candidates[0],),(candidates[1],)]
+    assert sources==(candidates[1],) and slots==(0,)
+    assert traffic.nominal is escaped and escaped.seconds>degraded.seconds
+    assert published==[escaped]

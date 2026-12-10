@@ -531,36 +531,31 @@ class SearchEngine:
             return evaluate(self.network,ss,target,enabled,self.client,static=base,tolerance=tolerance,session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,on_validated=validated,optimization_remaining=optimization_remaining)
         traffic=failed_traffic[1] if reuse_failure else run(sources,result,lambda tr:checkpoint(tr,sources,()))
         if allow_recovery and not reuse_failure and (traffic.nominal is None or _distant_car_walk(traffic.nominal,sources,enabled,radius,baseline) or optimization_remaining()>0 and traffic.reason!='time_limit' and any(f and s.mode=='car' and not r.arcs for f,s,r in zip(enabled,sources,traffic.nominal.routes))):
-            pinned=frozenset(session.run.snapshot);evidence_count=len(pinned)
-            recovered,changed=recover_blocked(self.network,sources,target,enabled,accuracy,car_recovery,traffic,session,self.client,previous,cancel,cache_only=cache_only,near_radius=radius,baseline=baseline,open_index=self.open_index)
-            # No Cartesian recovery search. Compare the single
-            # candidate against the actual fixed or flexible objective.
-            accepted=[];prior=traffic;prior_count=evidence_count
-            def improves(tr,trial):
-                nonlocal prior,prior_count
-                if tr.nominal is None:return False
-                if prior_count!=len(session.run.snapshot):
-                    prior=revalidate_witness(self.network,sources,target,enabled,traffic,session,self.client,pinned,cancel);prior_count=len(session.run.snapshot)
-                return prior is None or prior.nominal is None or (tr.nominal.seconds<prior.nominal.seconds-1e-8 if target is None else all(tr.nominal.individual_seconds[i]<prior.nominal.individual_seconds[i]-1e-8 for i in trial))
-            # If the joint result is absent, apply all independently
-            # confirmed corrections once. Otherwise try each alone.
-            trials=(changed,) if changed and traffic.nominal is None else tuple((i,) for i in changed)
-            for trial in trials:
-                candidate=tuple(recovered[i] if i in trial else src for i,src in enumerate(sources))
-                alternative=solve(self.network,candidate,target,cancel=cancel,coverage=coverage)
-                if alternative:
-                    def trial_checkpoint(tr):
-                        if improves(tr,trial):checkpoint(tr,candidate,tuple(accepted+[mobile[i] for i in trial]))
-                    retry=run(candidate,alternative,trial_checkpoint)
-                    if improves(retry,trial):
-                        sources,traffic,baseline=candidate,retry,alternative;accepted.extend(mobile[i] for i in trial)
-                        pinned=frozenset(session.run.snapshot);prior_count=evidence_count=len(pinned);prior=traffic
-                        continue
-                c=self.network.car
-                session.tried_starts.update((i,c.edge_way[e],c.point(c.edge_u[e]),c.point(c.edge_v[e])) for i in trial for a in candidate[i].roots if a.graph=='car' for e in (a.edge,))
-            if len(session.run.snapshot)!=evidence_count:
-                traffic=run(sources,baseline,lambda tr:checkpoint(tr,sources,tuple(accepted)))
-            recovered_traffic=tuple(accepted)
+            accepted=[]
+            for _ in range(4):
+                evidence_count=len(session.run.snapshot);rejected=False
+                recovered,changed=recover_blocked(self.network,sources,target,enabled,accuracy,car_recovery,traffic,session,self.client,previous,cancel,cache_only=cache_only,near_radius=radius,baseline=baseline,open_index=self.open_index)
+                # With no route, test the independent corrections together.
+                # Otherwise preserve healthy slots and correct one at a time.
+                for trial in ((changed,) if changed and traffic.nominal is None else tuple((i,) for i in changed)):
+                    candidate=tuple(recovered[i] if i in trial else src for i,src in enumerate(sources))
+                    alternative=solve(self.network,candidate,target,cancel=cancel,coverage=coverage)
+                    if alternative:
+                        def escapes(tr):
+                            return tr.nominal is not None and (traffic.nominal is None or all(
+                                not distant_car_walk(tr.nominal.routes[i],baseline.routes[i],radius) for i in trial))
+                        def trial_checkpoint(tr):
+                            if escapes(tr):on_validated(tr,candidate,target,tuple(dict.fromkeys(accepted+[mobile[i] for i in trial])))
+                        retry=run(candidate,alternative,trial_checkpoint)
+                        if escapes(retry):
+                            sources,traffic,baseline=candidate,retry,alternative;accepted.extend(mobile[i] for i in trial)
+                            evidence_count=len(session.run.snapshot);continue
+                    c=self.network.car;rejected=True
+                    session.tried_starts.update((i,c.edge_way[e],c.point(c.edge_u[e]),c.point(c.edge_v[e])) for i in trial for a in candidate[i].roots if a.graph=='car' for e in (a.edge,))
+                if len(session.run.snapshot)!=evidence_count:
+                    traffic=run(sources,baseline,lambda tr:checkpoint(tr,sources,tuple(dict.fromkeys(accepted))))
+                if not rejected:break
+            recovered_traffic=tuple(dict.fromkeys(accepted))
         return sources,traffic,baseline,recovered_traffic
 
     def calculate(self,positions,flags,*,radius=100.,car_recovery=500.,target_recovery=500.,max_area=600.,tolerance=10.,cache_only=False,cancel=None,max_extensions=36,source_ids=(),traffic_cache_only=None,max_driving_speed=160.,on_progress=None):
