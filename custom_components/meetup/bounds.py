@@ -144,8 +144,6 @@ def snap_covered(network,index,sources,target,coverage,radii):
     recovered_walk=[a for s in sources if s.recovered and s.mode=='walking' for a in s.roots[:-1]]
     if any(not walking_component(network,a,coverage,directed=True)[0] for a in recovered_walk):return False
     if target is not None and any(not walking_component(network,a,coverage,directed=True,reverse=True)[0] for a in target.walk[:-1]):return False
-    competing={c for s in sources for c in s.competitor_components}
-    if any(network.car.gps_components[n] in competing for n in index.car):return False
     return True
 
 
