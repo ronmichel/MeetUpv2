@@ -2,6 +2,9 @@ name: Extended ten paired Oberbayern divergences
 on:
   push:
     branches: ['diagnostic/extended-ten-paired-regressions']
+concurrency:
+  group: extended-ten-paired-regressions
+  cancel-in-progress: true
 permissions:
   contents: read
   actions: read
