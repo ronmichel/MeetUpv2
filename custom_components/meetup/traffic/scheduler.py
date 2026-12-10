@@ -88,7 +88,7 @@ def revalidate_witness(network,sources,target,flags,traffic,session,client,snaps
 
 
 @traced('traffic_eval',lambda r:dict(lower=r.lower.seconds if r.lower else None,nominal=r.nominal.seconds if r.nominal else None,upper=r.upper.seconds if r.upper else None,observed_arcs=len(r.observations),reason=r.reason,incomplete=r.incomplete,requests=r.requests))
-def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_only=False,cancel=None,max_requests=20,session=None,coverage=None,on_validated=None,optimization_remaining=None,open_index=None,incumbent=None):
+def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cache_only=False,cancel=None,max_requests=20,session=None,coverage=None,on_validated=None,optimization_remaining=None,open_index=None,incumbent=None):
     if len(flags)!=len(sources):raise ValueError('traffic/source dimension')
     session=session or TrafficSession(client.begin());run=session.run
     fetch_seconds=0.
@@ -106,7 +106,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
     def same_costs(a,b):
         return next((x.costs==y.costs and x.pieces==y.pieces for x,y in zip(a,b) if x is not None),True)
     strict_fixed=target is not None and not target.meeting_only and any(s.mode=='car' for s in sources)
-    static_arcs={a for f,r in zip(flags,static.routes) if f for a in r.arcs}
+    static_arcs={a for f,r in zip(flags,static.routes if static is not None else ()) if f for a in r.arcs}
     def evidence(src,route):return route_evidence(network,target,src,route)
     def arcs_of(*results):
         return {a for result in results if result for f,src,r in zip(flags,sources,result.routes) if f for a in evidence(src,r)}
@@ -139,6 +139,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
     def finite_domain(v):
         return all(isfinite(v.costs[a]) for a in v.states) and all(isfinite(rate) for rows in v.pieces.values() for _,_,rate in rows)
     def static_usable(vs):
+        if static is None:return False
         v=next((v for v in vs if v is not None),None)
         if v is None:return True
         if v.kind=='upper' and (zero_stop(static) or any(f and r.arcs and not network.car.arc_flags[r.arcs[-1]]&STOP for f,r in zip(flags,static.routes))):return False
@@ -216,11 +217,11 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
             same=lv is nv
             # When costs only increase, a static lower remains valid. Strict
             # Car parking selection additionally requires an unchanged domain.
-            monotone=static.group_lower is None
+            monotone=static is not None and static.group_lower is None
             if strict_fixed:
                 monotone=monotone and all(v is None or finite_domain(v) for v in nv)
             nom=static if static_usable(nv) else route(nv,group_tolerance=0. if same and not monotone else tolerance)
-            lo=nom if same and nom is not None and nom.group_lower is None else static if not same and static.group_lower is None and static_usable(lv) else None
+            lo=nom if same and nom is not None and nom.group_lower is None else static if not same and monotone and static_usable(lv) else None
             if strategy=='vector':break
             unseen={a for a in arcs_of(nom) if observations.get(a) is None}
             if not unseen:break
