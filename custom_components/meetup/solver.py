@@ -361,12 +361,12 @@ def fixed_potential(overlay,target,speed,*,limit=250000,cancel=None,allow_car=Tr
     return get
 
 
-def make_overlay(network,sources,target,views):
+def make_overlay(network,sources,target,views,*,extra=()):
     # Split once at the union of traffic interval boundaries for all sources.
     boundaries=defaultdict(list)
     for view in {id(v):v for v in views if v is not None}.values():
         for a,pieces in view.pieces.items():boundaries[a].extend(pieces)
-    attachments=tuple(a for s in sources for a in s.roots)+(target.attachments if target else ())
+    attachments=tuple(a for s in sources for a in s.roots)+(target.attachments if target else ())+tuple(extra)
     if target is not None:
         key=(tuple(sorted({(a.graph,a.edge,a.fraction) for a in attachments})),tuple(sorted((a,tuple(sorted({f for l,r,_ in pieces for f in (l,r)}))) for a,pieces in boundaries.items())))
         cached=getattr(network,'_fixed_overlay',None)
