@@ -537,16 +537,16 @@ class SearchEngine:
             except SnapError:pass
         return result,traffic,held
 
-    def _evaluate_and_recover_traffic(self,sources,target,result,enabled,accuracy,mobile,car_recovery,radius,previous,tolerance,coverage,session,cache_only,cancel,expansion_deadline,failed_traffic,on_validated,*,allow_recovery=True):
+    def _evaluate_and_recover_traffic(self,sources,target,result,enabled,accuracy,mobile,car_recovery,radius,previous,tolerance,coverage,session,cache_only,cancel,optimization_remaining,failed_traffic,on_validated,*,allow_recovery=True):
         baseline=result;recovered_traffic=()
         failure_key=(self.key,sources,target,frozenset(session.run.snapshot))
         reuse_failure=failed_traffic is not None and failed_traffic[0]==failure_key
         def checkpoint(tr,ss,rr):
             if not _distant_car_walk(tr.nominal,ss,enabled,radius):on_validated(tr,ss,target,rr)
         def run(ss,base,validated):
-            return evaluate(self.network,ss,target,enabled,self.client,static=base,tolerance=tolerance,session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,on_validated=validated,optimization_remaining=lambda:expansion_deadline-monotonic())
+            return evaluate(self.network,ss,target,enabled,self.client,static=base,tolerance=tolerance,session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,on_validated=validated,optimization_remaining=optimization_remaining)
         traffic=failed_traffic[1] if reuse_failure else run(sources,result,lambda tr:checkpoint(tr,sources,()))
-        if allow_recovery and not reuse_failure and (traffic.nominal is None or _distant_car_walk(traffic.nominal,sources,enabled,radius) or monotonic()<expansion_deadline and traffic.reason!='time_limit' and any(f and s.mode=='car' and not r.arcs for f,s,r in zip(enabled,sources,traffic.nominal.routes))):
+        if allow_recovery and not reuse_failure and (traffic.nominal is None or _distant_car_walk(traffic.nominal,sources,enabled,radius) or optimization_remaining()>0 and traffic.reason!='time_limit' and any(f and s.mode=='car' and not r.arcs for f,s,r in zip(enabled,sources,traffic.nominal.routes))):
             pinned=frozenset(session.run.snapshot);evidence_count=len(pinned)
             recovered,changed=recover_blocked(self.network,sources,target,enabled,accuracy,car_recovery,traffic,session,self.client,previous,cancel,cache_only=cache_only,near_radius=radius)
             # No Cartesian recovery search. Compare the single
@@ -608,7 +608,7 @@ class _SearchRun:
         self.tolerance=tolerance;self.cache_only=cache_only;self.external_cancel=cancel;self.max_extensions=max_extensions
         self.car_cap=car_cap;self.traffic_only=traffic_only;self.on_progress=on_progress
         started=monotonic()
-        self.expansion_deadline=inf if cache_only else started+45
+        self.expansion_deadline=inf
         self.connection_deadline=started+180
         self.seeds={point_tile(p.point) for p in positions}
         self.max_area=max(max_area,sum(map(tile_area,self.seeds)));self.connection_area=max(4096.,self.max_area)
@@ -617,7 +617,7 @@ class _SearchRun:
         self.routes={};self.progress=None;self.connected=False;self.carried_recovery=None
 
     def hard_deadline(self):
-        return self.expansion_deadline if self.connected and not self.cache_only else self.connection_deadline
+        return min(self.expansion_deadline,self.connection_deadline+45) if self.connected and not self.cache_only else self.connection_deadline
 
     def timed_cancel(self):
         if self.external_cancel:self.external_cancel()
@@ -628,9 +628,6 @@ class _SearchRun:
         self.unavailable_tiles.update(k for k in keys if k not in self.engine.records)
         self.reason=_prefer(self.reason,error);self.blocked=self.blocked or error in _HARD_ERRORS
         return loaded,error
-
-    def _traffic_pending(self,tr):
-        return tr and tr.incomplete and self.session and not self.traffic_only and not self.session.failure
 
     def rank_result(self,r,tr,ss,tt,rr):
         # A confirmed-closure correction may beat the fallback despite uncertain GPS.
@@ -660,6 +657,7 @@ class _SearchRun:
                 if updated is None:continue
                 key=self.rank(updated)[:2];other=self.routes.get(key)
                 if other is None or self.rank(updated)<self.rank(other):self.routes[key]=updated
+            if not self.routes:self.connected=False
         if self.progress is not None:
             if published is not None:published=self.current(published,snapshot)
             if published is None:
@@ -672,8 +670,10 @@ class _SearchRun:
         snapshot=self.refresh();e=self.engine
         w=_Witness(result,sources,target,dict(meta),traffic,views,recovered,e.network,e._compiled_records,snapshot)
         quality=self.rank(w)[:2];best=self.routes.get(quality)
-        if not self.connected:mark_route(result,tiles=len(e.records))
-        if not self._traffic_pending(traffic):self.connected=True
+        if not self.connected:
+            mark_route(result,tiles=len(e.records))
+            if not self.cache_only and self.expansion_deadline==inf:self.expansion_deadline=monotonic()+45
+        self.connected=True
         if best is None or self.rank(w)<=self.rank(best):self.routes[quality]=w
         self.publish_preview(snapshot)
 
@@ -686,7 +686,6 @@ class _SearchRun:
     def publish_preview(self,snapshot):
         if self.on_progress is None:return
         w=min(self.routes.values(),key=self.rank);tr=w.traffic;e=self.engine
-        if self._traffic_pending(tr):return
         now=monotonic();quality=self.rank(w)
         # New evidence can reprice/invalidate a preview. Never advertise an unfinished proof.
         if self.progress is None or now-self.progress[0]>=1. and (quality<self.progress[1] or snapshot!=self.progress[2]):
@@ -762,8 +761,8 @@ class _SearchRun:
                 x=routing_element(x);identity=(x['type'],x['id']);prior=seen.setdefault(identity,(k,x))
                 if prior[1]!=x:conflicts.update((prior[0],k))
         for k in sorted(conflicts)[:self.repair_budget]:
-            if monotonic()>=self.expansion_deadline:break
-            self.repair_budget-=1;r=e.provider.repair(k,cache_only=self.cache_only,cancel=self.timed_cancel,deadline=self.expansion_deadline)
+            if monotonic()>=self.hard_deadline():break
+            self.repair_budget-=1;r=e.provider.repair(k,cache_only=self.cache_only,cancel=self.timed_cancel,deadline=self.hard_deadline())
             if r is not None:e.records[k]=r
         e.activate(self.timed_cancel,profile=self.profile,max_speed_mps=self.car_cap)
 
@@ -1009,7 +1008,7 @@ class _SearchRun:
                         self.fallback_snap=True;self.reason=None;continue
                 if terminal and self.result is None and self.sources and not self.connected:self.recover_last()
                 if self.session is not None and self.result and (not mandatory or terminal or not self.routes or self.traffic_missing):
-                    self.sources,self.traffic,baseline,self.recovered_traffic=e._evaluate_and_recover_traffic(self.sources,self.target,self.result,self.enabled,tuple(self.positions[i].accuracy for i in self.mobile),self.mobile,self.car_recovery,self.radius,self.previous,self.tolerance,self.coverage,self.session,self.traffic_only,cancel,self.expansion_deadline,self.failed_traffic,lambda tr,ss,tt,rr:self.checkpoint(tr,ss,tt,tuple(sorted(set(rr)|set(carried_slots)))),allow_recovery=not self.blocked)
+                    self.sources,self.traffic,baseline,self.recovered_traffic=e._evaluate_and_recover_traffic(self.sources,self.target,self.result,self.enabled,tuple(self.positions[i].accuracy for i in self.mobile),self.mobile,self.car_recovery,self.radius,self.previous,self.tolerance,self.coverage,self.session,self.traffic_only,cancel,lambda:self.expansion_deadline-monotonic(),self.failed_traffic,lambda tr,ss,tt,rr:self.checkpoint(tr,ss,tt,tuple(sorted(set(rr)|set(carried_slots)))),allow_recovery=not self.blocked)
                     self.result=self.traffic.nominal;self.views=self.traffic.nominal_views
                     self.recovered_traffic=tuple(sorted(set(self.recovered_traffic)|set(carried_slots)))
                     if self.result is None:

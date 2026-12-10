@@ -166,13 +166,13 @@ def test_map_deadline_preserves_completed_route(tmp_path,monkeypatch):
     a=destination(center,270.,100.);b=destination(center,90.,100.)
     engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
     engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{})])),time.time(),'test')
-    actual=search.proof
+    actual=search.proof;clock=[0.]
     def proof(*args,**kwargs):
         meta=actual(*args,**kwargs);meta.update(conditional_map_within_tolerance=False,within_tolerance=False)
+        clock[0]=46.
         return meta
     monkeypatch.setattr(search,'proof',proof)
-    clock=iter((0.,46.))
-    monkeypatch.setattr(search,'monotonic',lambda:next(clock,46.))
+    monkeypatch.setattr(search,'monotonic',lambda:clock[0])
     out=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),(False,False),
                          radius=10.,cache_only=False,max_area=1500.)
     assert out['route_available'] and not out['within_tolerance'] and out['map_reason']=='map_time_limit',out
@@ -529,15 +529,21 @@ def test_last_resort_deadline_does_not_cache_incomplete_search(tmp_path,monkeypa
     assert engine.resort_memo is None
 
 
-def test_cancel_deadline_keeps_witness(tmp_path,monkeypatch):
+@pytest.mark.parametrize('connection_seconds',[0.,51.,179.])
+def test_cancel_deadline_keeps_witness(tmp_path,monkeypatch,connection_seconds):
     key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
     a=destination(center,270.,100.);b=destination(center,90.,100.)
     engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
     engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{})])),time.time(),'test')
     clock=[0.]
     monkeypatch.setattr(search,'monotonic',lambda:clock[0])
+    static=engine._static
+    def delayed(*args,**kwargs):
+        row=static(*args,**kwargs);clock[0]=connection_seconds;return row
+    monkeypatch.setattr(engine,'_static',delayed)
     def proof(*args,**kw):
-        clock[0]=46.;args[-1]()
+        clock[0]=connection_seconds+44.;args[-1]()
+        clock[0]=connection_seconds+46.;args[-1]()
         pytest.fail('deadline must interrupt proof')
     monkeypatch.setattr(search,'proof',proof)
     out=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),(False,False),radius=10.)
