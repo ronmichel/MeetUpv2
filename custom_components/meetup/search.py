@@ -607,7 +607,7 @@ class SearchEngine:
         focused=island is not None and not island[2]
         if focused:
             i=island[0];frontier_sources,frontier_target=(sources[i:i+1],None) if i<len(sources) else ((),target)
-        components=set() if focused else {c for s in frontier_sources for c in s.competitor_components}
+        components=set()
         component_tiles={point_tile(p) for p in meta.get('target_frontier',())}
         def add_points(points):
             if focused:

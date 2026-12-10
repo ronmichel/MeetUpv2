@@ -1538,3 +1538,32 @@ def test_after_failure_uses_smallest_sealed_hypothesis_only(monkeypatch):
     assert island is not None and island[0]==1 and island[2]
     engine.open_index=search.OpenIndex(tuple(range(len(net.walk.osm_id))),())
     assert engine._isolated_walk(starts,None,coverage,None,1.,cost_views=(None,None),after_failure=True) is None
+
+
+def test_car_only_reach_distinguishes_partial_closure_and_fixed_egress():
+    from custom_components.meetup import search
+    from custom_components.meetup.solver import make_overlay
+    from custom_components.meetup.tile_grid import Coverage,point_tile,tile_bbox,destination,interpolate
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a,b,c,d=(destination(center,90.,m) for m in (0.,100.,200.,300.))
+    net=compile_network(osm([a,b,c,d],[((1,2,3,4),{'oneway':'yes'})]))
+    engine=search.SearchEngine(None,None);engine.network=net
+    coverage=Coverage(frozenset({key}));engine.open_index=search.OpenIndex.build(net,coverage)
+    starts=(src(net,interpolate(b,c,.2),'car',1.),src(net,interpolate(b,c,.8),'car',1.))
+    assert starts[0].roots[0].edge==starts[1].roots[0].edge
+    arc=next(iter(net.car.arcs(starts[0].roots[0].edge)))
+    view=TrafficCostView(net.car,{arc:Observation('vector',1.,1.,1.,((.4,.6,inf,inf,inf),))})
+    goal=prepare_target(net,ConnectorGuard(net),d,1.)
+    overlay=make_overlay(net,starts,goal,(view,view))
+    def reach(source,**kwargs):
+        return engine._directed_reach(overlay,source,coverage,1.,view=view,**kwargs)
+    end=('car',net.car.osm_id.index(4))
+    left,right=reach(starts[0]),reach(starts[1])
+    assert left is not None and right is not None
+    assert end not in left[0] and end in right[0]
+    # The fixed-target model can legitimately walk beyond a driving pocket.
+    full=reach(starts[0],target=goal)
+    assert full is not None and ('walk',net.walk.osm_id.index(4)) in full[0]
+    assert reach(starts[0],limit=1) is None
+    engine.open_index=search.OpenIndex((),(end[1],))
+    assert reach(starts[0]) is not None and reach(starts[1]) is None
