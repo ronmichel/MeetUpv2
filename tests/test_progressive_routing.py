@@ -84,7 +84,7 @@ def test_reverse_recovery_does_not_move_reachable_car(kind):
     view=TrafficCostView(n.car)
     views=(view,view)+( (None,) if kind=='mixed' else () )
     target=prepare_target(n,ConnectorGuard(n),xy(900),10.) if kind=='fixed' else None
-    changed=engine._recover_car_toward(sources,target,views,frozenset(),{},xy(500),None)
+    changed=engine._directed_entries(sources,target,views,{},xy(500),None)
     assert changed[0] is healthy
     assert len(changed[1].roots)==1 and changed[1].roots!=isolated.roots
     assert changed[1].roots[0].seconds==0.
@@ -253,11 +253,11 @@ def test_static_success_reused_across_recovery_flags(monkeypatch):
     coverage=Coverage(frozenset(point_tile(p) for p in (a,b)));engine.open_index=OpenIndex.build(n,coverage)
     positions=(Position(a,'walking',1.4,5.),Position(b,'walking',1.4,5.))
     args=(positions,(0,1),None,10.,500.,500.,coverage,None)
-    first=engine._static(*args,can_expand=True)
+    first=engine._route_positions(*args,can_expand=True)
     assert first[2] is not None
     def forbidden(*args,**kwargs):raise AssertionError('identical prepared sources must reuse static solve')
     monkeypatch.setattr(search,'solve',forbidden)
-    second=engine._static(*args,previous=tuple(s.roots[0].point for s in first[0]),can_expand=False)
+    second=engine._route_positions(*args,previous=tuple(s.roots[0].point for s in first[0]),can_expand=False)
     assert second[2] is first[2]
 
 
@@ -373,7 +373,7 @@ def test_directed_recovery_respects_individual_views_and_partial_closure():
     clear=TrafficCostView(net.car)
     sources=(left,right,left,left);views=(closed,closed,None,clear)
     engine=SearchEngine(None,None);engine.network=net
-    changed=engine._recover_car_toward(sources,None,views,frozenset({arc}),{},xy(250),None)
+    changed=engine._directed_entries(sources,None,views,{},xy(250),None)
     assert changed[0]!=left and changed[0].position_assumption_uncertain
     assert changed[1] is right and changed[2] is left and changed[3] is left
     assert len(changed[0].roots)==1

@@ -840,13 +840,10 @@ def test_traffic_last_resort_reuses_failed_component_recovery(tmp_path,monkeypat
     def counted(*a,**kw):
         calls.append(1);return original(*a,**kw)
     monkeypatch.setattr(search,'solve',counted)
-    recovered,target,result=engine._last_resort(*args,cost_views=(view,view),blocked=closed,seed_point=points[-1])
+    (recovered,target,result),_=engine._route_model(*args,cost_views=(view,view),seed_point=points[-1],after_failure=True)
     assert result and any(s.position_assumption_uncertain for s in recovered)
     assert all(not closed.intersection(r.arcs) for r in result.routes)
     assert len(calls)<=2
-    count=len(calls)
-    assert engine._last_resort(*args,cost_views=(view,view),blocked=closed,seed_point=points[-1])[2] is result
-    assert len(calls)==count
 
 
 def test_fetch_uses_only_remaining_global_deadline(monkeypatch):
@@ -1269,12 +1266,12 @@ def test_long_zero_drive_fallback_recovers_outside_gps_radius(tmp_path,accuracy,
     positions=(Position(a,'car',1.4,accuracy),Position(d,'stationary',1.4,0.,True))
     from custom_components.meetup import search
     clock=[100.];monkeypatch.setattr(search,'monotonic',lambda:clock[0])
-    original=engine._static
+    original=engine._route_positions
     def delayed(*args,**kwargs):
         row=original(*args,**kwargs)
         if late:clock[0]=151.
         return row
-    monkeypatch.setattr(engine,'_static',delayed)
+    monkeypatch.setattr(engine,'_route_positions',delayed)
     previews=[]
     result=engine.calculate(positions,[True,False],radius=100.,car_recovery=500.,max_extensions=0,on_progress=previews.append)
     assert all(p['route_available'] and p['travel_seconds']<300. for p in previews),previews

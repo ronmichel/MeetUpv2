@@ -343,11 +343,11 @@ def test_optional_growth_cannot_discard_valid_current_route(tmp_path,monkeypatch
     a=destination(center,270.,100.);b=destination(center,90.,100.)
     engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
     engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{})])),time.time(),'test')
-    original=engine._static
+    original=engine._route_positions
     def static(*args,**kwargs):
         src,target,r=original(*args,**kwargs)
         return src,target,r if len(engine.records)==1 else None
-    monkeypatch.setattr(engine,'_static',static)
+    monkeypatch.setattr(engine,'_route_positions',static)
     # Exercise witness restoration, not the independent sealed-graph recovery.
     monkeypatch.setattr(search,'sealed_unreachable',lambda *args,**kw:False)
     frontier=search.Coverage.frontier
@@ -504,7 +504,7 @@ def test_connection_and_refresh_share_finite_deadline(tmp_path,monkeypatch):
     engine.records[key]=TileRecord(key,(),time.time(),'test')
     clock=[10.];calls=[]
     monkeypatch.setattr(search,'monotonic',lambda:clock[0])
-    monkeypatch.setattr(engine,'_static',lambda *args,**kw:((),None,None))
+    monkeypatch.setattr(engine,'_route_positions',lambda *args,**kw:((),None,None))
     def acquire(keys,**kwargs):
         calls.append(kwargs['deadline'])
         if len(calls)==1:return 0,None
@@ -525,8 +525,8 @@ def test_last_resort_deadline_does_not_cache_incomplete_search(tmp_path,monkeypa
     monkeypatch.setattr(search,'monotonic',lambda:181.)
     def unexpected(*args,**kw):pytest.fail('expired recovery must not start another solve')
     monkeypatch.setattr(search,'solve',unexpected)
-    assert engine._last_resort((),None,coverage,None,100.,deadline=180.)==((),None,None)
-    assert engine.resort_memo is None
+    assert engine._route_model((),None,coverage,None,100.,deadline=180.)[0]==((),None,None)
+    assert engine.static_memo is None
 
 
 @pytest.mark.parametrize('connection_seconds',[0.,51.,179.])
@@ -537,10 +537,10 @@ def test_cancel_deadline_keeps_witness(tmp_path,monkeypatch,connection_seconds):
     engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{})])),time.time(),'test')
     clock=[0.]
     monkeypatch.setattr(search,'monotonic',lambda:clock[0])
-    static=engine._static
+    static=engine._route_positions
     def delayed(*args,**kwargs):
         row=static(*args,**kwargs);clock[0]=connection_seconds;return row
-    monkeypatch.setattr(engine,'_static',delayed)
+    monkeypatch.setattr(engine,'_route_positions',delayed)
     def proof(*args,**kw):
         clock[0]=connection_seconds+44.;args[-1]()
         clock[0]=connection_seconds+46.;args[-1]()
@@ -574,7 +574,7 @@ def test_connection_corridor_uses_local_pbf_budget(tmp_path,monkeypatch,pbf):
     monkeypatch.setattr(engine.provider,'current',lambda record:True)
     static_calls=[]
     def no_route(*args,**kw):static_calls.append(True);return (),None,None
-    monkeypatch.setattr(engine,'_static',no_route)
+    monkeypatch.setattr(engine,'_route_positions',no_route)
     calls=[];original=search.corridor
     def corridor(points,limit=24):
         calls.append(limit);return original(points,limit=limit)
@@ -599,23 +599,23 @@ def test_traffic_recovery_proof_uses_recovered_source_domain(tmp_path,monkeypatc
     a=destination(center,270.,100.);b=destination(center,90.,100.)
     engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path),FakeClient())
     engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{'maxspeed':'36'})])),time.time(),'test')
-    actual=engine._static
+    actual=engine._route_positions
     recovered=[]
     def static(*args,**kw):
         src,target,r=actual(*args,**kw)
         assert r is not None
         recovered[:]=[(tuple(replace(x,free_radius=900.,position_assumption_uncertain=True) for x in src),target,r)]
         return src,target,None
-    monkeypatch.setattr(engine,'_static',static)
+    monkeypatch.setattr(engine,'_route_positions',static)
     monkeypatch.setattr(engine,'_isolated_walk',lambda *args,**kw:None)
     # Force the early island recovery only in calculate, not inside _static.
-    original=engine._static
+    original=engine._route_positions
     def isolated_static(*args,**kw):
         row=original(*args,**kw)
         monkeypatch.setattr(engine,'_isolated_walk',lambda *args,**kw:(0,set(),True))
         return row
-    monkeypatch.setattr(engine,'_static',isolated_static)
-    monkeypatch.setattr(engine,'_last_resort',lambda *args,**kw:recovered[0])
+    monkeypatch.setattr(engine,'_route_positions',isolated_static)
+    monkeypatch.setattr(engine,'_route_model',lambda *args,**kw:(recovered[0],(None,{},[])))
     calls=[];actual_proof=search.proof
     def proof(net,index,sources,target,result,coverage,domains,*args,**kw):
         calls.append((sources,domains))
@@ -682,10 +682,10 @@ def test_connection_after_45_seconds_still_fetches_traffic(tmp_path,monkeypatch)
     engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path),client)
     engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})])),time.time(),'test')
     clock=[100.];monkeypatch.setattr(search,'monotonic',lambda:clock[0])
-    original=engine._static
+    original=engine._route_positions
     def slow(*args,**kwargs):
         result=original(*args,**kwargs);clock[0]=151.;return result
-    monkeypatch.setattr(engine,'_static',slow)
+    monkeypatch.setattr(engine,'_route_positions',slow)
     previews=[]
     out=engine.calculate((Position(a,'car',1.4,0.),Position(b,'stationary',1.4,0.)),(True,False),radius=10.,max_extensions=0,on_progress=previews.append)
     assert out['route_available'] and out['travel_seconds']==pytest.approx(40.,abs=.001),out
@@ -742,11 +742,11 @@ def test_directed_car_failure_defers_only_reachable_frontier(tmp_path,monkeypatc
     monkeypatch.setattr(search,'solve',failed)
     monkeypatch.setattr(search,'_retry_car',retry)
     positions=tuple(Position(p,'car',1.4,12.) for p in (points[0],points[-1]))
-    engine._static(positions,(0,1),None,10.,500.,500.,coverage,None,can_expand=True)
+    engine._route_positions(positions,(0,1),None,10.,500.,500.,coverage,None,can_expand=True)
     assert bool(calls)!=open_boundary
     if open_boundary:
         assert engine.static_memo[2][2] is False
-        engine._static(positions,(0,1),None,10.,500.,500.,coverage,None,can_expand=False)
+        engine._route_positions(positions,(0,1),None,10.,500.,500.,coverage,None,can_expand=False)
         assert calls
 
 
@@ -785,10 +785,10 @@ def test_fixed_traffic_reverse_recovery_precedes_weighted_solve(tmp_path,monkeyp
     def counted(*args,**kw):
         calls.append('solve')
         return original(*args,**kw)
-    monkeypatch.setattr(engine,'_recover_car_toward',reverse)
+    monkeypatch.setattr(engine,'_directed_entries',reverse)
     monkeypatch.setattr(search,'solve',counted)
-    row=engine._last_resort(starts,goal,coverage,None,1.,cost_views=(TrafficCostView(net.car),))
-    assert row[2] is not None and calls==['reverse','solve']
+    row,_=engine._route_model(starts,goal,coverage,None,1.,cost_views=(TrafficCostView(net.car),))
+    assert row[2] is not None and calls==['solve']
 
 
 @pytest.mark.parametrize('local',['osm_unavailable','response_limit','overpass_busy'])
@@ -826,7 +826,7 @@ def test_static_without_recovery_after_map_failure(tmp_path,monkeypatch):
     monkeypatch.setattr(search,'recovery_walk_roots',forbidden)
     monkeypatch.setattr(search,'relax_source',forbidden)
     positions=tuple(Position(p,'walking',1.4,12.) for p in (points[0],points[-1]))
-    assert engine._static(positions,(0,1),None,10.,500.,500.,coverage,None,allow_recovery=False)[2] is None
+    assert engine._route_positions(positions,(0,1),None,10.,500.,500.,coverage,None,allow_recovery=False)[2] is None
     assert calls==['solve']
 
 
@@ -876,7 +876,7 @@ def test_partial_download_checks_new_graph_once_without_recovery(tmp_path,monkey
         k=next(k for k in keys if k not in engine.records)
         engine.records[k]=TileRecord(k,(),time.time(),'test')
         return 1,error
-    original=engine._static
+    original=engine._route_positions
     actual=search.proof
     def static(*args,**kwargs):
         calls.append(kwargs['allow_recovery'])
@@ -889,8 +889,8 @@ def test_partial_download_checks_new_graph_once_without_recovery(tmp_path,monkey
     monkeypatch.setattr(search,'proof',unresolved)
     def forbidden(*args,**kwargs):raise AssertionError('last resort after provider failure')
     monkeypatch.setattr(engine,'_acquire',acquire)
-    monkeypatch.setattr(engine,'_static',static)
-    monkeypatch.setattr(engine,'_last_resort',forbidden)
+    monkeypatch.setattr(engine,'_route_positions',static)
+    monkeypatch.setattr(engine,'_advance_slots',forbidden)
     out=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),(False,False),radius=10.,cache_only=True)
     assert out['route_available']==have_route and out['map_reason']==error,out
     if have_route:
@@ -922,7 +922,7 @@ def test_local_missing_flank_only_blocks_if_no_other_boundary(tmp_path,monkeypat
         return loaded,'osm_unavailable' if missing else None
     def forbidden(*args,**kwargs):raise AssertionError('missing map is not an isolated road')
     monkeypatch.setattr(engine,'_acquire',acquire)
-    monkeypatch.setattr(engine,'_last_resort',forbidden)
+    monkeypatch.setattr(engine,'_advance_slots',forbidden)
     out=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),(False,False),radius=10.,cache_only=True,max_extensions=1)
     assert out['route_available']==alternate_available,out
     assert east_key in requests
@@ -953,11 +953,11 @@ def test_missing_snap_frontier_after_zero_or_partial_download(tmp_path,monkeypat
                      (k,TileRecord(k,tuple(road) if available=='road' else (),time.time(),'test'),None)
                      if k==north and available!='none' else (k,None,'osm_unavailable') for k in keys)
     monkeypatch.setattr(engine.provider,'get_many',get_many)
-    original=engine._static
+    original=engine._route_positions
     def static(*args,**kwargs):
         calls.append(kwargs.get('last_loaded',False))
         return original(*args,**kwargs)
-    monkeypatch.setattr(engine,'_static',static)
+    monkeypatch.setattr(engine,'_route_positions',static)
     out=engine.calculate((Position(a,'car',1.4,25.),Position(b,'car',1.4,25.)),(False,False),cache_only=True)
     assert north in requests
     if available=='road':
@@ -980,13 +980,13 @@ def test_sealed_snap_error_overrides_irrelevant_map_failure(tmp_path,monkeypatch
     def static(*args,**kwargs):
         exc=SnapError('no_public_vehicle_snap');exc.slot=0;exc.radius=100.
         raise exc
-    monkeypatch.setattr(engine,'_static',static)
+    monkeypatch.setattr(engine,'_route_positions',static)
     out=engine.calculate((Position(a,'car',1.4,25.),Position(b,'car',1.4,25.)),(False,False),cache_only=True)
     assert out['route_available'] is False and out['status']=='no_common_path',out
     assert out['map_reason']=='no_public_vehicle_snap' and out['search_pending'] is False,out
 
 
-def test_recovery_roots_survive_clean_append_and_static_optimization(tmp_path):
+def test_new_graph_recomputes_recovery_from_original_gps(tmp_path):
     from custom_components.meetup.tile_grid import Coverage,CAR_CAP
     key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
     a=destination(center,0.,20.);b=destination(center,90.,250.)
@@ -1001,25 +1001,17 @@ def test_recovery_roots_survive_clean_append_and_static_optimization(tmp_path):
     run=search._SearchRun(engine,positions,(False,False),(0,1),None,(),5.,500.,500.,600.,10.,True,None,36,CAR_CAP,True,None)
     run.coverage=Coverage(frozenset({key}));run.recovered_traffic=()
     args=(positions,(0,1),None,5.,500.,500.,run.coverage,None)
-    sources,target,result=engine._static(*args,allow_recovery=False)
+    sources,target,result=engine._route_positions(*args,allow_recovery=False)
     assert result is None
-    run.sources,run.target,first=engine._last_resort(sources,target,run.coverage,None,5.,after_failure=True)
+    (run.sources,run.target,first),_=engine._route_model(sources,target,run.coverage,None,5.,after_failure=True)
     assert first and run.sources[0].position_assumption_uncertain
-    run._carry_recovery()
-    roots,_=run._carried_roots()
-    assert roots[0] and not roots[1]
     new_key=min(run.coverage.frontier())
     raw2=osm(points,ways+[((3,4),{'highway':'footway'})])
     engine.records[new_key]=TileRecord(new_key,tuple(raw2[:len(points)]+[raw2[-1]]),time.time(),'test')
     engine.activate();run.coverage=Coverage(frozenset(engine.records))
-    carried,_=run._carried_roots()
-    assert carried==roots
-    ss,tt,improved=engine._static(positions,(0,1),None,5.,500.,500.,run.coverage,None,allow_recovery=False,carried=carried)
+    ss,tt,improved=engine._route_positions(positions,(0,1),None,5.,500.,500.,run.coverage,None)
     assert improved and improved.seconds<first.seconds*.75
-    assert ss[0].position_assumption_uncertain and all(a in ss[0].roots for a in roots[0])
-    # Full recompile invalidates generation-local recovery IDs.
-    engine._invalidate_graph_memos();engine.activate()
-    assert run._carried_roots()==((),())
+    assert ss[0].position_assumption_uncertain and ss[0].point==positions[0].point
 
 
 @pytest.mark.parametrize('delta,replace_current',[
@@ -1108,7 +1100,7 @@ def test_car_recovery_never_reenters_previously_rejected_island(tmp_path):
     coverage=search.Coverage(frozenset({key}));engine.open_index=search.OpenIndex.build(net,coverage)
     source=make_source(net,engine.guard,points[0],'car',1.4,1.,0.)
     target=prepare_target(net,engine.guard,points[8],1.)
-    recovered,_,result=engine._last_resort((source,),target,coverage,None,1.,after_failure=True)
+    (recovered,_,result),_=engine._route_model((source,),target,coverage,None,1.,after_failure=True)
     assert result is not None
     assert len(recovered[0].roots)==1
     assert net.car.edge_way[recovered[0].roots[0].edge]==102
@@ -1138,11 +1130,9 @@ def test_last_resort_reuses_static_failure_and_tried_roots(tmp_path,monkeypatch)
         assert ss!=sources
         return actual(network,ss,*args,**kw)
     monkeypatch.setattr(search,'solve',solve)
-    ss,_,result=engine._last_resort(sources,target,coverage,None,5.,after_failure=True)
+    (ss,_,result),_=engine._route_model(sources,target,coverage,None,5.,after_failure=True)
     assert result is not None and len(calls)==1
     assert net.car.edge_way[ss[0].roots[0].edge]==102
-    assert engine._last_resort(sources,target,coverage,None,5.,after_failure=True)[2] is result
-    assert len(calls)==1
 
 
 @pytest.mark.parametrize('stage',['walk_component','last'])
@@ -1181,7 +1171,7 @@ def test_static_witness_horizon_only_for_matching_start_hypothesis(tmp_path,monk
         limits.append(kw.get('incumbents',()))
         return actual(*args,**kw)
     monkeypatch.setattr(search,'solve',counted)
-    _,_,result=engine._static(positions,(0,1),None,10.,500.,500.,coverage,None,incumbent=old)
+    _,_,result=engine._route_positions(positions,(0,1),None,10.,500.,500.,coverage,None,incumbent=old)
     assert result is not None
     if same_starts:assert limits==[(old[2],)]
     else:assert limits==[()]
