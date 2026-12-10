@@ -1492,12 +1492,13 @@ def test_geometric_escape_does_not_depend_on_eta_and_retries_failed_candidate(mo
     edges=[original.roots[0].edge]+[s.roots[0].edge for s in candidates]
     def evaluate(network,sources,target,flags,client,*,static,on_validated,**kw):
         edge=sources[0].roots[0].edge;calls.append(edge)
+        assert (static is not None)==(edge==edges[0])
         nominal=escaped if edge==edges[2] else degraded
         tr=TrafficResult(nominal,None,None,{},(None,),False,'optimality_unproven',0)
         on_validated(tr)
         return tr
     monkeypatch.setattr(search,'traffic_entry_domain',lambda *args,**kw:lambda e,q:e in edges[1:])
-    monkeypatch.setattr(search,'solve',lambda *args,**kw:static)
+    monkeypatch.setattr(search,'solve',lambda *args,**kw:pytest.fail('redundant static recovery solve'))
     monkeypatch.setattr(search,'evaluate',evaluate)
     run=search._SearchRun(engine,(Position(points[0],'car',1.4,10.),),(True,),(0,),None,(),10.,100.,100.,600.,.1,True,None,0,160./3.6,True,None)
     run.sources=(original,);run.target=None;run.session=session;run.enabled=(True,);run.previous=();run.recovered_traffic=()
@@ -1550,12 +1551,13 @@ def test_completed_nominal_failure_skips_duplicate_recovery_solve(tmp_path,monke
     assert attempted==[sources]
 
 
-def test_nominal_passes_incumbent_to_one_solve(monkeypatch):
+@pytest.mark.parametrize('with_static',[True,False])
+def test_nominal_passes_incumbent_to_one_solve(monkeypatch,with_static):
     from custom_components.meetup.traffic import scheduler
     points=[xy(0),xy(100),xy(200)]
     net=compile_network(osm(points,[((1,2,3),{'maxspeed':'36'})]))
     starts=tuple(src(net,p,'car') for p in (points[0],points[-1]))
-    static=solve(net,starts)
+    static=solve(net,starts) if with_static else None
     mock_observations(monkeypatch,lambda *args:Observation('vector',2.,2.,2.))
     view=TrafficCostView(net.car,{a:Observation('vector',2.,2.,2.) for a in range(len(net.car.arc_edge))})
     expected=solve(net,starts,cost_views=(view,view))
