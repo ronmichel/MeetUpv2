@@ -1061,7 +1061,12 @@ class _SearchRun:
     def restore_saved(self):
         self.refresh()
         best=min(self.routes.values(),key=self.rank,default=None)
-        if best is not None and self.rank(best)<self.rank_result(self.result,self.traffic,self.sources,self.target,self.recovered_traffic):
+        if best is None:return self.result is not None
+        candidate=self.rank(best)
+        current=self.rank_result(self.result,self.traffic,self.sources,self.target,self.recovered_traffic)
+        # Restoring a saved witness invalidates its proof. Keep the current
+        # certificate for numerically equivalent witnesses of equal quality.
+        if candidate[:-1]<current[:-1] or candidate[:-1]==current[:-1] and candidate[-1]<current[-1]-1e-8:
             self.result,self.sources,self.target=best.result,best.sources,best.target
             self.traffic,self.views,self.recovered_traffic=best.traffic,best.views,best.recovered
             self.meta=_incomplete_proof(best.meta);self.retained=True;self.pending=self.pending and not self.optional_stop;self.reason=self.reason or 'retained_route'
