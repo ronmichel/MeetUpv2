@@ -1,5 +1,6 @@
 """Sparse split overrides. Original CSR arrays and legal turns stay untouched."""
 from collections import defaultdict
+from math import isfinite,inf
 from .csr_graph import FWD,BWD,STOP,row
 from .tile_grid import interpolate
 
@@ -117,6 +118,53 @@ class TransferOverlay:
         if a in self.piece_next:yield self.piece_next[a];return
         orig=a if a<len(self.network.car.arc_edge) else self.c_pieces[a-len(self.network.car.arc_edge)][0]
         for b in self.network.car.turns(orig):yield self.arc_pieces[b][0] if b in self.arc_pieces else b
+    def directed_reach(self,seeds,mode,view=None,*,reverse=False,egress=False,open_index=None,limit=inf,cancel=None):
+        """Unweighted reach on the split solver graph; None means inconclusive."""
+        seen=set(seeds);stack=list(seen)
+        def add(kind,v):
+            state=(kind,v)
+            if state not in seen:seen.add(state);stack.append(state)
+        def drive(a):
+            if isfinite(self.arc_cost(a,view)):add('ride',a)
+        def board(v):
+            for a in self.car_out(v):
+                if mode=='car' or self.stop(a):drive(a)
+        while stack:
+            if len(seen)>limit:return None
+            if cancel:cancel()
+            kind,v=stack.pop()
+            if kind=='ride':
+                _,u,n,*_=self.arc(v)
+                if open_index is not None and (u in open_index.car or n in open_index.car):return None
+                if reverse:
+                    for a in self.reverse_turns(v):drive(a)
+                    if mode=='taxi' and self.stop(v):
+                        w=self.other('car',u)
+                        if w>=0:add('access',w)
+                else:
+                    if self.stop(v):add('stop',n)
+                    for a in self.turns(v):
+                        if self.stop(a) and isfinite(self.arc_cost(a,view)):add('stop',n)
+                        drive(a)
+            elif kind in ('root','stop'):
+                if open_index is not None and v in open_index.car:return None
+                if reverse:
+                    outgoing={a for a in self.car_out(v) if self.stop(a) and isfinite(self.arc_cost(a,view))}
+                    for a in self.car_in(v):
+                        if self.stop(a) or outgoing.intersection(self.turns(a)):drive(a)
+                elif kind=='root':board(v)
+                elif mode=='taxi' or egress:
+                    w=self.other('car',v)
+                    if w>=0:add('egress',w)
+            else:
+                if open_index is not None and v in open_index.walk:return None
+                for z,*_ in self.walk_edges(v,reverse=reverse):add(kind,z)
+                c=self.other('walk',v)
+                if c>=0:
+                    if reverse and kind=='egress':add('stop',c)
+                    elif not reverse and kind=='access' and mode=='taxi':board(c)
+        return seen
+
     def piece_key(self,kind,e,l,r):
         if kind=='car':
             j=self.network.car_to_walk_edge[e]

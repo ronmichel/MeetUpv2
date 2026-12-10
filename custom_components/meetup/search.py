@@ -332,35 +332,19 @@ class SearchEngine:
             if hit is None:return sources
             extra=(Attachment('car',*hit,0.),)
         o=make_overlay(n,sources,target,views,extra=extra)
-        stops={o.node(a) for a in (target.parking_cuts if target else extra)}
-        if target and not target.meeting_only:
-            seen={o.node(a) for a in target.walk};stack=list(seen)
-            while stack:
-                if cancel:cancel()
-                w=stack.pop();v=o.other('walk',w)
-                if v>=0:stops.add(v)
-                for z,*_ in o.walk_edges(w,reverse=True):
-                    if z not in seen:seen.add(z);stack.append(z)
+        goals={('stop',o.node(a)) for a in (target.parking_cuts if target else extra)}
+        if target and not target.meeting_only:goals.update(('egress',o.node(a)) for a in target.walk)
         cache={}
         for i,src in enumerate(sources):
             if src.mode!='car' or target and failed and i not in failed:continue
             view=views[i];key=id(view)
             if key not in cache:
-                back=set()
-                for v in stops:
-                    outgoing={a for a in o.car_out(v) if o.stop(a) and isfinite(o.arc_cost(a,view))}
-                    back.update(a for a in o.car_in(v) if isfinite(o.arc_cost(a,view)) and (o.stop(a) or outgoing.intersection(o.turns(a))))
-                stack=list(back)
-                while stack:
-                    if cancel:cancel()
-                    for a in o.reverse_turns(stack.pop()):
-                        if a not in back and isfinite(o.arc_cost(a,view)):back.add(a);stack.append(a)
-                cache[key]=back
+                cache[key]=o.directed_reach(goals,'car',view,reverse=True,cancel=cancel)
             back=cache[key]
             def reaches(e,f):
                 u,v=c.endpoints(e);node=u if f<=0 else v if f>=1 else o.locations.get(('car',e,f))
-                if node is not None:return node in stops or any(a in back for a in o.car_out(node))
-                return any(a in back and min(o.arc(a)[3:5])<f<max(o.arc(a)[3:5]) for orig in c.arcs(e) for a in o.arc_pieces.get(orig,(orig,)))
+                if node is not None:return ('stop',node) in back or any(('ride',a) in back for a in o.car_out(node))
+                return any(('ride',a) in back and min(o.arc(a)[3:5])<f<max(o.arc(a)[3:5]) for orig in c.arcs(e) for a in o.arc_pieces.get(orig,(orig,)))
             if any(reaches(a.edge,a.fraction) for a in src.roots):continue
             def accept(e,q):
                 u,v=c.endpoints(e)

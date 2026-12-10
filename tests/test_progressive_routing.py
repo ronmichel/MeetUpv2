@@ -405,3 +405,32 @@ def test_pending_traffic_route_is_published_before_proof(tmp_path,monkeypatch):
     monkeypatch.setattr(search,'evaluate',evaluate)
     out=engine.calculate((Position(a,'car',1.4,0.),Position(b,'stationary',1.4,0.)),(True,False),radius=10.,max_extensions=0,on_progress=previews.append)
     assert out['route_available'] and out['traffic_data_incomplete']
+
+
+@pytest.mark.parametrize('limit,opened',[(64,False),(1,False),(64,True)])
+def test_shared_directed_reach_honors_partial_closure_limit_and_frontier(limit,opened):
+    from types import SimpleNamespace
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.solver import make_overlay
+    from custom_components.meetup.traffic.matching import TrafficCostView,Observation
+    from custom_components.meetup.tile_grid import interpolate
+    from test_core import xy,osm,src
+    from math import inf
+    points=[xy(0),xy(100),xy(200),xy(300)]
+    net=compile_network(osm(points,[((1,2),{'oneway':'yes'}),((2,3),{'oneway':'yes'}),((3,4),{'oneway':'yes'})]))
+    left=src(net,interpolate(points[1],points[2],.2),'car')
+    right=src(net,interpolate(points[1],points[2],.8),'car')
+    a=next(iter(net.car.arcs(left.roots[0].edge)))
+    view=TrafficCostView(net.car,{a:Observation('vector',1.,1.,1.,((.4,.6,inf,inf,inf),))})
+    o=make_overlay(net,(left,right),None,(view,view))
+    u,v=o.node(left.roots[0]),o.node(right.roots[0])
+    # The reachable finite segment ends at the closure boundary.
+    frontier=SimpleNamespace(car={u} if opened else set(),walk=set())
+    seen=o.directed_reach({('root',u)},'car',view,open_index=frontier,limit=limit)
+    if opened or limit==1:assert seen is None
+    else:
+        assert seen is not None and ('stop',v) not in seen
+        assert any(k=='ride' for k,n in seen)
+        back=o.directed_reach({('stop',v)},'car',view,reverse=True,limit=64)
+        assert not any(('ride',a) in back for a in o.car_out(u))
+        assert o.directed_reach({('root',v)},'car',view,limit=64) is not None
