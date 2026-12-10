@@ -1104,3 +1104,35 @@ def test_car_recovery_never_reenters_previously_rejected_island(tmp_path):
     assert len(recovered[0].roots)==1
     assert net.car.edge_way[recovered[0].roots[0].edge]==102
     assert recovered[0].position_assumption_uncertain
+
+
+def test_last_resort_reuses_sealed_probe_but_not_incomplete_memo(tmp_path,monkeypatch):
+    from test_core import src
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a=destination(center,270.,100.);b=destination(a,0.,20.)
+    c=destination(center,90.,100.);d=destination(c,0.,20.)
+    net=compile_network(osm([a,b,c,d],[((1,2),{}),((3,4),{})]))
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.network=net;engine.guard=ConnectorGuard(net)
+    coverage=search.Coverage(frozenset({key}));engine.open_index=search.OpenIndex.build(net,coverage)
+    starts=(src(net,a,'car'),);target=prepare_target(net,engine.guard,c,1.)
+    island=engine._isolated_walk(starts,target,coverage,None,1.)
+    assert island is not None and island[2]
+    original=engine._isolated_walk;calls=[]
+    def counted(sources,*args,**kw):
+        calls.append(sources)
+        return original(sources,*args,**kw)
+    monkeypatch.setattr(engine,'_isolated_walk',counted)
+    args=(starts,target,coverage,None,1.)
+    result=engine._last_resort(*args,island=island,after_failure=True)[2]
+    assert result is not None and calls and starts not in calls
+    assert engine._last_resort(*args,island=island,after_failure=True)[2] is result
+    assert starts not in calls
+    key,row,_=engine.resort_memo
+    engine.resort_memo=(key,(row[0],row[1],None),True)
+    count=len(calls)
+    assert engine._last_resort(*args,island=island,after_failure=True)[2] is not None
+    assert len(calls)>count
+    count=len(calls)
+    assert engine._last_resort(*args,after_failure=False)[2] is not None
+    assert len(calls)>count and starts in calls
