@@ -86,7 +86,8 @@ def test_reverse_recovery_does_not_move_reachable_car(kind):
     target=prepare_target(n,ConnectorGuard(n),xy(900),10.) if kind=='fixed' else None
     changed=engine._reverse_traffic_recovery(sources,target,views,frozenset(),{},xy(500),None)
     assert changed[0] is healthy
-    assert len(changed[1].roots)>len(isolated.roots)
+    assert len(changed[1].roots)==1 and changed[1].roots!=isolated.roots
+    assert changed[1].roots[0].seconds==0.
     assert changed[1].position_assumption_uncertain
     if kind=='mixed':assert changed[2] is sources[2]
 

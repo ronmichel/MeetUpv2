@@ -1067,3 +1067,17 @@ def test_conditional_bound_does_not_skip_frontier_for_uncertain_snap(tmp_path,mo
     assert out['route_available'] and out['position_assumption_uncertain'],out
     assert not out['within_tolerance'] and not out['conditional_map_within_tolerance']
     assert calls and out['map_reason']!='conditional_map_bound'
+
+
+def test_car_recovery_replaces_root_in_geometric_order():
+    points=[xy(0,y) for y in (0,20,40)]+[xy(100,y) for y in (0,20,40)]
+    net=compile_network(osm(points,[((1,4),{}),((2,5),{}),((3,6),{})]))
+    original=make_source(net,ConnectorGuard(net),points[0],'car',1.4,5.,100.)
+    tried=set()
+    second=search._retry_car(net,original,5.,105.,set(),None,tried=tried)
+    third=search._retry_car(net,second,5.,105.,set(),None,tried=tried)
+    assert [len(x.roots) for x in (original,second,third)]==[1,1,1]
+    assert [x.roots[0].meters for x in (original,second,third)]==pytest.approx([0.,20.,40.],abs=.05)
+    assert second.position_assumption_uncertain and third.position_assumption_uncertain
+    assert all(x.roots[0].seconds==0. for x in (original,second,third))
+    assert search._retry_car(net,third,5.,105.,set(),None,tried=tried)==third

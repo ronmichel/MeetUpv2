@@ -64,27 +64,21 @@ def snap_rank(hit,previous=None):
     return (round(d,2),distance(q,previous),d,e,f) if previous is not None else (d,e,f)
 
 
-def strict_car(network,p,radius,wide,*,cancel=None,previous=None,excluded=(),tried=(),last=False,components=None,batch=False):
+def strict_car(network,p,radius,wide,*,cancel=None,previous=None,excluded=(),tried=(),last=False):
     car=network.car;index=network.car_index
-    def component(e):return car.gps_components[car.edge_u[e]]
     def rank(*hit):return snap_rank(hit,previous)
     def available(e,q):
-        c=component(e)
-        if c<0 or components is not None and c not in components or e in tried or not any(car.arc_flags[a]&GPS for a in car.arcs(e)):return False
+        if car.gps_components[car.edge_u[e]]<0 or e in tried or not any(car.arc_flags[a]&GPS for a in car.arcs(e)):return False
         if not excluded:return True
         u,v=car.endpoints(e)
         n=u if q==car.point(u) else v if q==car.point(v) else None
         if n is None:return any(a not in excluded for a in car.arcs(e))
         return any(a not in excluded for a in car.outgoing(n)) or not any(
             a in excluded and car.arc_flags[a]&STOP for a in row(car.node_in_offsets,car.node_in_arcs,n))
-    if batch:
-        hits=[h for h in index.radius(p,wide,cancel) if available(h[0],h[2])]
-    else:
-        hit=index.nearest(p,wide,available,cancel,rank=rank,tie=.011 if previous is not None else 0.)
-        hits=[hit] if hit else []
-    if not hits:raise SnapError('no_public_vehicle_snap')
-    d=max(h[3] for h in hits)
-    return Source(p,'car',0.,tuple(Attachment('car',*h,0.) for h in hits),max(radius,d) if last else wide if d>radius else radius,
+    hit=index.nearest(p,wide,available,cancel,rank=rank,tie=.011 if previous is not None else 0.)
+    if hit is None:raise SnapError('no_public_vehicle_snap')
+    d=hit[3]
+    return Source(p,'car',0.,(Attachment('car',*hit,0.),),max(radius,d) if last else wide if d>radius else radius,
                   recovered=d>radius,position_assumption_uncertain=last or bool(excluded) or bool(tried))
 
 
@@ -141,7 +135,10 @@ def extend_roots(src,roots,*,uncertain=True):
     def key(a):return a.graph,a.edge,a.fraction
     known={key(a) for a in src.roots}
     extra={key(a):replace(a,seconds=0. if src.mode=='car' else a.meters/src.walking_mps) for a in roots if key(a) not in known}
-    return replace(src,roots=src.roots+tuple(extra.values()),recovered=True,position_assumption_uncertain=src.position_assumption_uncertain or uncertain,group=None if uncertain else src.group) if extra else src
+    if not extra:return src
+    # Car describes one assumed vehicle position, not freely interchangeable starts.
+    roots=(min(extra.values(),key=lambda a:(a.meters,a.edge,a.fraction)),) if src.mode=='car' else src.roots+tuple(extra.values())
+    return replace(src,roots=roots,recovered=True,position_assumption_uncertain=src.position_assumption_uncertain or uncertain,group=None if uncertain else src.group)
 
 
 def walking_component(network,attachment,coverage,*,limit=None,cancel=None,directed=False,reverse=False,seen=None):
