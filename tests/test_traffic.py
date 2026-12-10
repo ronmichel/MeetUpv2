@@ -635,14 +635,14 @@ def test_traffic_deadline_keeps_only_completed_nominal_and_retries(monkeypatch):
             clock[0]=16.;kwargs['cancel']()
         return original(*args,**kwargs)
     monkeypatch.setattr(scheduler,'solve',interrupted)
-    result=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01,time_budget=15.)
+    result=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01,optimization_remaining=lambda:15.-clock[0])
     assert result.reason=='time_limit' and result.incomplete
     assert result.nominal and result.nominal.seconds==pytest.approx(20.)
     assert result.lower is None and result.upper is None
     assert calls==['nominal','upper'] and 'complete' not in n._traffic_memo[1]
     assert n._traffic_memo[1]['nominal'][1] is result.nominal
     calls.clear();clock[0]=0.
-    repeated=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01,time_budget=15.)
+    repeated=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01,optimization_remaining=lambda:15.-clock[0])
     assert repeated.nominal is result.nominal and calls==['upper']
     clock[0]=0.;monkeypatch.setattr(scheduler,'solve',original)
     mock_observations(monkeypatch,lambda *args:Observation('unmonitored',1.,1.,1.))
@@ -669,7 +669,7 @@ def test_traffic_deadline_never_reuses_previous_route_after_closure(monkeypatch)
         assert kwargs['cost_views'][0].kind=='nominal'
         return original(*args,**kwargs)
     monkeypatch.setattr(scheduler,'solve',interrupted)
-    result=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01,time_budget=15.)
+    result=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01,optimization_remaining=lambda:15.-clock[0])
     assert result.reason=='time_limit'
     assert result.nominal and not result.nominal.routes[0].arcs
     assert result.nominal.seconds>initial.nominal.seconds
@@ -703,7 +703,7 @@ def test_traffic_deadline_still_validates_new_nominal_arcs(monkeypatch):
         clock[0]=16.
         return Observation('closed') if arc in blocked else Observation('unmonitored',1.,1.,1.)
     mock_observations(monkeypatch,observe)
-    result=evaluate(n,starts,goal,[True],FakeClient(),static=static,tolerance=.01,time_budget=15.)
+    result=evaluate(n,starts,goal,[True],FakeClient(),static=static,tolerance=.01,optimization_remaining=lambda:15.-clock[0])
     assert result.nominal and result.reason=='local_within_tolerance'
     arcs=set(result.nominal.routes[0].arcs)
     assert arcs and not arcs&blocked and arcs<=result.observations.keys()

@@ -390,7 +390,8 @@ def route_evidence(network,target,src,route):
     return arcs
 
 def reprice_witness(network,sources,target,result,views,overlay=None):
-    """Reprice real route geometry in the actual cost view, not its old ETA."""
+    """Reprice a witness for the same source hypotheses and target."""
+    if len(result.routes)!=len(sources) or target is not None and result.point!=target.point:return None
     c=network.car;routes=[]
     for view,src,route in zip(views,sources,result.routes):
         if overlay is not None and src.mode=='taxi':
@@ -692,7 +693,7 @@ def _simple_free_eligible(network,sources,views):
 
 @traced('solve',route_summary)
 def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=True,geometric=True,use_potential=None,_prepared=None,coverage=None,parking_reference=None,_weights=None,group_tolerance=0.,_overlay=None,proof_index=None,_proof_boarding=False,max_seconds=inf,reuse=True,_failed_car=None,incumbents=()):
-    """Exact on the compiled finite transfer topology; no geographic claim."""
+    """Exact finite-topology solve; incumbents must have current geometry and the same roots/target."""
     if not sources:raise ValueError('no mobile sources')
     if max_seconds<0 or max_seconds!=max_seconds:raise ValueError('invalid route horizon')
     if cancel:cancel()
@@ -745,7 +746,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                                 own=field.select(src,views[i],coverage)
                                 if own.nodes!=parkings[i].nodes or r.parked_nodes[j] not in own.nodes:valid=False;break
                                 parkings[i]=own
-                    if valid and max(x.seconds for x in routes)<=limit+EPS and (exact or max(x.seconds for x in routes)-r.seconds<=group_tolerance+EPS):
+                    if valid and max(x.seconds for x in routes)<=min(limit,max_seconds)+EPS and (exact or max(x.seconds for x in routes)-r.seconds<=group_tolerance+EPS):
                         return replace(r,routes=routes,parkings=tuple(parkings),parked_nodes=tuple(r.parked_nodes[j] for j in mapping),group_lower=None if exact else r.seconds)
             # Distinct components, blocked prefixes, excessive detours, or
             # no representative solution: use the original independent states.

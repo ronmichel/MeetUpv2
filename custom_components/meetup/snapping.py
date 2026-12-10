@@ -243,7 +243,18 @@ def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,sessi
     def probe(keys):
         if session.failure and session.failure!='request_budget':return
         session.acquire(client,(('vector',k) for k in sorted(keys)),cache_only=cache_only,max_requests=max_requests,cancel=cancel)
-    stranded=traffic.nominal is None and any(o.state=='closed' or any(n==inf for _,_,_,n,_ in o.pieces) for o in traffic.observations.values())
+    view=None;view_size=-1
+    def pocket(a):
+        nonlocal view,view_size
+        if view_size!=len(session.run.snapshot):
+            view=TrafficCostView(c,matcher.bulk(session.run,cancel));view_size=len(session.run.snapshot)
+        o=TransferOverlay(network,(target.attachments if target else ())+(a,),view.pieces)
+        seen=o.directed_reach({('root',o.node(a))},'car',view,open_index=open_index,limit=256,cancel=cancel)
+        if seen is None:return set()
+        boundary=any(not isfinite(o.arc_cost(b,view)) for k,v in seen for b in (o.turns(v) if k=='ride' else o.car_out(v) if k=='root' else ()))
+        goals={o.node(b) for b in target.parking_cuts} if target else set()
+        if not boundary or any(k=='stop' and v in goals for k,v in seen):return set()
+        return {a.edge}|{c.arc_edge[o.arc(v)[0]] for k,v in seen if k=='ride'}
     for i,(src,flag,acc) in enumerate(zip(sources,flags,accuracy)):
         if cancel:cancel()
         if not flag or src.mode!='car' or recovery<=0:continue
@@ -255,18 +266,7 @@ def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,sessi
         root=src.roots[0]
         state=_start_evidence(network,root,matcher,session.run,probe)
         if active():record('traffic_start_recovery',slot=i,state=state,root_edge=root.edge,root_meters=root.meters,radius=radius)
-        if state=='unknown' or state!='blocked' and not (distant or stranded and radius>0):continue
-        # Probe only after a failed or degraded route. A finite pocket is not
-        # a failure unless the pinned evidence actually cuts its departures.
-        view=TrafficCostView(c,matcher.bulk(session.run,cancel))
-        def pocket(a):
-            o=TransferOverlay(network,(target.attachments if target else ())+(a,),view.pieces)
-            seen=o.directed_reach({('root',o.node(a))},'car',view,open_index=open_index,limit=256,cancel=cancel)
-            if seen is None:return set()
-            boundary={b for k,v in seen for b in (o.turns(v) if k=='ride' else o.car_out(v) if k=='root' else ()) if not isfinite(o.arc_cost(b,view))}
-            goals={o.node(b) for b in target.parking_cuts} if target else set()
-            if not boundary or any(k=='stop' and v in goals for k,v in seen):return set()
-            return {a.edge}|{c.arc_edge[o.arc(v)[0]] for k,v in seen if k=='ride'}
+        if state=='unknown' or state!='blocked' and not distant:continue
         dead=pocket(root)
         if state!='blocked' and not dead:continue
         wide=max(near_radius+recovery,acc or 0.) if distant else radius
@@ -275,9 +275,8 @@ def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,sessi
         for e,f,p,d in candidates:
             if cancel:cancel()
             if e==root.edge or e in dead or (i,c.edge_way[e],c.point(c.edge_u[e]),c.point(c.edge_v[e])) in session.tried_starts or not any(c.arc_flags[b]&GPS for b in c.arcs(e)):continue
-            a=Attachment('car',e,f,p,d,0.);before=len(session.run.snapshot)
+            a=Attachment('car',e,f,p,d,0.)
             if _start_evidence(network,a,matcher,session.run,probe)!='open':continue
-            if len(session.run.snapshot)!=before:view=TrafficCostView(c,matcher.bulk(session.run,cancel))
             trapped=pocket(a)
             if trapped:dead.update(trapped);continue
             uncertain=d>radius

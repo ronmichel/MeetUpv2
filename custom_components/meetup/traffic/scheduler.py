@@ -89,14 +89,11 @@ def revalidate_witness(network,sources,target,flags,traffic,session,client,snaps
 
 
 @traced('traffic_eval',lambda r:dict(lower=r.lower.seconds if r.lower else None,nominal=r.nominal.seconds if r.nominal else None,upper=r.upper.seconds if r.upper else None,observed_arcs=len(r.observations),reason=r.reason,incomplete=r.incomplete,requests=r.requests))
-def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_only=False,cancel=None,max_requests=20,time_budget=None,session=None,coverage=None,on_validated=None,optimization_remaining=None,open_index=None,incumbent=None):
+def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_only=False,cancel=None,max_requests=20,session=None,coverage=None,on_validated=None,optimization_remaining=None,open_index=None,incumbent=None):
     if len(flags)!=len(sources):raise ValueError('traffic/source dimension')
     session=session or TrafficSession(client.begin());run=session.run
-    started=monotonic() if time_budget is not None else None
     fetch_seconds=0.
-    def optional_remaining():
-        return min(optimization_remaining() if optimization_remaining else inf,
-                   time_budget-(monotonic()-started) if started is not None else inf)
+    optional_remaining=optimization_remaining or (lambda:inf)
     def check():
         if cancel:cancel()
         if optional_remaining()<=0:raise TrafficTimeLimit
@@ -190,7 +187,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
                 if active():record('isolated_component',slot=island[0],size=len(island[1]),sealed=True)
                 witnesses[role]=(costs,None,kwargs.get('max_seconds',inf),reference);return None
         result=solve(network,sources,target,cost_views=costs,cancel=callback,coverage=coverage,_overlay=overlay,
-                     incumbents=(static,incumbent,prior[1] if prior else None,witnesses.get('checkpoint')),**kwargs)
+                     incumbents=(static,incumbent,prior[1] if prior else None,saved[0] if saved else None),**kwargs)
         witnesses[role]=(costs,result,kwargs.get('max_seconds',inf),reference)
         return result
     saved=None
@@ -200,7 +197,6 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         if saved is not None and saved[0] is nom and saved[1]==len(run.snapshot):return
         incomplete=any(f and not v.complete(evidence(src,r)) for f,src,v,r in zip(flags,sources,nv,nom.routes))
         saved=(nom,len(run.snapshot),incomplete)
-        witnesses['checkpoint']=nom
         matcher.record_history(arcs_of(nom,static),observations,run)
         if on_validated:on_validated(TrafficResult(nom,None,None,observations.copy(),nv,incomplete,'time_limit',run.requests))
         if active():record('validated_traffic_route',seconds=nom.seconds,requests=run.requests,incomplete=incomplete)
@@ -301,7 +297,7 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
     # Acquire the first relevant batch before expensive nominal/proof solves.
     if not session.prefetched and not cache_only and run.requests<max_requests:
         session.prefetched=True
-        needed=needs(static,witnesses.get('checkpoint'))
+        needed=needs(static,incumbent,witnesses.get('nominal',(None,None))[1])
         if strategy!='raster' and 'vector' not in session.exhausted:
             for k in session.preferred:
                 if run.get('vector',k) is None and ('vector',k) not in session.attempted:needed.setdefault(('vector',k),0.)
