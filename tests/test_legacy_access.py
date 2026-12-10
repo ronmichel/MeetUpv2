@@ -142,6 +142,7 @@ def test_legacy_blocked_projection_can_use_guarded_endpoint():
 
 def test_legacy_disconnected_nearest_start_requires_recovery_before_relocation():
     # Original 0332 fixture: short dead-end and longer parallel road.
+    from dataclasses import replace
     from custom_components.meetup.snapping import strict_car
     pts=[(48,11),(48,11.000336003298601),(48.00035972814549,11),(48.00035972814549,11.005376052777608)]
     n=compile_network(osm(pts,[((1,2),{}),((3,4),{'maxspeed':'36'})]))
@@ -155,7 +156,7 @@ def test_legacy_disconnected_nearest_start_requires_recovery_before_relocation()
     assert recovered.roots[0].seconds==0 and recovered.position_assumption_uncertain
     assert 39<recovered.roots[0].meters<41
     assert distance(recovered.roots[0].point,pts[2])<1e-3
-    result=solve(n,(recovered,),target)
+    result=solve(n,(replace(recovered,walking_mps=source.walking_mps),),target)
     assert result and result.seconds==pytest.approx(distance(pts[2],pts[3])/10,abs=1e-4)
 
 
