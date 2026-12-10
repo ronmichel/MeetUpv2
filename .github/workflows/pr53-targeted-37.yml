@@ -1,0 +1,179 @@
+name: PR53 targeted 37 scenario strict control
+on:
+  push:
+    branches: ['diagnostic/pr53-targeted-37-no-time-bias']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  select:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: aggregate-paired-oberbayern
+          run-id: 48539488147
+          github-token: ${{ github.token }}
+          path: original
+      - name: Select every originally divergent scenario
+        id: select
+        run: |
+          python - <<'PY'
+          import json,os
+          from collections import defaultdict
+          from pathlib import Path
+          deviations=json.loads(Path('original/deviations.json').read_text())
+          groups=defaultdict(set)
+          for d in deviations:groups[d['shard']].add(d['case'])
+          assert len(deviations)==64 and len(groups)==20 and sum(map(len,groups.values()))==37
+          matrix={'include':[{'artifact':k,'cases':','.join(map(str,sorted(v)))} for k,v in sorted(groups.items())]}
+          print(json.dumps(matrix))
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:print('matrix='+json.dumps(matrix,separators=(',',':')),file=f)
+          PY
+  paired:
+    needs: select
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
+    env:
+      MAIN_SHA: '9d961cb41bba47c45f3867de07defac69156927b'
+      PR53_SHA: '3a9671be711cfc7e7b2bec3b2492cc62450916fa'
+      PYTHONHASHSEED: '0'
+      CASES: ${{ matrix.cases }}
+      SHARD: ${{ matrix.artifact }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pytest aiohttp
+      - uses: actions/download-artifact@v4
+        with:
+          name: oberbayern-pbf
+          run-id: 48320812694
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/osm
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          run-id: 48539488147
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/original
+      - name: Verify identical original fixtures and pin both versions
+        run: |
+          set -euo pipefail
+          (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
+          mkdir -p "$RUNNER_TEMP/results/"{main,pr53}
+          git worktree add --detach "$RUNNER_TEMP/main" "$MAIN_SHA"
+          git worktree add --detach "$RUNNER_TEMP/pr53" "$PR53_SHA"
+          for version in main pr53; do
+            cp scripts/compare_legacy.py scripts/replay_oberbayern.py scripts/paired_random_oberbayern.py "$RUNNER_TEMP/$version/scripts/"
+            python scripts/diagnostic_extend_deadlines.py "$RUNNER_TEMP/$version"
+            git -C "$RUNNER_TEMP/$version" diff -- custom_components/meetup > "$RUNNER_TEMP/results/$version/deadlines.diff"
+          done
+          printf 'main=%s\npr53=%s\nshard=%s\ncases=%s\n' "$MAIN_SHA" "$PR53_SHA" "$SHARD" "$CASES" > "$RUNNER_TEMP/results/versions.txt"
+          cp "$RUNNER_TEMP/osm/SHA256SUMS" "$RUNNER_TEMP/results/PBF_SHA256SUMS"
+          python - <<'PY'
+          import hashlib,json,os
+          from pathlib import Path
+          root=Path(os.environ['RUNNER_TEMP'])
+          raw=(root/'original/fixtures.json').read_bytes()
+          expected=(root/'original/fixture.sha256').read_text().split()[0]
+          assert hashlib.sha256(raw).hexdigest()==expected,'Original fixture checksum mismatch'
+          source=json.loads(raw)
+          ids=set(map(int,os.environ['CASES'].split(',')))
+          cases=[x for x in source['cases'] if x['case']['case'] in ids]
+          assert len(cases)==len(ids) and {x['case']['case'] for x in cases}==ids
+          out=root/'results/fixtures.json';out.write_text(json.dumps({'cases':cases}))
+          print('SELECTED',[(x['case']['seed'],x['case']['case'],x['case']['traffic_seed']) for x in cases])
+          PY
+          sha256sum "$RUNNER_TEMP/results/fixtures.json" > "$RUNNER_TEMP/results/fixture.sha256"
+      - name: Replay both versions with identical enlarged diagnostic deadlines
+        run: |
+          set -euo pipefail
+          versions=(main pr53)
+          if [[ "$SHARD" == *-1 ]]; then versions=(pr53 main); fi
+          for version in "${versions[@]}"; do
+            (
+              cd "$RUNNER_TEMP/$version"
+              python -u scripts/paired_random_oberbayern.py run "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" "$RUNNER_TEMP/results/fixtures.json" "$RUNNER_TEMP/results/$version/random.json"
+            ) 2>&1 | tee "$RUNNER_TEMP/results/$version/random.log"
+          done
+          sha256sum -c "$RUNNER_TEMP/results/fixture.sha256"
+          python scripts/paired_random_oberbayern.py compare "$RUNNER_TEMP/results/fixtures.json" "$RUNNER_TEMP/results/main/random.json" "$RUNNER_TEMP/results/pr53/random.json" "$RUNNER_TEMP/results/paired.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: control-${{ matrix.artifact }}
+          path: ${{ runner.temp }}/results/
+          retention-days: 90
+  aggregate:
+    if: always()
+    needs: [select,paired]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: aggregate-paired-oberbayern
+          run-id: 48539488147
+          github-token: ${{ github.token }}
+          path: original
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: control-paired-*
+          path: paired
+      - name: Strict final comparison
+        run: |
+          python - <<'PY'
+          import json,os
+          from collections import Counter
+          from pathlib import Path
+          expected={(d['shard'],d['case']) for d in json.loads(Path('original/deviations.json').read_text())}
+          files=list(Path('paired').glob('*/paired.json'))
+          pairs=[];deviations=[];timeouts=[];actual=set();counts=Counter();totals={k:Counter() for k in ('main','pr53')}
+          for p in files:
+              d=json.loads(p.read_text());shard=p.parent.name.removeprefix('control-')
+              for k,v in d['summary'].items():totals[k].update(v)
+              for x in d['pairs']:
+                  actual.add((shard,x['case']));pairs.append(dict(shard=shard,**x))
+              for x in d['deviations']:
+                  deviations.append(dict(shard=shard,**x))
+                  counts.update(x.get('fields',{}).keys())
+              timeouts.extend(dict(shard=shard,**x) for x in d['time_limited'])
+          distinct={(d['shard'],d['case'],d['phase']) for d in deviations}
+          keys={(p['shard'],p['case'],p['phase']) for p in pairs}
+          required={(s,c,phase) for s,c in expected for phase in ('cold','unchanged','moved','restored')}
+          complete=len(files)==20 and len(pairs)==148 and keys==required and actual==expected and len(expected)==37
+          report=dict(complete=complete,scenarios=len(actual),shards=len(files),pairs=len(pairs),strict_identical=len(pairs)-len(distinct),
+                      strict_divergent=len(distinct),timeout_rows=len(timeouts),field_counts=counts,summary=totals,
+                      strict_pass=complete and not deviations and not timeouts)
+          print('PR53_CONTROL_TOTAL',json.dumps(report))
+          Path('aggregate.json').write_text(json.dumps(report,indent=2))
+          Path('deviations.json').write_text(json.dumps(deviations,indent=2))
+          Path('time_limited.json').write_text(json.dumps(timeouts,indent=2))
+          Path('all_pairs.json').write_text(json.dumps(pairs))
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
+              print('### PR53 targeted control (test-only deadlines 600/900/120 s)',file=f)
+              print(f"Scenarios: {len(actual)}/37, phase pairs: {len(pairs)}/148",file=f)
+              print(f"Exact matches: {report['strict_identical']}, divergent: {report['strict_divergent']}, time-limited rows: {len(timeouts)}",file=f)
+              print('| Field | Differences |\n|---|---:|',file=f)
+              for k,v in counts.most_common():print(f'| {k} | {v} |',file=f)
+          assert complete,'Incomplete targeted coverage'
+          assert not timeouts,'Diagnostic time limits reached; cannot conclude behavior neutrality'
+          assert not deviations,'Exact comparison failed; do not merge'
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pr53-targeted-control-aggregate
+          path: |
+            aggregate.json
+            deviations.json
+            time_limited.json
+            all_pairs.json

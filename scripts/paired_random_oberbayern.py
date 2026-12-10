@@ -23,7 +23,7 @@ def run(pbf,fixtures,output):
         r=original_row(modes,traffic,phase,elapsed,result,requests,tiles)
         r['geometry_sha256']=hashlib.sha256(json.dumps(result.get('paths'),sort_keys=True,separators=(',',':')).encode()).hexdigest()
         r['routing_details']={k:result.get(k) for k in (
-            'graph_evidence','traffic_evidence','traffic_evidence_tiles','snap_recovered',
+            'optimal_uncertainty_status','uncertainty_solves','graph_evidence','traffic_evidence','traffic_evidence_tiles','snap_recovered',
             'target_recovered','target_air_fallback','target_parking_walk_meters',
             'traffic_gps_recovery_sources','traffic_gps_recovery_assumed',
             'conditional_map_within_tolerance','traffic_model_within_tolerance',
@@ -35,7 +35,7 @@ def run(pbf,fixtures,output):
         return r
     bench.row=audited_row
     cases=json.loads(fixtures.read_text())['cases']
-    assert len(cases)==12
+    assert 1<=len(cases)<=12
     results=[]
     for fixture in cases:
         c=fixture['case']
@@ -86,7 +86,16 @@ def compare(fixtures,main,pr,output):
             deviations.append(dict(case=p['case'],phase=p['phase'],fields=changes))
         if a.get('error') or b.get('error') or a.get('audit_errors') or b.get('audit_errors') or not (a.get('route_available') or a.get('map_failure_accepted')) or not (b.get('route_available') or b.get('map_failure_accepted')):
             deviations.append(dict(case=p['case'],phase=p['phase'],invalid_or_unexpected=True))
-    report=dict(summary=summary,pairs=pairs,fixtures=len(expected),deviations=deviations)
+    time_limited=[]
+    for p in pairs:
+        for version in ('main','pr53'):
+            r=p[version]
+            if (r.get('map_reason')=='map_time_limit' or r.get('traffic_reason')=='time_limit'
+                    or r.get('uncertainty_status')=='time_limit'
+                    or (r.get('routing_details') or {}).get('optimal_uncertainty_status')=='time_limit'
+                    or r.get('certification_timeout')):
+                time_limited.append(dict(case=p['case'],phase=p['phase'],version=version))
+    report=dict(summary=summary,pairs=pairs,fixtures=len(expected),deviations=deviations,time_limited=time_limited)
     print('STRICT_PAIR_DEVIATIONS',json.dumps(deviations),flush=True)
     output.write_text(json.dumps(report,allow_nan=True))
     print('PAIRED_RANDOM_SUMMARY',json.dumps(summary),flush=True)
