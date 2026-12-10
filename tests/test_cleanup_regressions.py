@@ -1126,7 +1126,7 @@ def test_last_resort_reuses_static_failure_and_tried_roots(tmp_path,monkeypatch)
     assert net.car.edge_way[ss[0].roots[0].edge]==102
 
 
-@pytest.mark.parametrize('stage',['walk_component','last'])
+@pytest.mark.parametrize('stage',['component','last'])
 def test_shared_recovery_step_preserves_healthy_slots(tmp_path,stage):
     from test_core import src
     points=[xy(0),xy(20),xy(100),xy(200)]
