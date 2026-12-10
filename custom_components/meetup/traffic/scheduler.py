@@ -4,7 +4,7 @@ from math import inf,isfinite
 from time import monotonic
 from .matching import Evidence,Matcher,TrafficCostView,raster_candidate
 from ..overpass import FetchDeferred
-from ..solver import solve,continuous_relaxation
+from ..solver import solve,continuous_relaxation,make_overlay
 from ..csr_graph import FWD,GPS,ROADS,STOP
 from ..snapping import Attachment,snap_rank
 from ..tile_grid import project
@@ -387,7 +387,13 @@ def _start_evidence(network,root,matcher,run,probe=None):
     return 'open' if 'open' in states else 'blocked' if states and all(x=='blocked' for x in states) else 'unknown'
 
 
-def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,session,client,previous=(),cancel=None,*,cache_only=False,max_requests=20,near_radius=100.):
+def distant_car_walk(route,baseline,radius):
+    walked=sum(d for mode,_,_,d,_ in route.steps if mode=='walk')
+    return walked>radius and (not route.arcs or baseline is not None and
+        walked>radius+sum(d for mode,_,_,d,_ in baseline.steps if mode=='walk'))
+
+
+def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,session,client,previous=(),cancel=None,*,cache_only=False,max_requests=20,near_radius=100.,baseline=None,open_index=None):
     """Try the GPS accuracy domain first, then a wider confirmed-blockage fallback."""
     matcher=Matcher.shared(network,client);out=list(sources);changed=[]
     c=network.car
@@ -406,23 +412,38 @@ def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,sessi
         if cancel:cancel()
         if not flag or src.mode!='car' or recovery<=0:continue
         route=traffic.nominal.routes[i] if traffic.nominal else None
-        distant=route is None or sum(d for mode,_,_,d,_ in route.steps if mode=='walk')>near_radius
-        if route is not None and (route.arcs or target is not None and not distant):continue
+        distant=route is None or distant_car_walk(route,baseline.routes[i] if baseline is not None else None,near_radius)
+        if route is not None and not distant and (route.arcs or target is not None):continue
         radius=min(max(0.,acc or 0.),recovery)
         if not radius and not distant:continue
         root=src.roots[0]
         state=_start_evidence(network,root,matcher,session.run,probe)
         if active():record('traffic_start_recovery',slot=i,state=state,root_edge=root.edge,root_meters=root.meters,radius=radius)
-        if state!='blocked' and not (state=='open' and stranded and radius>0):continue
-        component=c.gps_components[c.edge_u[root.edge]]
+        if state=='unknown' or state!='blocked' and not (distant or stranded and radius>0):continue
+        # Probe only after a failed or degraded route. A finite pocket is not
+        # a failure unless the pinned evidence actually cuts its departures.
+        view=TrafficCostView(c,matcher.bulk(session.run,cancel))
+        def pocket(a):
+            o=make_overlay(network,(),target,(view,),extra=(a,))
+            seen=o.directed_reach({('root',o.node(a))},'car',view,open_index=open_index,limit=256,cancel=cancel)
+            if seen is None:return set()
+            boundary={b for k,v in seen for b in (o.turns(v) if k=='ride' else o.car_out(v) if k=='root' else ()) if not isfinite(o.arc_cost(b,view))}
+            goals={o.node(b) for b in target.parking_cuts} if target else set()
+            if not boundary or any(k=='stop' and v in goals for k,v in seen):return set()
+            return {a.edge}|{c.arc_edge[o.arc(v)[0]] for k,v in seen if k=='ride'}
+        dead=pocket(root)
+        if state!='blocked' and not dead:continue
+        wide=max(near_radius+recovery,acc or 0.) if distant else radius
         prior=previous[i] if previous else None
-        wide=max(near_radius+recovery,acc or 0.) if state=='blocked' and distant else radius
         candidates=sorted(network.car_index.radius(src.point,wide,cancel),key=lambda h:(h[3]>radius,snap_rank(h,prior)))
         for e,f,p,d in candidates:
             if cancel:cancel()
-            if (i,c.edge_way[e],c.point(c.edge_u[e]),c.point(c.edge_v[e])) in session.tried_starts or (state=='open' and e==root.edge) or c.gps_components[c.edge_u[e]]!=component or not any(c.arc_flags[a]&GPS for a in c.arcs(e)):continue
-            a=Attachment('car',e,f,p,d,0.)
+            if e==root.edge or e in dead or (i,c.edge_way[e],c.point(c.edge_u[e]),c.point(c.edge_v[e])) in session.tried_starts or not any(c.arc_flags[b]&GPS for b in c.arcs(e)):continue
+            a=Attachment('car',e,f,p,d,0.);before=len(session.run.snapshot)
             if _start_evidence(network,a,matcher,session.run,probe)!='open':continue
+            if len(session.run.snapshot)!=before:view=TrafficCostView(c,matcher.bulk(session.run,cancel))
+            trapped=pocket(a)
+            if trapped:dead.update(trapped);continue
             uncertain=d>radius
             out[i]=replace(src,roots=(a,),free_radius=max(src.free_radius,wide if uncertain else radius),recovered=True,
                            position_assumption_uncertain=src.position_assumption_uncertain or uncertain)

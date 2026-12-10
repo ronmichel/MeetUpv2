@@ -15,7 +15,7 @@ from .snapping import Attachment,make_source,strict_car,relax_source,last_walk,s
 from .zone_approach import prepare_target
 from .solver import solve,make_overlay
 from .bounds import OpenIndex,proof,outside_for_result,sealed_unreachable,snap_metadata
-from .traffic.scheduler import evaluate,TrafficSession,recover_blocked,verified_route,revalidate_witness
+from .traffic.scheduler import evaluate,TrafficSession,recover_blocked,verified_route,revalidate_witness,distant_car_walk
 from .uncertainty import estimate,unavailable,exact_target
 from .traffic.matching import TrafficCostView,Matcher
 from .proximity import classify,nearby_groups
@@ -75,9 +75,9 @@ def _retry_car(network,src,radius,wide,seen,cancel,*,previous=None,last=False,tr
     return replace(extend_roots(src,alt.roots),free_radius=max(src.free_radius,alt.free_radius))
 
 
-def _distant_car_walk(result,sources,enabled,radius):
-    return result is not None and any(f and s.mode=='car' and not r.arcs and
-        sum(d for m,_,_,d,_ in r.steps if m=='walk')>radius for f,s,r in zip(enabled,sources,result.routes))
+def _distant_car_walk(result,sources,enabled,radius,baseline=None):
+    return result is not None and any(f and s.mode=='car' and distant_car_walk(r,baseline.routes[i] if baseline else None,radius)
+        for i,(f,s,r) in enumerate(zip(enabled,sources,result.routes)))
 
 
 def _witness_rank(result,traffic,sources=(),target=None):
@@ -526,13 +526,13 @@ class SearchEngine:
         failure_key=(self.key,sources,target,frozenset(session.run.snapshot))
         reuse_failure=failed_traffic is not None and failed_traffic[0]==failure_key
         def checkpoint(tr,ss,rr):
-            if not _distant_car_walk(tr.nominal,ss,enabled,radius):on_validated(tr,ss,target,rr)
+            if not _distant_car_walk(tr.nominal,ss,enabled,radius,baseline):on_validated(tr,ss,target,rr)
         def run(ss,base,validated):
             return evaluate(self.network,ss,target,enabled,self.client,static=base,tolerance=tolerance,session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,on_validated=validated,optimization_remaining=optimization_remaining)
         traffic=failed_traffic[1] if reuse_failure else run(sources,result,lambda tr:checkpoint(tr,sources,()))
-        if allow_recovery and not reuse_failure and (traffic.nominal is None or _distant_car_walk(traffic.nominal,sources,enabled,radius) or optimization_remaining()>0 and traffic.reason!='time_limit' and any(f and s.mode=='car' and not r.arcs for f,s,r in zip(enabled,sources,traffic.nominal.routes))):
+        if allow_recovery and not reuse_failure and (traffic.nominal is None or _distant_car_walk(traffic.nominal,sources,enabled,radius,baseline) or optimization_remaining()>0 and traffic.reason!='time_limit' and any(f and s.mode=='car' and not r.arcs for f,s,r in zip(enabled,sources,traffic.nominal.routes))):
             pinned=frozenset(session.run.snapshot);evidence_count=len(pinned)
-            recovered,changed=recover_blocked(self.network,sources,target,enabled,accuracy,car_recovery,traffic,session,self.client,previous,cancel,cache_only=cache_only,near_radius=radius)
+            recovered,changed=recover_blocked(self.network,sources,target,enabled,accuracy,car_recovery,traffic,session,self.client,previous,cancel,cache_only=cache_only,near_radius=radius,baseline=baseline,open_index=self.open_index)
             # No Cartesian recovery search. Compare the single
             # candidate against the actual fixed or flexible objective.
             accepted=[];prior=traffic;prior_count=evidence_count

@@ -1418,3 +1418,30 @@ def test_completed_failure_reused_only_for_monotone_unchanged_split_domain(monke
     if change in ('slower','closure'):assert not calls and second.nominal is None
     else:assert 'nominal' in calls
     if change=='reopen':assert second.nominal is not None
+
+
+@pytest.mark.parametrize('open_frontier',[False,True])
+def test_driven_start_pocket_skips_next_trapped_geometric_candidate(open_frontier):
+    from math import isfinite
+    from types import SimpleNamespace
+    from custom_components.meetup.traffic.scheduler import recover_blocked,TrafficSession
+    from custom_components.meetup.bounds import OpenIndex
+    a,b,c,d,e,f,g,h=xy(0),xy(30),xy(300),xy(0,20),xy(30,20),xy(0,60),xy(300,60),xy(300,20)
+    n=compile_network(osm([a,b,c,d,e,f,g,h],[((1,2),{'oneway':'yes'}),((2,3),{'oneway':'yes'}),((4,5),{'oneway':'yes'}),((5,8),{'oneway':'yes'}),((6,7),{'oneway':'yes'})]))
+    starts=(src(n,a,'car'),)
+    client=FakeClient((Feature((b,c),'residential',None,None,True),Feature((e,h),'residential',None,None,True)))
+    session=TrafficSession(client.begin());matcher=Matcher.shared(n,client)
+    for k in {k for arc in range(len(n.car.arc_edge)) for k in matcher.tiles(arc)}:client.fetch(session.run,'vector',k)
+    observations=matcher.bulk(session.run)
+    root=starts[0].roots[0];arc=next(iter(n.car.arcs(root.edge)))
+    assert isfinite(TrafficCostView(n.car,observations).cost(arc))
+    route=SimpleNamespace(arcs=(arc,),steps=(('car',a,b,30.,arc),('walk',b,c,270.,None)))
+    baseline=SimpleNamespace(routes=(SimpleNamespace(arcs=(arc,),steps=(('car',a,c,300.,arc),)),))
+    traffic=SimpleNamespace(nominal=SimpleNamespace(routes=(route,)),observations=observations)
+    frontier=OpenIndex((),(n.car.edge_u[root.edge],) if open_frontier else ())
+    recovered,changed=recover_blocked(n,starts,None,(True,),(10.,),100.,traffic,session,client,near_radius=10.,baseline=baseline,open_index=frontier)
+    if open_frontier:assert not changed
+    else:
+        assert changed==(0,)
+        assert n.car.edge_way[recovered[0].roots[0].edge]==104
+        assert recovered[0].roots[0].meters==pytest.approx(60.,abs=.01)
