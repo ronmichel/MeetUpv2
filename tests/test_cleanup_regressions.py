@@ -235,7 +235,14 @@ def test_car_recovery_across_sealed_islands_is_explicit_uncertain_assumption(tmp
     assert out['route_available'] and out['position_assumption_uncertain'] and out['estimate'],out
     assert not out.get('within_tolerance') and out['snap_recovered']==[0]
     assert out['paths'][0]['features'][0]['properties']['mode']=='gps'
-    assert not any(f['properties']['mode']=='car' for f in out['paths'][0]['features']),out['paths'][0]
+    from custom_components.meetup.tile_grid import distance,project
+    _,snap,_=project(a,c,d)
+    expected=distance(snap,c)
+    features=out['paths'][0]['features']
+    driven=sum(distance(tuple(reversed(p)),tuple(reversed(q)))
+               for f in features if f['properties']['mode']=='car'
+               for p,q in zip(f['geometry']['coordinates'],f['geometry']['coordinates'][1:]))
+    assert driven==pytest.approx(expected,abs=1e-5)
 
 
 def test_missing_snap_only_checks_its_own_frontier(tmp_path,monkeypatch):
