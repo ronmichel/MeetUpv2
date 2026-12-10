@@ -309,13 +309,9 @@ class SearchEngine:
                     failed[i]=set()
                     if sealed:tried[i].update(self.network.car.arc_edge[a] for k,v in nodes if k=='car' for a in self.network.car.outgoing(v))
                 return None
-            opts=dict(cancel=cancel,coverage=coverage,group_tolerance=tolerance,proof_index=self.open_index,
-                      _failed_car=failed if target or any(s.mode=='car' for s in sources) else None)
-            if incumbent is not None and incumbent[:2]==(sources,target) and not (target and not target.meeting_only and any(s.mode=='car' for s in sources)):
-                bounded=solve(self.network,sources,target,max_seconds=incumbent[2].seconds,**opts)
-                if bounded is not None:return bounded
-                failed.clear()
-            return solve(self.network,sources,target,**opts)
+            return solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance,proof_index=self.open_index,
+                         _failed_car=failed if target or any(s.mode=='car' for s in sources) else None,
+                         incumbents=(incumbent[2],) if incumbent is not None and incumbent[:2]==(sources,target) else ())
         result=route()
         normal=result is not None
         if not normal and carried:

@@ -1178,10 +1178,10 @@ def test_static_witness_horizon_only_for_matching_start_hypothesis(tmp_path,monk
     positions=(Position(points[0] if same_starts else points[1],'walking',1.4,None),Position(points[-1],'walking',1.4,None))
     actual=search.solve;limits=[]
     def counted(*args,**kw):
-        limits.append(kw.get('max_seconds',float('inf')))
+        limits.append(kw.get('incumbents',()))
         return actual(*args,**kw)
     monkeypatch.setattr(search,'solve',counted)
     _,_,result=engine._static(positions,(0,1),None,10.,500.,500.,coverage,None,incumbent=old)
     assert result is not None
-    if same_starts:assert limits==[old[2].seconds]
-    else:assert limits==[float('inf')]
+    if same_starts:assert limits==[(old[2],)]
+    else:assert limits==[()]

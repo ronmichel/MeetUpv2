@@ -12,7 +12,7 @@ from weakref import ref as weakref
 from heapq import heappop,heappush
 from itertools import combinations,chain
 from math import floor,inf,isfinite,sqrt
-from .tile_grid import R,distance,interpolate,vector,cross,dot,unit,point_tile
+from .tile_grid import R,distance,interpolate,vector,cross,dot,unit,point_tile,project
 from .csr_overlay import TransferOverlay
 from .csr_graph import FWD,BWD,STOP,row
 from .traffic.matching import interval_cost
@@ -376,6 +376,46 @@ def make_overlay(network,sources,target,views,*,extra=()):
     return overlay
 
 
+def route_evidence(network,target,src,route):
+    # An arrival on a non-stoppable arc needs a legal outgoing stop.
+    driven=route.arcs;arcs=set(driven);c=network.car
+    if driven and not c.arc_flags[driven[-1]]&STOP:
+        arcs.update(a for a in c.turns(driven[-1]) if c.arc_flags[a]&STOP)
+    # A zero-drive free meeting still needs stop evidence.
+    if target is None and not arcs and src.mode in ('car','taxi'):
+        for a in src.roots:
+            if a.graph!='car':continue
+            connector=('gps' if src.mode=='car' else 'walk',src.point,a.point,a.meters,None)
+            if not route.steps or route.steps[0]==connector or not a.meters and route.steps[0][1]==a.point:arcs.update(network.car.arcs(a.edge))
+    return arcs
+
+def reprice_witness(network,sources,target,result,views,overlay=None):
+    """Reprice real route geometry in the actual cost view, not its old ETA."""
+    c=network.car;routes=[]
+    for view,src,route in zip(views,sources,result.routes):
+        if overlay is not None and src.mode=='taxi':
+            for a,b in zip(route.steps,route.steps[1:]):
+                if a[0]==b[0] or 'car' not in (a[0],b[0]):continue
+                ride,p=(a,a[2]) if a[0]=='car' else (b,b[1])
+                e=c.arc_edge[ride[4]]
+                if not any(p==c.point(n) for n in c.endpoints(e)) and not any(
+                        p==overlay.point('car',n) for _,n in overlay.splits['car'].get(e,())):return None
+        if view is None:routes.append(route);continue
+        seconds=0.
+        for mode,p,q,d,a in route.steps:
+            if mode=='walk':seconds+=d/src.walking_mps
+            elif mode=='car' and d>0:
+                if a in view.pieces:
+                    u,v=c.point(c.arc_u[a]),c.point(c.arc_v[a])
+                    l,r=project(p,u,v)[0],project(q,u,v)[0];seconds+=view.cost(a,min(l,r),max(l,r))
+                else:seconds+=view.costs[a]*d/c.arc_len[a]
+        if not isfinite(seconds):return None
+        if route.arcs and not c.arc_flags[route.arcs[-1]]&STOP and not any(c.arc_flags[a]&STOP and isfinite(view.cost(a)) for a in c.turns(route.arcs[-1])):return None
+        if not route.arcs and (stops:=route_evidence(network,target,src,route)) and not any(c.arc_flags[a]&STOP and isfinite(view.cost(a)) for a in stops):return None
+        routes.append(replace(route,seconds=seconds))
+    return replace(result,routes=tuple(routes),forward=(),group_lower=None)
+
+
 def _group_route(network,leader,member,route,view):
     """Reuse a real route only via the member's legal, paid initial root."""
     if leader==member:return route
@@ -651,7 +691,7 @@ def _simple_free_eligible(network,sources,views):
 
 
 @traced('solve',route_summary)
-def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=True,geometric=True,use_potential=None,_prepared=None,coverage=None,parking_reference=None,_weights=None,group_tolerance=0.,_overlay=None,proof_index=None,_proof_boarding=False,max_seconds=inf,reuse=True,_failed_car=None):
+def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=True,geometric=True,use_potential=None,_prepared=None,coverage=None,parking_reference=None,_weights=None,group_tolerance=0.,_overlay=None,proof_index=None,_proof_boarding=False,max_seconds=inf,reuse=True,_failed_car=None,incumbents=()):
     """Exact on the compiled finite transfer topology; no geographic claim."""
     if not sources:raise ValueError('no mobile sources')
     if max_seconds<0 or max_seconds!=max_seconds:raise ValueError('invalid route horizon')
@@ -664,6 +704,14 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     if any(s.mode=='taxi' and (s.free_radius or any(a.seconds+EPS<a.meters/s.walking_mps for a in s.roots)) for s in sources):raise ValueError('Taxi requires paid access')
     views=tuple(cost_views or (None,)*len(sources))
     if len(views)!=len(sources):raise ValueError('traffic/source dimension')
+    incumbent=None;incumbent_overlay=None
+    if incumbents and not (fixed and any(s.mode=='car' for s in sources)) and parking_reference is None:
+        if any(s.mode=='taxi' for s in sources):incumbent_overlay=_overlay if _overlay is not None else make_overlay(network,sources,target,views)
+        for candidate in incumbents:
+            if candidate is None:continue
+            priced=reprice_witness(network,sources,target,candidate,views,incumbent_overlay)
+            if priced is not None and priced.seconds<=max_seconds:
+                incumbent=priced;max_seconds=priced.seconds
     # Exact collapse remains available for all solves. Approximate grouping
     # is opt-in and returns a real upper witness plus the representative lower.
     if _weights is None and any(s.group is not None for s in sources):
@@ -717,14 +765,14 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         return Result(target.point,tuple(routes),0,0,None,empty,empty)
     if not fixed and not _proof_boarding and _weights is None and _overlay is None and geometric and use_grid and _simple_free_eligible(network,sources,views):
         upper=any(v is not None and v.enabled and v.kind=='upper' for v in views)
-        result=_simple_free(network,sources,views,proof_index,cancel,reuse and not upper,upper=limit)
-        if result is not None or _failed_car is None:return result if result is not None and result.seconds<=limit+EPS else None
+        result=_simple_free(network,sources,views,proof_index,cancel,reuse and not upper,upper=max_seconds)
+        if result is not None or incumbent is not None or _failed_car is None:return result if result is not None and result.seconds<=limit+EPS else incumbent
     weights=_weights or (1,)*len(sources)
     if _prepared is not None:
         if not fixed:raise ValueError('prepared approach requires fixed target')
         overlay,approach=_prepared
     else:
-        overlay=_overlay if _overlay is not None else make_overlay(network,sources,target,views)
+        overlay=_overlay if _overlay is not None else incumbent_overlay if incumbent_overlay is not None else make_overlay(network,sources,target,views)
         approach=None
         if fixed:
             cached=getattr(overlay,'_target_snap',None)
@@ -742,7 +790,8 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
                          _prepared=(overlay,approach),coverage=coverage,
                          parking_reference=None if parking_reference is None else (parking_reference[i],),
                          _weights=(1,),proof_index=proof_index,_proof_boarding=_proof_boarding,
-                         max_seconds=limit,reuse=reuse,_failed_car=failed)
+                         max_seconds=max_seconds if incumbent is not None else limit,reuse=reuse,_failed_car=failed,
+                         incumbents=(replace(incumbent,routes=(incumbent.routes[i],)),) if incumbent is not None else ())
             if result is not None:results.append(result)
             elif _failed_car is None:
                 if active():record('solver_no_route',reason='fixed_participant_unreachable',slot=i,mode=src.mode)
@@ -808,7 +857,8 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     # multiple people. Compute the distance to each source once per solve.
     free_air={kind:tuple(array('d',[-1.])*overlay.node_count(kind) for _ in sources)
               for kind in ('walk','car')} if not fixed and geometric else {}
-    best=None;U=max_seconds;fixed_best=[None]*len(sources);heap=[];settled=[0,0];box_distance=None
+    best=None;U=max_seconds;fixed_best=[(r.seconds,Ref(-1,r.steps)) for r in incumbent.routes] if fixed and incumbent is not None else [None]*len(sources)
+    heap=[];settled=[0,0];box_distance=None
     coarse=[{} for _ in sources];probed=set();probes=0;allow_probe=not fixed and any(s.mode=='taxi' for s in sources)
 
     def priority(i,layer,n,t):
@@ -978,9 +1028,9 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         if not fixed and overlay.stop(a):piece(i,'car',network.car.arc_edge[orig],l,r,t,cost,ref,p,q,step[3],orig)
         offer(i,RIDE,a,t+cost,Ref(ref.state,ref.tail+(step,)),f)
 
-    prior_result=None
-    warm_static=not fixed and reuse and not any(v is not None for v in views) and not isfinite(max_seconds) and not _proof_boarding and _weights is None and _overlay is None and geometric and use_grid
-    previous=getattr(network,'_free_witness',None) if warm_static else None
+    prior_result=incumbent if not fixed else None
+    warm_static=not fixed and reuse and not any(v is not None for v in views) and not isfinite(limit) and not _proof_boarding and _weights is None and _overlay is None and geometric and use_grid
+    previous=getattr(network,'_free_witness',None) if warm_static and prior_result is None else None
     if previous is not None:
         old_sources,old_result=previous
         if len(old_sources)==len(sources) and all((a.mode,a.walking_mps)==(b.mode,b.walking_mps) for a,b in zip(old_sources,sources)):

@@ -4,7 +4,7 @@ from math import inf,isfinite
 from time import monotonic
 from .matching import Evidence,Matcher,TrafficCostView,raster_candidate
 from ..overpass import FetchDeferred
-from ..solver import solve,continuous_relaxation,make_overlay
+from ..solver import solve,continuous_relaxation,make_overlay,route_evidence,reprice_witness
 from ..csr_graph import FWD,GPS,ROADS,STOP
 from ..snapping import Attachment,snap_rank
 from ..tile_grid import project
@@ -53,39 +53,6 @@ def verified_route(network,result,nominal,pessimistic):
         v is None or (not r.arcs or network.car.arc_flags[r.arcs[-1]]&STOP) and u.complete(r.arcs)
         and all(v.cost(a)==u.cost(a) and v.pieces.get(a)==u.pieces.get(a) for a in r.arcs)
         for v,u,r in zip(nominal,pessimistic,result.routes))
-
-
-def route_evidence(network,target,src,route):
-    # An arrival on a non-stoppable arc needs a legal outgoing stop.
-    driven=route.arcs;arcs=set(driven);c=network.car
-    if driven and not c.arc_flags[driven[-1]]&STOP:
-        arcs.update(a for a in c.turns(driven[-1]) if c.arc_flags[a]&STOP)
-    # A zero-drive free meeting still needs stop evidence.
-    if target is None and not arcs and src.mode in ('car','taxi'):
-        for a in src.roots:
-            if a.graph!='car':continue
-            connector=('gps' if src.mode=='car' else 'walk',src.point,a.point,a.meters,None)
-            if not route.steps or route.steps[0]==connector or not a.meters and route.steps[0][1]==a.point:arcs.update(network.car.arcs(a.edge))
-    return arcs
-
-def reprice_witness(network,sources,target,result,views):
-    """Reprice real route geometry in the actual cost view, not its old ETA."""
-    c=network.car;routes=[]
-    for view,src,route in zip(views,sources,result.routes):
-        if view is None:routes.append(route);continue
-        seconds=0.
-        for mode,p,q,d,a in route.steps:
-            if mode=='walk':seconds+=d/src.walking_mps
-            elif mode=='car' and d>0:
-                if a in view.pieces:
-                    u,v=c.point(c.arc_u[a]),c.point(c.arc_v[a])
-                    l,r=project(p,u,v)[0],project(q,u,v)[0];seconds+=view.cost(a,min(l,r),max(l,r))
-                else:seconds+=view.costs[a]*d/c.arc_len[a]
-        if not isfinite(seconds):return None
-        if route.arcs and not c.arc_flags[route.arcs[-1]]&STOP and not any(c.arc_flags[a]&STOP and isfinite(view.cost(a)) for a in c.turns(route.arcs[-1])):return None
-        if not route.arcs and (stops:=route_evidence(network,target,src,route)) and not any(c.arc_flags[a]&STOP and isfinite(view.cost(a)) for a in stops):return None
-        routes.append(replace(route,seconds=seconds))
-    return replace(result,routes=tuple(routes),forward=(),group_lower=None)
 
 
 def revalidate_witness(network,sources,target,flags,traffic,session,client,snapshot,cancel=None):
@@ -204,20 +171,9 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
             if island is not None:
                 if active():record('isolated_component',slot=island[0],size=len(island[1]),sealed=True)
                 witnesses[role]=(costs,None,kwargs.get('max_seconds',inf),reference);return None
-        limit=kwargs.get('max_seconds',inf);bound=limit
-        if not strict_fixed and reference is None:
-            for candidate in (static,incumbent,prior[1] if prior else None,witnesses.get('checkpoint')):
-                if candidate is None:continue
-                priced=reprice_witness(network,sources,target,candidate,costs)
-                if priced is not None:bound=min(bound,priced.seconds)
-        # A previous transfer cut may have disappeared. Only an actual
-        # solution within the bound proves the optimum; retry the original
-        # horizon on a bounded miss, never cache it as global failure.
-        result=None
-        if bound<limit:
-            result=solve(network,sources,target,cost_views=costs,cancel=callback,coverage=coverage,_overlay=overlay,**dict(kwargs,max_seconds=bound))
-        if result is None:result=solve(network,sources,target,cost_views=costs,cancel=callback,coverage=coverage,_overlay=overlay,**kwargs)
-        witnesses[role]=(costs,result,limit,reference)
+        result=solve(network,sources,target,cost_views=costs,cancel=callback,coverage=coverage,_overlay=overlay,
+                     incumbents=(static,incumbent,prior[1] if prior else None,witnesses.get('checkpoint')),**kwargs)
+        witnesses[role]=(costs,result,kwargs.get('max_seconds',inf),reference)
         return result
     saved=None
     def checkpoint(nom,nv):

@@ -1521,8 +1521,7 @@ def test_completed_nominal_failure_skips_duplicate_recovery_solve(tmp_path,monke
     assert attempted==[sources]
 
 
-@pytest.mark.parametrize('miss',[False,True])
-def test_nominal_uses_repriced_witness_bound_and_never_caches_bounded_miss(monkeypatch,miss):
+def test_nominal_passes_incumbent_to_one_solve(monkeypatch):
     from custom_components.meetup.traffic import scheduler
     points=[xy(0),xy(100),xy(200)]
     net=compile_network(osm(points,[((1,2,3),{'maxspeed':'36'})]))
@@ -1533,17 +1532,12 @@ def test_nominal_uses_repriced_witness_bound_and_never_caches_bounded_miss(monke
     expected=solve(net,starts,cost_views=(view,view))
     actual=scheduler.solve;calls=[]
     def counted(*args,**kw):
-        if kw['cost_views'][0].kind=='nominal':
-            calls.append(kw.get('max_seconds',inf))
-            if miss and len(calls)==1:return None
+        if kw['cost_views'][0].kind=='nominal':calls.append(kw['incumbents'])
         return actual(*args,**kw)
     monkeypatch.setattr(scheduler,'solve',counted)
     out=evaluate(net,starts,None,(True,True),FakeClient(),static=static,cache_only=True)
     assert out.nominal.seconds==pytest.approx(expected.seconds)
-    assert calls[0]==pytest.approx(static.seconds*2)
-    assert len(calls)==1+miss
-    if miss:assert calls[1]==inf
-
+    assert len(calls)==1 and calls[0][0] is static
 
 def test_repriced_witness_bound_is_not_reused_after_closure():
     from custom_components.meetup.traffic.scheduler import reprice_witness
@@ -1553,3 +1547,30 @@ def test_repriced_witness_bound_is_not_reused_after_closure():
     static=solve(net,starts);assert static
     view=TrafficCostView(net.car,{0:Observation('closed')})
     assert reprice_witness(net,starts,None,static,(view,view)) is None
+
+
+@pytest.mark.parametrize('mode',['walking','car','taxi'])
+def test_solver_incumbent_matches_unbounded_optimum(mode):
+    points=[xy(0),xy(100),xy(200),xy(300)]
+    net=compile_network(osm(points,[((1,2,3,4),{'maxspeed':'36'})]))
+    starts=tuple(src(net,p,mode) for p in (points[0],points[-1]))
+    static=solve(net,starts)
+    view=TrafficCostView(net.car,{a:Observation('vector',2.,2.,2.) for a in range(len(net.car.arc_edge))})
+    views=(view,view) if mode!='walking' else (None,None)
+    expected=solve(net,starts,cost_views=views,reuse=False)
+    bounded=solve(net,starts,cost_views=views,reuse=False,incumbents=(static,))
+    assert bounded.seconds==pytest.approx(expected.seconds,abs=1e-8)
+    assert bounded.point==pytest.approx(expected.point,abs=1e-9)
+
+
+def test_solver_rejects_disappeared_taxi_transfer_cut():
+    from custom_components.meetup.solver import reprice_witness,make_overlay,Result,Route
+    from custom_components.meetup.tile_grid import interpolate
+    points=[xy(0),xy(100),xy(200)]
+    net=compile_network(osm(points,[((1,2,3),{})]))
+    starts=(src(net,points[0],'taxi'),src(net,points[-1],'taxi'))
+    cut=interpolate(points[0],points[1],.5)
+    arc=next(a for a in net.car.outgoing(net.car.edge_u[0]) if net.car.arc_edge[a]==0)
+    candidate=Result(points[1],(Route(40.,(('walk',points[0],cut,50.,None),('car',cut,points[1],50.,arc))),Route(80.,(('walk',points[2],points[1],100.,None),))),0,0,None)
+    views=(None,None);overlay=make_overlay(net,starts,None,views)
+    assert reprice_witness(net,starts,None,candidate,views,overlay) is None
