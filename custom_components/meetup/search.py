@@ -525,6 +525,7 @@ class SearchEngine:
         if memo and memo[0]==key:return memo[1]
         failed={};initial_sources=sources
         tried=[{a.edge for a in src.roots} for src in sources]
+        rejected=[set() for _ in sources]
         if island is None and cost_views is not None and (target is not None or seed_point is not None) and any(s.mode=='car' for s in sources) and monotonic()<deadline:
             sources=self._reverse_traffic_recovery(sources,target,cost_views,blocked,failed,seed_point,cancel)
         for attempt in range(8):
@@ -544,17 +545,17 @@ class SearchEngine:
                 if isolated is not None and i!=isolated or target and failed and i not in failed:continue
                 if src.mode=='car':
                     c=self.network.car
-                    exhausted=set(failed.get(i,()))
+                    if island is not None and island[2]:rejected[i].update(a for kind,v in island[1] if kind=='car' for a in c.outgoing(v))
+                    exhausted=rejected[i]|set(failed.get(i,()))
                     if cost_views is not None and cost_views[i] is not None:exhausted.update(a for a in blocked if not isfinite(cost_views[i].cost(a)))
-                    if island is not None and island[2]:exhausted.update(a for kind,v in island[1] if kind=='car' for a in c.outgoing(v))
                     changed[i]=_retry_car(self.network,src,src.free_radius,pi*R,exhausted,cancel,
                                           last=True,tried=tried[i])
                 else:
                     roots=()
                     if src.mode=='taxi':
-                        c=self.network.car;tried={a.edge for a in src.roots if a.graph=='car'}
-                        def allowed(e):return e not in tried and (not cost_views or cost_views[i] is None or any(c.arc_flags[a]&STOP and isfinite(cost_views[i].cost(a)) for a in c.arcs(e))) and (island is None or all(('car',v) not in island[1] for v in c.endpoints(e)))
-                        if island is not None or not tried:
+                        c=self.network.car;taxi_tried={a.edge for a in src.roots if a.graph=='car'}
+                        def allowed(e):return e not in taxi_tried and (not cost_views or cost_views[i] is None or any(c.arc_flags[a]&STOP and isfinite(cost_views[i].cost(a)) for a in c.arcs(e))) and (island is None or all(('car',v) not in island[1] for v in c.endpoints(e)))
+                        if island is not None or not taxi_tried:
                             roots=safe_stops(self.network,None,src.point,pi*R,cancel,nearest_only=True,allowed=allowed)
                     excluded={v for kind,v in island[1] if kind=='walk'} if island is not None and island[2] else None
                     a=last_walk(self.network,src.point,src.roots,cancel,coverage=coverage,excluded=excluded)
@@ -564,6 +565,10 @@ class SearchEngine:
                 a=last_walk(self.network,target.point,target.walk,cancel,reverse=True,coverage=coverage)
                 if a is not None:new_target=replace(target,walk=target.walk+(a,),radius=max(target.radius,a.meters),recovered=True,air_fallback=True)
             if tuple(changed)==sources and new_target==target:break
+            # A different participant or target can make a rejected island viable again.
+            for i in range(len(sources)):
+                if new_target!=target or any(j!=i and a!=b for j,(a,b) in enumerate(zip(sources,changed))):
+                    rejected[i].clear();tried[i].clear()
             sources=tuple(changed);target=new_target;failed.clear()
             if active():event('recovery_stage',stage='last_resort',sources=[snap_summary(x) for x in sources],target=snap_summary(target) if target else None)
         else:result=None;attempt=8  # bounded recovery is not an impossibility proof

@@ -235,7 +235,7 @@ def test_car_recovery_across_sealed_islands_is_explicit_uncertain_assumption(tmp
     assert out['route_available'] and out['position_assumption_uncertain'] and out['estimate'],out
     assert not out.get('within_tolerance') and out['snap_recovered']==[0]
     assert out['paths'][0]['features'][0]['properties']['mode']=='gps'
-    assert not any(f['properties']['mode']=='car' for f in out['paths'][0]['features'])
+    assert not any(f['properties']['mode']=='car' for f in out['paths'][0]['features']),out['paths'][0]
 
 
 def test_missing_snap_only_checks_its_own_frontier(tmp_path,monkeypatch):
@@ -1081,3 +1081,19 @@ def test_car_recovery_replaces_root_in_geometric_order():
     assert second.position_assumption_uncertain and third.position_assumption_uncertain
     assert all(x.roots[0].seconds==0. for x in (original,second,third))
     assert search._retry_car(net,third,5.,105.,set(),None,tried=tried)==third
+
+
+def test_car_recovery_never_reenters_previously_rejected_island(tmp_path):
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    points=[destination(destination(center,90.,x),0.,y) for x,ys in ((0.,(0.,10.,20.,30.)),(100.,(0.,10.,20.,30.)),(200.,(0.,10.,20.,30.,40.,50.,60.,70.))) for y in ys]
+    net=compile_network(osm(points,[((1,2,3,4),{}),((5,6,7,8),{}),((9,10,11,12,13,14,15,16),{})]))
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.network=net;engine.guard=ConnectorGuard(net)
+    coverage=search.Coverage(frozenset({key}));engine.open_index=search.OpenIndex.build(net,coverage)
+    source=make_source(net,engine.guard,points[0],'car',1.4,1.,0.)
+    target=prepare_target(net,engine.guard,points[8],1.)
+    recovered,_,result=engine._last_resort((source,),target,coverage,None,1.,after_failure=True)
+    assert result is not None
+    assert len(recovered[0].roots)==1
+    assert net.car.edge_way[recovered[0].roots[0].edge]==102
+    assert recovered[0].position_assumption_uncertain
