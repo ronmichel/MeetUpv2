@@ -1,0 +1,102 @@
+name: Extended ten paired Oberbayern divergences
+on:
+  push:
+    branches: ['diagnostic/extended-ten-paired-regressions']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {artifact: 'paired-2-25-1', seed: '202612102521', case: '1'}
+          - {artifact: 'paired-2-25-1', seed: '202612102521', case: '10'}
+          - {artifact: 'paired-4-5-1', seed: '202612100541', case: '9'}
+          - {artifact: 'paired-3-5-1', seed: '202612100531', case: '5'}
+          - {artifact: 'paired-4-15-0', seed: '202612101540', case: '0'}
+          - {artifact: 'paired-2-25-0', seed: '202612102520', case: '2'}
+          - {artifact: 'paired-3-25-0', seed: '202612102530', case: '6'}
+          - {artifact: 'paired-3-15-0', seed: '202612101530', case: '2'}
+          - {artifact: 'paired-2-5-1', seed: '202612100521', case: '1'}
+          - {artifact: 'paired-4-15-0', seed: '202612101540', case: '1'}
+    env:
+      MAIN_SHA: '9d961cb41bba47c45f3867de07defac69156927b'
+      PR_SHA: 'd6be8f234a9b2cf74b8bc0135160582880c39240'
+      PYTHONHASHSEED: '0'
+      SEED: ${{ matrix.seed }}
+      CASE: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pytest aiohttp
+      - uses: actions/download-artifact@v4
+        with:
+          name: oberbayern-pbf
+          run-id: 48320812694
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/osm
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          run-id: 48431255438
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/original
+      - name: Pin both versions and identical fixtures
+        run: |
+          set -euo pipefail
+          (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
+          git worktree add --detach "$RUNNER_TEMP/main" "$MAIN_SHA"
+          git worktree add --detach "$RUNNER_TEMP/pr54" "$PR_SHA"
+          for version in main pr54; do
+            cp scripts/compare_legacy.py scripts/replay_oberbayern.py scripts/diagnose_ten_paired.py "$RUNNER_TEMP/$version/scripts/"
+          done
+      - name: Production replay and fixed-domain ablations
+        run: |
+          set -uo pipefail
+          mkdir -p "$RUNNER_TEMP/results"
+          status=0
+          for version in main pr54; do
+            for mode in replay fixed; do
+              out="$RUNNER_TEMP/results/$version/$mode"
+              mkdir -p "$out"
+              (cd "$RUNNER_TEMP/$version" && python -u scripts/diagnose_ten_paired.py "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" "$RUNNER_TEMP/original" "$SEED" "$CASE" "$out" "$mode") 2>&1 | tee "$out/run.log" || status=1
+            done
+          done
+          exit "$status"
+      - name: Compare exact fixed-domain evidence
+        if: always()
+        run: |
+          python - <<'PY'
+          import json,os
+          from pathlib import Path
+          root=Path(os.environ['RUNNER_TEMP'])/'results'
+          a,b=[json.loads((root/v/'fixed/fixed.json').read_text()) for v in ('main','pr54')]
+          evidence={k:a[k]==b[k] for k in ('graph','tiles','traffic_hash','car_arcs','walk_edges','traffic_tiles','closed')}
+          rows=[]
+          for phase in ('cold','unchanged','moved','restored'):
+              x,y=a['phases'][phase],b['phases'][phase]
+              row={'phase':phase,'main_error':x.get('diagnostic_error'),'pr54_error':y.get('diagnostic_error')}
+              for stage in ('normal','static_recovered','fixed_before_traffic_recovery','fixed_final'):
+                  u,v=x.get(stage,{}),y.get(stage,{})
+                  row[stage]={'main_eta':u.get('eta'),'pr54_eta':v.get('eta'),'same_source_roots':u.get('roots')==v.get('roots'),'same_target_roots':u.get('target_roots')==v.get('target_roots')}
+              rows.append(row)
+          report={'seed':os.environ['SEED'],'case':os.environ['CASE'],'evidence':evidence,'rows':rows}
+          print('EXTENDED_PAIR',json.dumps(report))
+          (root/'paired-diagnosis.json').write_text(json.dumps(report,indent=2))
+          assert all(evidence.values()), 'Evidence mismatch; do not compare ETAs'
+          assert not any(r['main_error'] or r['pr54_error'] for r in rows), 'Incomplete diagnostic'
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: extended-${{ matrix.seed }}-${{ matrix.case }}
+          path: ${{ runner.temp }}/results/
+          retention-days: 90
