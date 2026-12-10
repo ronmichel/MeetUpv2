@@ -298,6 +298,8 @@ class SearchEngine:
         for stage in ('gps','car_nearest','guarded','unguarded'):
             if result is not None:break
             changed=list(sources)
+            if stage=='car_nearest' and isolated is None and target is None and failed and any(s.mode!='car' for s in sources):
+                changed=list(self._recover_car_toward(sources,target,(None,)*len(sources),(),failed,None,cancel,wide=radius+recovery))
             for i,src in enumerate(sources):
                 if isolated is not None and isolated[2] and i!=isolated[0] or target and failed and i not in failed:continue
                 p=positions[mobile[i]]
@@ -305,7 +307,7 @@ class SearchEngine:
                     if stage in ('gps','guarded') or stage=='unguarded' and coverage.clearance(src.point)>max(radius,recovery)+SAFETY:
                         changed[i]=relax_source(self.network,self.guard,src,radius,recovery,p.accuracy,stage,cancel,
                                                 wide=coverage.clearance(src.point)-SAFETY if stage=='guarded' else 0.)
-                elif stage in ('gps','car_nearest') and i in failed:
+                elif stage in ('gps','car_nearest') and i in failed and changed[i]==src:
                     wide=p.accuracy if stage=='gps' else max(radius+recovery,coverage.clearance(src.point)-SAFETY) if src.roots[0].meters>radius else radius+recovery
                     changed[i]=_retry_car(self.network,src,radius,wide,failed[i],cancel,previous=previous[i] if previous else None,tried=tried[i])
             new_target=target
@@ -317,7 +319,7 @@ class SearchEngine:
                 if active():event('recovery_stage',stage=stage,sources=[snap_summary(x) for x in sources],target=snap_summary(target) if target else None)
                 result=route()
         row=(sources,target,result);self.static_memo=(key,row,isolated,solve_key if normal else None);return row
-    def _recover_car_toward(self,sources,target,views,blocked,failed,seed_point,cancel):
+    def _recover_car_toward(self,sources,target,views,blocked,failed,seed_point,cancel,*,wide=pi*R):
         """Reverse legal Car entries on the solver's split graph, only after route failure."""
         n=self.network;c=n.car;changed=list(sources);extra=()
         if target is None:
@@ -371,7 +373,7 @@ class SearchEngine:
             def accept(e,q):
                 u,v=c.endpoints(e)
                 return reaches(e,project(src.point,c.point(u),c.point(v),length=c.edge_len[e])[0])
-            changed[i]=_retry_car(n,src,src.free_radius,pi*R,(),cancel,last=True,allowed=accept)
+            changed[i]=_retry_car(n,src,src.free_radius,wide,(),cancel,last=True,allowed=accept)
         return tuple(changed)
 
     @traced('last_resort',lambda row:route_summary(row[2]))
@@ -452,7 +454,7 @@ class SearchEngine:
         focused=island is not None and not island[2]
         if focused:
             i=island[0];frontier_sources,frontier_target=(sources[i:i+1],None) if i<len(sources) else ((),target)
-        components=set() if focused else {c for s in frontier_sources for c in s.competitor_components}
+        components=set()
         component_tiles={point_tile(p) for p in meta.get('target_frontier',())}
         def add_points(points):
             if focused:
@@ -788,7 +790,7 @@ class _SearchRun:
     def _recover_closed_traffic(self,baseline,terminal,candidates):
         e=self.engine;cancel=self.timed_cancel
         closed=frozenset(a for v in self.views if v is not None for a in v.states if not isfinite(v.cost(a)))
-        if not (closed and (terminal or not (candidates and candidates[0][0]==0))):return
+        if not (closed and (terminal or self.traffic_missing and self.traffic_expansions>=1 and not (candidates and candidates[0][0]<=1))):return
         ss,tt,alternative=e._last_resort(self.sources,self.target,self.coverage,cancel,self.radius,deadline=self.connection_deadline,cost_views=self.views,blocked=closed,seed_point=baseline.point,after_failure=True)
         if not alternative:return
         # The recovery solve already used the nominal traffic view.
@@ -952,6 +954,7 @@ class _SearchRun:
                 try:self.sources,self.target,self.result=e._static(self.positions,self.mobile,self.anchor,self.radius,self.car_recovery,self.target_recovery,self.coverage,cancel,self.previous,self.tolerance,last_loaded=self.fallback_snap,can_expand=can_expand,allow_recovery=not self.blocked,**({'carried':carried} if carried else {}))
                 except SnapError as exc:self.result=None;snap_failed=True;failed_slot=getattr(exc,'slot',None);failed_radius=getattr(exc,'radius',None);snap_reason=str(exc);self.reason=_prefer(self.reason,snap_reason)
                 if self.blocked and self.result is None:break
+                carried_slots=tuple(i for i,s,roots in zip(self.mobile,self.sources,carried) if i in carried_slots and any(a in s.roots for a in roots))
                 if self.result is not None:self.retained=False
                 self.domains=[self.radius+self.car_recovery if p.mode=='car' and not p.stationary else max(self.radius,self.car_recovery) if snap_failed and not p.stationary else self.radius for p in self.positions]
                 if self.anchor is not None:self.domains[self.anchor]=max(self.radius,self.target_recovery if self.positions[self.anchor].zone else self.radius)
