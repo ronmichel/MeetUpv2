@@ -217,11 +217,10 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
             same=lv is nv
             # When costs only increase, a static lower remains valid. Strict
             # Car parking selection additionally requires an unchanged domain.
-            monotone=static is not None and static.group_lower is None
-            if strict_fixed:
-                monotone=monotone and all(v is None or finite_domain(v) for v in nv)
+            static_exact=static is not None and static.group_lower is None
+            monotone=static_exact and (not strict_fixed or all(v is None or finite_domain(v) for v in nv))
             nom=static if static_usable(nv) else route(nv,group_tolerance=0. if same and not monotone else tolerance)
-            lo=nom if same and nom is not None and nom.group_lower is None else static if not same and monotone and static_usable(lv) else None
+            lo=nom if same and nom is not None and nom.group_lower is None else static if not same and static_exact and static_usable(lv) else None
             if strategy=='vector':break
             unseen={a for a in arcs_of(nom) if observations.get(a) is None}
             if not unseen:break
