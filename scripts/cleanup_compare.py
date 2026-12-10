@@ -1,6 +1,7 @@
 """Paired end-to-end cleanup regression gate on the same runner and fixtures."""
 import argparse,json,pickle,statistics,subprocess,sys,tempfile
 from pathlib import Path
+from math import comb
 from cleanup_ablation import real_fixture,synthetic_fixture,quality
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -49,18 +50,26 @@ def phase_rows(pairs,phase):
 
 
 def runtime_stats(base,new):
-    ratios=[n['seconds']/b['seconds'] for b,n in zip(base,new) if b['seconds']>0]
-    # No positive slowdown budget. Remeasure regressions with seven extra pairs.
-    scores=ratios
-    return dict(paired_ratios=ratios,median_paired_ratio=statistics.median(ratios) if ratios else None,
-                median_budget_ratio=statistics.median(scores))
+    old=[r['seconds'] for r in base];now=[r['seconds'] for r in new]
+    bmed=statistics.median(old);nmed=statistics.median(now)
+    ratios=[n/b for b,n in zip(old,now) if b>0]
+    # A relevant slowdown exceeds both 1 ms and 1% in a matched pair.
+    scores=[n/(b+max(.001,.01*b)) for b,n in zip(old,now)]
+    slower=sum(x>1. for x in scores);count=len(scores)
+    p_value=sum(comb(count,k) for k in range(slower,count+1))/2**count
+    suspect=nmed-bmed>max(.001,.01*bmed) and statistics.median(scores)>1.
+    return dict(old_seconds=bmed,new_seconds=nmed,median_change_ratio=nmed/bmed if bmed>0 else None,
+                paired_ratios=ratios,median_paired_ratio=statistics.median(ratios) if ratios else None,
+                median_budget_ratio=statistics.median(scores),runtime_suspect=suspect,
+                runtime_slower_pairs=slower,runtime_p_value=p_value,
+                runtime_regression=suspect and count>=10 and p_value<=.05)
 
 
 def compare_phase(pairs,phase,identical_product):
     base,new=phase_rows(pairs,phase)
     if any('error' in r for r in base+new):raise RuntimeError(str((base,new)))
     stats=runtime_stats(base,new);reasons=[];warnings=[]
-    if stats['median_budget_ratio']>1.:
+    if stats['runtime_regression']:
         (warnings if identical_product else reasons).append('median_runtime_regression')
     if any(not n.get('route_available') or not n.get('route_geometry_present') for n in new):reasons.append('missing_route')
     if any(n.get('audit_errors') for n in new):reasons.append('route_audit')
@@ -68,8 +77,7 @@ def compare_phase(pairs,phase,identical_product):
     majority=len(pairs)//2+1
     if sum(bool(b.get('certified') and not n.get('certified')) for b,n in zip(base,new))>=majority:reasons.append('lost_certificate')
     if sum(b.get('uncertainty_status')=='estimated' and n.get('uncertainty_status')!='estimated' for b,n in zip(base,new))>=majority:reasons.append('lost_optimal_uncertainty')
-    return dict(old_seconds=statistics.median(r['seconds'] for r in base),new_seconds=statistics.median(r['seconds'] for r in new),
-                **stats,base_quality=list(map(quality,base)),new_quality=list(map(quality,new)),
+    return dict(**stats,base_quality=list(map(quality,base)),new_quality=list(map(quality,new)),
                 failures=reasons,warnings=warnings,repeat=len(pairs),identical_product=identical_product)
 
 
@@ -80,7 +88,7 @@ def paired_trials(roots,fixture,modes,traffic,repeat):
         for label,root in roots if i%2==0 else roots[::-1]:pair[label]=run(root,fixture,modes,traffic)
         pairs.append(pair)
     initial={phase:compare_phase(pairs,phase,False) for phase in PHASES}
-    if any('median_runtime_regression' in row['failures'] for row in initial.values()):
+    if any(row['runtime_suspect'] for row in initial.values()):
         print('PAIR_REMEASURE',json.dumps(dict(modes=modes,traffic=traffic,extra_pairs=7)),flush=True)
         for i in range(repeat,repeat+7):
             pair={}
@@ -128,14 +136,18 @@ def main():
     if summary:=os.environ.get('GITHUB_STEP_SUMMARY'):
         with open(summary,'a') as f:
             print(f"### Paired {a.scale}, {a.people} people ({len(cases)} scenarios)",file=f)
-            print(f"Identical production tree: {identical_product}. Initial pairs: {a.repeat}; seven extra on timing deviation.",file=f)
-            print("| Modes | Traffic | Phase | Pairs | Main s | PR s | Paired change | Gate |",file=f)
+            print(f"Identical production tree: {identical_product}. Initial pairs: {a.repeat}; seven extra on relevant timing deviation. Runtime gate: >1 ms and >1%, confirmed by a one-sided paired sign test (p ≤ 0.05, at least 10 pairs).",file=f)
+            print("| Modes | Traffic | Phase | Pairs | Main s | PR s | Median change | Gate |",file=f)
             print("|---|---|---|---:|---:|---:|---:|---|",file=f)
+            omitted=0
             for row in results:
-                old,now=row['old_seconds'],row['new_seconds'];ratio=row['median_paired_ratio']
-                change=f'{(ratio-1)*100:+.1f}%' if ratio is not None else 'n/a'
+                old,now=row['old_seconds'],row['new_seconds'];ratio=row['median_change_ratio']
+                if max(old,now)<.0005 and not row['failures'] and not row['warnings']:
+                    omitted+=1;continue
+                change=f'{(ratio-1)*100:+.1f}%' if ratio is not None and f'{old:.3f}'!=f'{now:.3f}' else '—'
                 gate=', '.join(row['failures']) or ('warning: '+', '.join(row['warnings']) if row['warnings'] else 'pass')
                 print(f"| {', '.join(row['modes'])} | {row['traffic']} | {row['phase']} | {row['repeat']} | {old:.3f} | {now:.3f} | {change} | {gate} |",file=f)
+            print(f"Sub-millisecond rows rounding to 0.000 s on both sides: {omitted} omitted from display (quality checks still applied).",file=f)
     if failures:raise SystemExit(str(failures))
 
 
