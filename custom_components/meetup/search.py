@@ -103,7 +103,7 @@ class SearchEngine:
         self.provider=provider;self.prepared=prepared;self.client=traffic_client
         self.records={};self._invalidate_graph_memos();self.last_together=False;self.previous_point=None;self.previous_modes=None;self.previous_snaps={};self.map_span=None;self.near_groups=();self.group_sources=();self.witness_tiles=set()
     def _invalidate_graph_memos(self):
-        self.key=None;self.network=None;self.guard=None;self.open_index=None;self.static_memo=None;self.target_memo=None;self.source_memo={};self.proof_memo=None;self._prepared_dirty=False;self._compiled_records={};self._append_parent=None
+        self.key=None;self.network=None;self.guard=None;self.open_index=None;self.static_memo=None;self.target_memo=None;self.source_memo={};self.proof_memo=None;self._prepared_dirty=False;self._compiled_records={}
     def clear(self):
         self.records.clear();self.provider.disk.protect(());self._invalidate_graph_memos();self.previous_point=None;self.previous_modes=None;self.previous_snaps.clear();self.map_span=None;self.near_groups=();self.witness_tiles.clear();self.provider.disk.clear();self.provider.repair_after.clear();self.prepared.clear()
     @traced('graph_activation')
@@ -137,7 +137,6 @@ class SearchEngine:
         guard=ConnectorGuard(network,self.guard if previous is not None else None)
         # A new graph owns a new fingerprint map; saved witnesses retain the old map.
         self._invalidate_graph_memos();self.key=key;self.network=network;self.guard=guard;self.open_index=OpenIndex.build(network,Coverage(frozenset(self.records)),previous);self._prepared_dirty=dirty;self._compiled_records={k:r.fingerprint for k,r in self.records.items()}
-        self._append_parent=id(previous[0]) if previous is not None else None
         if active():event('graph_activate',method='incremental' if previous is not None else 'full_compile' if dirty else 'prepared_hit',profile=network.profile,
                            tiles=len(self.records),walk_nodes=len(network.walk.osm_id),walk_edges=len(network.walk.edge_len),car_nodes=len(network.car.osm_id),
                            car_arcs=len(network.car.arc_edge),obstacles=len(network.obstacles),open_walk=len(self.open_index.walk),open_car=len(self.open_index.car),clean=network.clean,issues=network.issues)
@@ -363,14 +362,14 @@ class SearchEngine:
             if cancel:cancel()
             if not (after_failure and known):
                 island=self._isolated_walk(sources,target,coverage,cancel,radius);failed.clear()
-            if island is None and after_failure and cost_views is not None and target is None:
-                island=make_overlay(self.network,sources,target,cost_views).isolated(sources,cost_views,self.open_index,cancel=cancel,after_failure=True)
             if island is None and not after_failure:
                 result=solve(self.network,sources,target,cost_views=cost_views,cancel=cancel,coverage=coverage,
                     group_tolerance=tolerance,proof_index=self.open_index if cost_views is None else None,
                     _failed_car=failed if target or any(s.mode=='car' for s in sources) else None,
                     incumbents=(incumbent[2],) if incumbent is not None and incumbent[:2]==(sources,target) else ())
                 if result is not None:break
+            if island is None and cost_views is not None and target is None:
+                island=make_overlay(self.network,sources,target,cost_views).isolated(sources,cost_views,self.open_index,cancel=cancel,after_failure=True)
             after_failure=False;known=None
             if not allow_recovery or can_expand and island is not None and not island[2]:break
             if island and island[2] and island[0]<len(sources) and sources[island[0]].mode=='car':
@@ -420,8 +419,7 @@ class SearchEngine:
 
     def _rank_frontier(self,positions,sources,target,coverage,domains,snap_failed,failed_slot,result,traffic_missing,pairs,meta,unavailable_tiles,connection_area,cancel):
         car=self.network.car
-        island=next((m[i] for m,i in ((self.static_memo,2),(self.resort_memo,3))
-                     if m and m[1]==(sources,target,None)),None) if result is None and sources else None
+        island=self.static_memo[2] if result is None and sources and self.static_memo and self.static_memo[1]==(sources,target,None) else None
         frontier_sources,frontier_target=sources,target
         focused=island is not None and not island[2]
         if focused:

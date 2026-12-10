@@ -599,23 +599,14 @@ def test_traffic_recovery_proof_uses_recovered_source_domain(tmp_path,monkeypatc
     a=destination(center,270.,100.);b=destination(center,90.,100.)
     engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path),FakeClient())
     engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{'maxspeed':'36'})])),time.time(),'test')
-    actual=engine._route_positions
+    actual=engine._route_model
     recovered=[]
-    def static(*args,**kw):
-        src,target,r=actual(*args,**kw)
+    def route_model(*args,**kw):
+        (src,target,r),diagnosis=actual(*args,**kw)
         assert r is not None
         recovered[:]=[(tuple(replace(x,free_radius=900.,position_assumption_uncertain=True) for x in src),target,r)]
-        return src,target,None
-    monkeypatch.setattr(engine,'_route_positions',static)
-    monkeypatch.setattr(engine,'_isolated_walk',lambda *args,**kw:None)
-    # Force the early island recovery only in calculate, not inside _static.
-    original=engine._route_positions
-    def isolated_static(*args,**kw):
-        row=original(*args,**kw)
-        monkeypatch.setattr(engine,'_isolated_walk',lambda *args,**kw:(0,set(),True))
-        return row
-    monkeypatch.setattr(engine,'_route_positions',isolated_static)
-    monkeypatch.setattr(engine,'_route_model',lambda *args,**kw:(recovered[0],(None,{},[])))
+        return recovered[0],diagnosis
+    monkeypatch.setattr(engine,'_route_model',route_model)
     calls=[];actual_proof=search.proof
     def proof(net,index,sources,target,result,coverage,domains,*args,**kw):
         calls.append((sources,domains))
