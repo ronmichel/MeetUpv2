@@ -103,7 +103,7 @@ def test_paired_gate_uses_matched_timing_and_keeps_correctness_strict(monkeypatc
     # The independent medians imply a regression; only one pair is slow.
     pairs=[dict(base=[row(b)],new=[row(n)]) for b,n in ((.1,.1),(.2,1.),(1.,1.))]
     assert not compare_phase(pairs,'cold',False)['failures']
-    pairs=[dict(base=[row(.2)],new=[row(.4)]) for _ in range(3)]
+    pairs=[dict(base=[row(.2)],new=[row(.4)]) for _ in range(10)]
     assert compare_phase(pairs,'cold',False)['failures']==['median_runtime_regression']
     same=compare_phase(pairs,'cold',True)
     assert not same['failures'] and same['warnings']==['median_runtime_regression']
@@ -125,7 +125,7 @@ def test_paired_remeasures_only_suspect_scenarios(monkeypatch):
     pairs,initial=compare.paired_trials(roots,None,('car','stationary'),True,3)
     assert len(pairs)==10 and len(calls)==20
     assert calls[:6]==['base','new','new','base','base','new']
-    assert initial['cold']['failures']==['median_runtime_regression']
+    assert initial['cold']['runtime_suspect'] and not initial['cold']['failures']
     assert not compare.compare_phase(pairs,'cold',False)['failures']
     calls.clear()
     monkeypatch.setattr(compare,'run',lambda *args:[dict(phase=p,seconds=.2,route_available=True,route_geometry_present=True,eta=100.) for p in compare.PHASES])
