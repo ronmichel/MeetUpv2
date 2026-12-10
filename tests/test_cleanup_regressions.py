@@ -1107,3 +1107,33 @@ def test_car_recovery_never_reenters_previously_rejected_island(tmp_path):
     assert len(recovered[0].roots)==1
     assert net.car.edge_way[recovered[0].roots[0].edge]==102
     assert recovered[0].position_assumption_uncertain
+
+
+
+def test_last_resort_reuses_static_failure_and_tried_roots(tmp_path,monkeypatch):
+    from test_core import src
+    points=[xy(0,y) for y in (0,20,40)]+[xy(100,y) for y in (0,20,40)]
+    net=compile_network(osm(points,[((1,4),{}),((2,5),{}),((3,6),{})]))
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.network=net;engine.guard=ConnectorGuard(net)
+    coverage=search.Coverage(frozenset(point_tile(p) for p in points))
+    engine.open_index=search.OpenIndex((),())
+    original=src(net,points[0],'car',5.)
+    tried={original.roots[0].edge}
+    current=search._retry_car(net,original,5.,105.,(),None,tried=tried)
+    target=prepare_target(net,engine.guard,points[2],1.)
+    sources=(current,)
+    failed={0:set(net.car.arcs(current.roots[0].edge))}
+    engine.static_memo=(None,(sources,target,None),None,None,(failed,[tried],coverage.keys,5.))
+    monkeypatch.setattr(engine,'_isolated_walk',lambda *args,**kw:None)
+    actual=search.solve;calls=[]
+    def solve(network,ss,*args,**kw):
+        calls.append(ss)
+        assert ss!=sources
+        return actual(network,ss,*args,**kw)
+    monkeypatch.setattr(search,'solve',solve)
+    ss,_,result=engine._last_resort(sources,target,coverage,None,5.,after_failure=True)
+    assert result is not None and len(calls)==1
+    assert net.car.edge_way[ss[0].roots[0].edge]==102
+    assert engine._last_resort(sources,target,coverage,None,5.,after_failure=True)[2] is result
+    assert len(calls)==1
