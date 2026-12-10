@@ -363,8 +363,7 @@ class SearchEngine:
         known=known if known and known[1]==(sources,target,None) and known[4] and known[4][2:]==(coverage.keys,radius) else None
         island=known[2] if known else None
         failed,tried=(dict(known[4][0]),[set(x) for x in known[4][1]]) if known else ({},[set() for _ in sources])
-        stages=('walk_component','target_component','gps','car_nearest','guarded','unguarded','last')
-        start=0 if local else len(stages)-1
+        stages=('walk_component','target_component','gps','car_nearest','guarded','unguarded') if local else ()
         steps={};visited=set();result=None;origin=(sources,target);entry_pending=bool(entries);entry_trial=False
         while monotonic()<deadline and sources:
             if cancel:cancel()
@@ -400,20 +399,14 @@ class SearchEngine:
                 if all(sources[i].mode=='car' and any(c.arc_v[a] in opened for a in arcs) for i,arcs in failed.items()):
                     island=(min(failed),set(),False);break
             slot=island[0] if island and island[2] else None
-            changed,new_target=sources,target;step=len(stages)
-            while monotonic()<deadline:
+            changed,new_target=sources,target
+            for stage in chain(steps.setdefault(slot,iter(stages)),('last',)):
+                if monotonic()>=deadline or stage=='last' and local and can_expand and slot is None:break
                 if cancel:cancel()
-                step=steps.get(slot,start)
-                if step>=len(stages) or local and can_expand and step==len(stages)-1 and slot is None:break
-                stage=stages[step]
-                if stage!='last':steps[slot]=step+1
                 changed,new_target=self._advance_slots(sources,target,stage,coverage,cancel,radius,failed,island,tried,
                     positions=positions,recovery=recovery,target_recovery=target_recovery,previous=previous,cost_views=cost_views,seed_point=seed_point)
                 if (changed,new_target) not in visited:break
-                if stage=='last':
-                    steps[slot]=len(stages);break
-            else:break
-            if step>=len(stages) or (changed,new_target) in visited:break
+            if (changed,new_target) in visited:break
             if active():event('recovery_stage',stage=stage,sources=[snap_summary(z) for z in changed],target=snap_summary(new_target) if new_target else None)
             sources,target=changed,new_target
         return (sources,target,result),(island,failed,tried)
@@ -746,9 +739,7 @@ class _SearchRun:
         if entries or loaded:
             def query(ss,tt,views):
                 nonlocal traffic
-                base=solve(e.network,ss,tt,cancel=cancel,coverage=self.coverage)
-                if base is None:return None,views
-                traffic=evaluate_model(ss,tt,base)
+                traffic=evaluate_model(ss,tt,None)
                 return (traffic.nominal if initial.nominal is None or usable(traffic,ss) else None),traffic.nominal_views
             (ss,tt,result),_=e._route_model(*origin,self.coverage,cancel,self.radius,after_failure=True,
                 cost_views=traffic.nominal_views,seed_point=baseline.point,deadline=self.connection_deadline,
