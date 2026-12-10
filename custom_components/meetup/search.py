@@ -216,7 +216,7 @@ class SearchEngine:
         n=self.network;c=n.car;changed=list(sources);last=stage=='last'
         slot=island[0] if island and (last or island[2]) else None
         nodes=island[1] if island and island[2] else ()
-        domains=self._entry_domains(sources,target,cost_views or (None,)*len(sources),failed,seed_point,cancel) if stage in ('car_nearest','last') and (slot is None or target is not None) and any(src.mode=='car' for src in sources) and (failed or cost_views is not None or target) else {}
+        domains=self._entry_domains(sources,target,cost_views or (None,)*len(sources),failed,seed_point,cancel) if stage in ('guarded','last') and (slot is None or target is not None) and any(src.mode=='car' for src in sources) and (failed or cost_views is not None or target) else {}
         for i,src in enumerate(sources):
             if stage=='entry':
                 if i not in entries:continue
@@ -234,7 +234,7 @@ class SearchEngine:
                     view=cost_views[i] if cost_views else None
                     if view is not None:excluded.update(a for a in view.states if not isfinite(view.cost(a)))
                     wide=pi*R;r=src.free_radius
-                elif stage in ('gps','car_nearest') and i in failed and changed[i]==src:
+                elif stage in ('gps','guarded') and i in failed:
                     excluded=failed[i];r=radius
                     wide=positions[i].accuracy if stage=='gps' else max(radius+recovery,coverage.clearance(src.point)-SAFETY) if src.roots[0].meters>radius else radius+recovery
                 else:continue
@@ -244,7 +244,7 @@ class SearchEngine:
                 roots=safe_stops(n,None,src.point,pi*R,cancel,nearest_only=True,allowed=lambda e:e not in used and all(('car',v) not in nodes for v in c.endpoints(e)) and (not cost_views or cost_views[i] is None or any(isfinite(cost_views[i].cost(a)) for a in c.arcs(e)))) if src.mode=='taxi' and (island or not used) else ()
                 a=last_walk(n,src.point,src.roots,cancel,coverage=coverage,excluded={v for k,v in nodes if k=='walk'} if nodes else None)
                 changed[i]=extend_roots(src,tuple(roots)+((a,) if a else ()))
-            elif stage=='walk_component' and src.mode=='walking' and coverage.clearance(src.point)>radius+SAFETY:
+            elif stage=='component' and src.mode=='walking' and coverage.clearance(src.point)>radius+SAFETY:
                 changed[i]=extend_roots(src,recovery_walk_roots(n,self.guard,src.roots[0],src.point,radius,coverage,cancel),uncertain=False)
             elif stage in ('gps','guarded') or stage=='unguarded' and coverage.clearance(src.point)>max(radius,recovery)+SAFETY:
                 changed[i]=relax_source(n,self.guard,src,radius,recovery,positions[i].accuracy,stage,cancel,
@@ -254,7 +254,7 @@ class SearchEngine:
             if last:
                 a=last_walk(n,target.point,target.walk,cancel,reverse=True,coverage=coverage,excluded={v for k,v in nodes if k=='walk'} if nodes else None)
                 if a:new_target=replace(target,walk=target.walk+(a,),radius=max(target.radius,a.meters),recovered=True,air_fallback=True)
-            elif stage=='target_component' and target.walk and any(s.mode!='taxi' for s in sources) and coverage.clearance(target.point)>target.radius+SAFETY:
+            elif stage=='component' and target.walk and any(s.mode!='taxi' for s in sources) and coverage.clearance(target.point)>target.radius+SAFETY:
                 extra=recovery_walk_roots(n,self.guard,target.walk[0],target.point,min(target.radius,max(radius,target_recovery)),coverage,cancel,reverse=True,max_roots=8 if target.air_fallback else None)
                 if extra:new_target=replace(target,walk=target.walk+extra,recovered=True)
             elif stage=='guarded' or stage=='unguarded' and coverage.clearance(target.point)>max(radius,target_recovery)+SAFETY:
@@ -363,7 +363,7 @@ class SearchEngine:
         known=known if known and known[1]==(sources,target,None) and known[4] and known[4][2:]==(coverage.keys,radius) else None
         island=known[2] if known else None
         failed,tried=(dict(known[4][0]),[set(x) for x in known[4][1]]) if known else ({},[set() for _ in sources])
-        stages=('walk_component','target_component','gps','car_nearest','guarded','unguarded') if local else ()
+        stages=('component','gps','guarded','unguarded') if local else ()
         steps={};visited=set();result=None;origin=(sources,target);entry_pending=bool(entries);entry_trial=False
         while monotonic()<deadline and sources:
             if cancel:cancel()
