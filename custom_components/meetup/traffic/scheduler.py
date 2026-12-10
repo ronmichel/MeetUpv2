@@ -167,24 +167,23 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
         witnesses={};network._traffic_memo=(memo_key,witnesses)
     uv=None
     def route(costs,role=None,**kwargs):
-        # A previous exact optimum survives a finite monotone cost
-        # increase outside its own route, provided the split and stopping
-        # domains are unchanged. Strict parking is a separate objective.
+        # Monotone costs preserve failure, or an exact optimum whose witness
+        # and stopping domain are unchanged. Strict parking is a separate objective.
         role=role or next((v.kind for v in costs if v is not None),None)
         reference=kwargs.get('parking_reference')
         prior=witnesses.get(role)
         if prior and prior[3]==reference:
             old,result,old_limit,_=prior;limit=kwargs.get('max_seconds',inf)
             same=same_costs(old,costs)
-            if result is None and same and limit<=old_limit:return None
-            if result is not None and result.seconds<=limit+1e-8 and (result.group_lower is None or
-                    role=='nominal' and result.seconds-result.group_lower<=kwargs.get('group_tolerance',0.)+1e-8):
+            valid=limit<=old_limit if result is None else result.seconds<=limit+1e-8 and (result.group_lower is None or
+                    role=='nominal' and result.seconds-result.group_lower<=kwargs.get('group_tolerance',0.)+1e-8)
+            if valid:
                 if same:return result
                 if reference is None and not strict_fixed and all(a is None or a.covered==b.covered for a,b in zip(old,costs)):
-                    for a,b,r in zip(old,costs,result.routes):
+                    for a,b,r in zip(old,costs,result.routes if result else (None,)*len(costs)):
                         if a is None:continue
                         changed={k for k in a.states.keys()|b.states.keys() if a.costs[k]!=b.costs[k] or a.pieces.get(k)!=b.pieces.get(k)}
-                        if changed.intersection(r.arcs) or any(not isfinite(b.costs[k]) or b.costs[k]<a.costs[k] or a.pieces.get(k)!=b.pieces.get(k) for k in changed):break
+                        if any(b.costs[k]<a.costs[k] or a.pieces.get(k)!=b.pieces.get(k) or r is not None and (not isfinite(b.costs[k]) or k in r.arcs) for k in changed):break
                     else:return result
         # A legal nominal route is mandatory; only additional proof work
         # may be interrupted by the refresh budget.

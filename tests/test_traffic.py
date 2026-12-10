@@ -1389,3 +1389,32 @@ def test_failed_nominal_skips_duplicate_proof_solves(monkeypatch):
     result=evaluate(n,starts,goal,[True],FakeClient((Feature((a,b),'residential',None,None,True),)),static=static,tolerance=.01)
     assert result.nominal is None and result.upper is None and result.lower is None
     assert calls==[('nominal',)]
+
+
+@pytest.mark.parametrize('change',['slower','closure','reopen','split'])
+def test_completed_failure_reused_only_for_monotone_unchanged_split_domain(monkeypatch,change):
+    from custom_components.meetup.traffic import scheduler
+    points=[xy(0),xy(100),xy(200)]
+    net=compile_network(osm(points,[((1,2),{'oneway':'yes'}),((2,3),{'oneway':'yes'})]))
+    starts=tuple(src(net,p,'car') for p in (points[0],points[-1]))
+    static=solve(net,starts);assert static
+    a,b=sorted(range(len(net.car.arc_edge)),key=lambda a:net.car.edge_way[net.car.arc_edge[a]],reverse=True)
+    evidence={a:Observation('closed'),b:Observation('vector',1.,1.,1.)}
+    monkeypatch.setattr(Matcher,'bulk',lambda *args,**kwargs:Evidence(evidence))
+    original=scheduler.solve;calls=[]
+    def counted(*args,**kwargs):
+        calls.append(kwargs['cost_views'][0].kind)
+        return original(*args,**kwargs)
+    monkeypatch.setattr(scheduler,'solve',counted)
+    client=FakeClient()
+    first=evaluate(net,starts,None,(True,True),client,static=static,cache_only=True)
+    assert first.nominal is None and calls==['nominal']
+    calls.clear()
+    if change=='slower':evidence[b]=Observation('vector',2.,2.,2.)
+    elif change=='closure':evidence[b]=Observation('closed')
+    elif change=='reopen':evidence[a]=Observation('vector',2.,2.,2.)
+    else:evidence[b]=Observation('vector',1.,1.,1.,((.4,.6,inf,inf,inf),))
+    second=evaluate(net,starts,None,(True,True),client,static=static,cache_only=True)
+    if change in ('slower','closure'):assert not calls and second.nominal is None
+    else:assert 'nominal' in calls
+    if change=='reopen':assert second.nominal is not None
