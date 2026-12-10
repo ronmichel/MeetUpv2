@@ -1482,3 +1482,40 @@ def test_geometric_escape_does_not_depend_on_eta_and_retries_failed_candidate(mo
     assert sources==(candidates[1],) and slots==(0,)
     assert traffic.nominal is escaped and escaped.seconds>degraded.seconds
     assert published==[escaped]
+
+
+@pytest.mark.parametrize('failure',[None,'no_tile_progress','refresh_limit','time_limit'])
+def test_completed_nominal_failure_skips_duplicate_recovery_solve(tmp_path,monkeypatch,failure):
+    from custom_components.meetup import search
+    from custom_components.meetup.csr_overlay import TransferOverlay
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.tile_grid import Coverage,point_tile
+    from custom_components.meetup.traffic.scheduler import TrafficSession
+    points=[xy(x) for x in (0,100,200,300)]
+    net=compile_network(osm(points,[((1,2),{}),((2,3),{'foot':'no'}),((3,4),{})]))
+    sources=tuple(src(net,p,'taxi') for p in (points[0],points[-1]))
+    static=solve(net,sources);assert static is not None
+    def observe(self,a,run):
+        return Observation('closed') if net.car.edge_way[net.car.arc_edge[a]]==101 else Observation('unmonitored',1.,1.,1.)
+    mock_observations(monkeypatch,observe)
+    client=FakeClient();session=TrafficSession(client.begin(),failure=failure)
+    traffic=evaluate(net,sources,None,(True,True),client,static=static,session=session,cache_only=True)
+    assert traffic.nominal is None and traffic.reason==(failure or 'traffic_no_route')
+    engine=search.SearchEngine(None,None,client)
+    engine.network=net;engine.open_index=OpenIndex((),())
+    run=search._SearchRun.__new__(search._SearchRun)
+    run.engine=engine;run.sources=sources;run.target=None;run.traffic=traffic
+    run.views=traffic.nominal_views;run.coverage=Coverage(frozenset(point_tile(p) for p in points))
+    run.radius=10.;run.connection_deadline=inf;run.timed_cancel=None
+    # Inconclusive bounded isolation must not force a second weighted solve
+    # of the unchanged, already exhausted model.
+    monkeypatch.setattr(TransferOverlay,'isolated',lambda *args,**kw:None)
+    monkeypatch.setattr(engine,'_isolated_walk',lambda *args,**kw:None)
+    monkeypatch.setattr(search,'solve',lambda *args,**kw:pytest.fail('duplicate weighted solve'))
+    attempted=[]
+    def advance(ss,tt,*args,**kw):
+        attempted.append(ss)
+        return ss,tt
+    monkeypatch.setattr(engine,'_advance_slots',advance)
+    run._recover_closed_traffic(static,True,())
+    assert attempted==[sources]

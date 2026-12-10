@@ -777,7 +777,9 @@ class _SearchRun:
         e=self.engine;cancel=self.timed_cancel
         closed=frozenset(a for v in self.views if v is not None for a in v.states if not isfinite(v.cost(a)))
         if not (closed and (terminal or self.traffic_missing and self.traffic_expansions>=1 and not (candidates and candidates[0][0]<=1))):return
-        ss,tt,alternative=e._last_resort(self.sources,self.target,self.coverage,cancel,self.radius,deadline=self.connection_deadline,cost_views=self.views,blocked=closed,seed_point=baseline.point,after_failure=self.traffic.reason=='traffic_no_route')
+        # A returned nominal failure is complete; the scheduler reason describes
+        # evidence/proof progress, not whether the mandatory solve finished.
+        ss,tt,alternative=e._last_resort(self.sources,self.target,self.coverage,cancel,self.radius,deadline=self.connection_deadline,cost_views=self.views,blocked=closed,seed_point=baseline.point,after_failure=True)
         if not alternative:return
         # The recovery solve already used the nominal traffic view.
         # Revalidate new arcs on pinned evidence; never use traffic as the static optimistic bound.
