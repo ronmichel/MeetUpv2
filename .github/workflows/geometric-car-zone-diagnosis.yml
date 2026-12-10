@@ -1,0 +1,47 @@
+name: Geometric Car snap and zone cache diagnosis
+on:
+  push:
+    branches: ['diagnostic/geometric-car-and-zone-regression']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [geometric_car, zone_cache]
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pytest aiohttp
+      - uses: actions/download-artifact@v4
+        with:
+          name: oberbayern-pbf
+          run-id: 48320812694
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/osm
+      - uses: actions/download-artifact@v4
+        with:
+          name: paired-2-25-1
+          run-id: 48431255438
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/fixture
+      - name: Replay exact saved fixture
+        env:
+          DIAG: ${{ matrix.test }}
+          PYTHONHASHSEED: '0'
+        run: |
+          set -euo pipefail
+          (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
+          mkdir -p "$RUNNER_TEMP/results"
+          python -u "scripts/diagnose_${DIAG}.py" "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" "$RUNNER_TEMP/fixture/fixtures.json" "$RUNNER_TEMP/results"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: diagnosis-${{ matrix.test }}
+          path: ${{ runner.temp }}/results/
