@@ -68,17 +68,11 @@ def route_evidence(network,target,src,route):
             if not route.steps or route.steps[0]==connector or not a.meters and route.steps[0][1]==a.point:arcs.update(network.car.arcs(a.edge))
     return arcs
 
-def revalidate_witness(network,sources,target,flags,traffic,session,client,snapshot,cancel=None):
-    """Reprice a feasible witness on the current graph and pinned evidence."""
-    if traffic is None or traffic.nominal is None or not snapshot<=session.run.snapshot.keys():return None
-    matcher=Matcher.shared(network,client);c=network.car;observations=Evidence();routes=[]
-    used=set().union(*(route_evidence(network,target,s,r) for f,s,r in zip(flags,sources,traffic.nominal.routes) if f))
-    for a in used:
-        if cancel:cancel()
-        observations[a]=matcher.observe(a,session.run)
-    view=TrafficCostView(c,observations,'nominal')
-    for flag,src,route in zip(flags,sources,traffic.nominal.routes):
-        if not flag:routes.append(route);continue
+def reprice_witness(network,sources,target,result,views):
+    """Reprice real route geometry in the actual cost view, not its old ETA."""
+    c=network.car;routes=[]
+    for view,src,route in zip(views,sources,result.routes):
+        if view is None:routes.append(route);continue
         seconds=0.
         for mode,p,q,d,a in route.steps:
             if mode=='walk':seconds+=d/src.walking_mps
@@ -91,13 +85,26 @@ def revalidate_witness(network,sources,target,flags,traffic,session,client,snaps
         if route.arcs and not c.arc_flags[route.arcs[-1]]&STOP and not any(c.arc_flags[a]&STOP and isfinite(view.cost(a)) for a in c.turns(route.arcs[-1])):return None
         if not route.arcs and (stops:=route_evidence(network,target,src,route)) and not any(c.arc_flags[a]&STOP and isfinite(view.cost(a)) for a in stops):return None
         routes.append(replace(route,seconds=seconds))
-    nominal=replace(traffic.nominal,routes=tuple(routes),forward=(),group_lower=None)
-    return replace(traffic,nominal=nominal,lower=None,upper=None,observations=observations,nominal_views=tuple(view if f else None for f in flags),
+    return replace(result,routes=tuple(routes),forward=(),group_lower=None)
+
+
+def revalidate_witness(network,sources,target,flags,traffic,session,client,snapshot,cancel=None):
+    """Reprice a feasible witness on the current graph and pinned evidence."""
+    if traffic is None or traffic.nominal is None or not snapshot<=session.run.snapshot.keys():return None
+    matcher=Matcher.shared(network,client);observations=Evidence()
+    used=set().union(*(route_evidence(network,target,s,r) for f,s,r in zip(flags,sources,traffic.nominal.routes) if f))
+    for a in used:
+        if cancel:cancel()
+        observations[a]=matcher.observe(a,session.run)
+    view=TrafficCostView(network.car,observations,'nominal');views=tuple(view if f else None for f in flags)
+    nominal=reprice_witness(network,sources,target,traffic.nominal,views)
+    if nominal is None:return None
+    return replace(traffic,nominal=nominal,lower=None,upper=None,observations=observations,nominal_views=views,
                    incomplete=not view.complete(used),requests=session.run.requests,alternative_gap=0.)
 
 
 @traced('traffic_eval',lambda r:dict(lower=r.lower.seconds if r.lower else None,nominal=r.nominal.seconds if r.nominal else None,upper=r.upper.seconds if r.upper else None,observed_arcs=len(r.observations),reason=r.reason,incomplete=r.incomplete,requests=r.requests))
-def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_only=False,cancel=None,max_requests=20,time_budget=None,session=None,coverage=None,on_validated=None,optimization_remaining=None,open_index=None):
+def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_only=False,cancel=None,max_requests=20,time_budget=None,session=None,coverage=None,on_validated=None,optimization_remaining=None,open_index=None,incumbent=None):
     if len(flags)!=len(sources):raise ValueError('traffic/source dimension')
     session=session or TrafficSession(client.begin());run=session.run
     started=monotonic() if time_budget is not None else None
@@ -197,8 +204,20 @@ def evaluate(network,sources,target,flags,client,*,static,tolerance=10.,cache_on
             if island is not None:
                 if active():record('isolated_component',slot=island[0],size=len(island[1]),sealed=True)
                 witnesses[role]=(costs,None,kwargs.get('max_seconds',inf),reference);return None
-        result=solve(network,sources,target,cost_views=costs,cancel=callback,coverage=coverage,_overlay=overlay,**kwargs)
-        witnesses[role]=(costs,result,kwargs.get('max_seconds',inf),reference)
+        limit=kwargs.get('max_seconds',inf);bound=limit
+        if not strict_fixed and reference is None:
+            for candidate in (static,incumbent,prior[1] if prior else None,witnesses.get('checkpoint')):
+                if candidate is None:continue
+                priced=reprice_witness(network,sources,target,candidate,costs)
+                if priced is not None:bound=min(bound,priced.seconds)
+        # A previous transfer cut may have disappeared. Only an actual
+        # solution within the bound proves the optimum; retry the original
+        # horizon on a bounded miss, never cache it as global failure.
+        result=None
+        if bound<limit:
+            result=solve(network,sources,target,cost_views=costs,cancel=callback,coverage=coverage,_overlay=overlay,**dict(kwargs,max_seconds=bound))
+        if result is None:result=solve(network,sources,target,cost_views=costs,cancel=callback,coverage=coverage,_overlay=overlay,**kwargs)
+        witnesses[role]=(costs,result,limit,reference)
         return result
     saved=None
     def checkpoint(nom,nv):

@@ -1161,3 +1161,27 @@ def test_shared_recovery_step_preserves_healthy_slots(tmp_path,stage):
     if stage=='last':
         assert changed[0]!=sources[0] and changed[0].position_assumption_uncertain
         assert all(a.seconds>=a.meters/changed[0].walking_mps-1e-8 for a in changed[0].roots)
+
+
+@pytest.mark.parametrize('same_starts',[False,True])
+def test_static_witness_horizon_only_for_matching_start_hypothesis(tmp_path,monkeypatch,same_starts):
+    from test_core import src
+    points=[xy(0),xy(100),xy(200)]
+    net=compile_network(osm(points,[((1,2,3),{})]))
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.network=net;engine.guard=ConnectorGuard(net)
+    engine.open_index=search.OpenIndex((),())
+    engine.near_groups=(None,None)
+    coverage=search.Coverage(frozenset(point_tile(p) for p in points))
+    starts=tuple(src(net,p,'walking',10.) for p in (points[0],points[-1]))
+    old=(starts,None,search.solve(net,starts))
+    positions=(Position(points[0] if same_starts else points[1],'walking',1.4,None),Position(points[-1],'walking',1.4,None))
+    actual=search.solve;limits=[]
+    def counted(*args,**kw):
+        limits.append(kw.get('max_seconds',float('inf')))
+        return actual(*args,**kw)
+    monkeypatch.setattr(search,'solve',counted)
+    _,_,result=engine._static(positions,(0,1),None,10.,500.,500.,coverage,None,incumbent=old)
+    assert result is not None
+    if same_starts:assert limits==[old[2].seconds]
+    else:assert limits==[float('inf')]

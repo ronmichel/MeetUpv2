@@ -255,7 +255,7 @@ class SearchEngine:
         return tuple(changed),new_target
 
     @traced('static_routing',lambda row:route_summary(row[2]))
-    def _static(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.,*,last_loaded=False,can_expand=False,allow_recovery=True,carried=()):
+    def _static(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.,*,last_loaded=False,can_expand=False,allow_recovery=True,carried=(),incumbent=None):
         key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous,self.near_groups,tolerance,last_loaded,can_expand,allow_recovery,self.network.max_speed_mps,carried)
         if self.static_memo and self.static_memo[0]==key:
             event('static_cache_hit');return self.static_memo[1]
@@ -309,8 +309,13 @@ class SearchEngine:
                     failed[i]=set()
                     if sealed:tried[i].update(self.network.car.arc_edge[a] for k,v in nodes if k=='car' for a in self.network.car.outgoing(v))
                 return None
-            return solve(self.network,sources,target,cancel=cancel,coverage=coverage,group_tolerance=tolerance,proof_index=self.open_index,
-                         _failed_car=failed if target or any(s.mode=='car' for s in sources) else None)
+            opts=dict(cancel=cancel,coverage=coverage,group_tolerance=tolerance,proof_index=self.open_index,
+                      _failed_car=failed if target or any(s.mode=='car' for s in sources) else None)
+            if incumbent is not None and incumbent[:2]==(sources,target) and not (target and not target.meeting_only and any(s.mode=='car' for s in sources)):
+                bounded=solve(self.network,sources,target,max_seconds=incumbent[2].seconds,**opts)
+                if bounded is not None:return bounded
+                failed.clear()
+            return solve(self.network,sources,target,**opts)
         result=route()
         normal=result is not None
         if not normal and carried:
@@ -534,14 +539,15 @@ class SearchEngine:
             except SnapError:pass
         return result,traffic,held
 
-    def _evaluate_and_recover_traffic(self,sources,target,result,enabled,accuracy,mobile,car_recovery,radius,previous,tolerance,coverage,session,cache_only,cancel,optimization_remaining,failed_traffic,on_validated,*,allow_recovery=True):
+    def _evaluate_and_recover_traffic(self,sources,target,result,enabled,accuracy,mobile,car_recovery,radius,previous,tolerance,coverage,session,cache_only,cancel,optimization_remaining,failed_traffic,on_validated,*,allow_recovery=True,incumbents=()):
         baseline=result;recovered_traffic=()
         failure_key=(self.key,sources,target,frozenset(session.run.snapshot))
         reuse_failure=failed_traffic is not None and failed_traffic[0]==failure_key
         def checkpoint(tr,ss,rr):
             if not _distant_car_walk(tr.nominal,ss,enabled,radius,baseline):on_validated(tr,ss,target,rr)
         def run(ss,base,validated):
-            return evaluate(self.network,ss,target,enabled,self.client,static=base,tolerance=tolerance,session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,on_validated=validated,optimization_remaining=optimization_remaining,open_index=self.open_index)
+            incumbent=min((w.result for w in incumbents if w.sources==ss and w.target==target),key=lambda r:r.seconds,default=None)
+            return evaluate(self.network,ss,target,enabled,self.client,static=base,tolerance=tolerance,session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,on_validated=validated,optimization_remaining=optimization_remaining,open_index=self.open_index,incumbent=incumbent)
         traffic=failed_traffic[1] if reuse_failure else run(sources,result,lambda tr:checkpoint(tr,sources,()))
         if allow_recovery and not reuse_failure and (traffic.nominal is None or _distant_car_walk(traffic.nominal,sources,enabled,radius,baseline) or optimization_remaining()>0 and traffic.reason!='time_limit' and any(f and s.mode=='car' and not r.arcs for f,s,r in zip(enabled,sources,traffic.nominal.routes))):
             accepted=[]
@@ -931,15 +937,18 @@ class _SearchRun:
         while True:
             try:
                 cancel()
+                prior=e.static_memo[1] if e.static_memo and e.static_memo[1][2] is not None else None
+                old,records=e.network,e._compiled_records
                 self.coverage=Coverage(frozenset(e.records));e.activate(cancel,profile=self.profile,max_speed_mps=self.car_cap)
                 if self.repair_budget and not e.network.clean and any(x.startswith('conflicting_') for x in e.network.issues):
                     self._repair_conflicts()
-                if self.progress is not None:self.refresh()
+                if self.routes or self.progress is not None:self.refresh()
+                if prior is not None and not _witness_current(old,e.network,prior[2],records,e._compiled_records):prior=None
                 carried,carried_slots=self._carried_roots()
                 self.sources=();self.target=None;self.meta={};snap_failed=False;failed_slot=None;failed_radius=None
                 memory_ok=len(e.records)<self.connection_tiles and sum(len(r.elements) for r in e.records.values())<self.connection_elements
                 can_expand=not self.force_recovery and not self.blocked and self.max_extensions>0 and memory_ok and any(self.coverage.area+tile_area(k)<=self.connection_area+1e-8 for k in self.coverage.frontier())
-                try:self.sources,self.target,self.result=e._static(self.positions,self.mobile,self.anchor,self.radius,self.car_recovery,self.target_recovery,self.coverage,cancel,self.previous,self.tolerance,last_loaded=self.fallback_snap,can_expand=can_expand,allow_recovery=not self.blocked,**({'carried':carried} if carried else {}))
+                try:self.sources,self.target,self.result=e._static(self.positions,self.mobile,self.anchor,self.radius,self.car_recovery,self.target_recovery,self.coverage,cancel,self.previous,self.tolerance,last_loaded=self.fallback_snap,can_expand=can_expand,allow_recovery=not self.blocked,incumbent=prior,**({'carried':carried} if carried else {}))
                 except SnapError as exc:self.result=None;snap_failed=True;failed_slot=getattr(exc,'slot',None);failed_radius=getattr(exc,'radius',None);snap_reason=str(exc);self.reason=_prefer(self.reason,snap_reason)
                 if self.blocked and self.result is None:break
                 carried_slots=tuple(i for i,s,roots in zip(self.mobile,self.sources,carried) if i in carried_slots and any(a in s.roots for a in roots))
@@ -1002,7 +1011,7 @@ class _SearchRun:
                         self.fallback_snap=True;self.reason=None;continue
                 if terminal and self.result is None and self.sources and not self.connected:self.recover_last()
                 if self.session is not None and self.result and (not mandatory or terminal or not self.routes or self.traffic_missing):
-                    self.sources,self.traffic,baseline,self.recovered_traffic=e._evaluate_and_recover_traffic(self.sources,self.target,self.result,self.enabled,tuple(self.positions[i].accuracy for i in self.mobile),self.mobile,self.car_recovery,self.radius,self.previous,self.tolerance,self.coverage,self.session,self.traffic_only,cancel,lambda:self.expansion_deadline-monotonic(),self.failed_traffic,lambda tr,ss,tt,rr:self.checkpoint(tr,ss,tt,tuple(sorted(set(rr)|set(carried_slots)))),allow_recovery=not self.blocked)
+                    self.sources,self.traffic,baseline,self.recovered_traffic=e._evaluate_and_recover_traffic(self.sources,self.target,self.result,self.enabled,tuple(self.positions[i].accuracy for i in self.mobile),self.mobile,self.car_recovery,self.radius,self.previous,self.tolerance,self.coverage,self.session,self.traffic_only,cancel,lambda:self.expansion_deadline-monotonic(),self.failed_traffic,lambda tr,ss,tt,rr:self.checkpoint(tr,ss,tt,tuple(sorted(set(rr)|set(carried_slots)))),allow_recovery=not self.blocked,incumbents=tuple(self.routes.values()))
                     self.result=self.traffic.nominal;self.views=self.traffic.nominal_views
                     self.recovered_traffic=tuple(sorted(set(self.recovered_traffic)|set(carried_slots)))
                     if self.result is None:

@@ -1519,3 +1519,37 @@ def test_completed_nominal_failure_skips_duplicate_recovery_solve(tmp_path,monke
     monkeypatch.setattr(engine,'_advance_slots',advance)
     run._recover_closed_traffic(static,True,())
     assert attempted==[sources]
+
+
+@pytest.mark.parametrize('miss',[False,True])
+def test_nominal_uses_repriced_witness_bound_and_never_caches_bounded_miss(monkeypatch,miss):
+    from custom_components.meetup.traffic import scheduler
+    points=[xy(0),xy(100),xy(200)]
+    net=compile_network(osm(points,[((1,2,3),{'maxspeed':'36'})]))
+    starts=tuple(src(net,p,'car') for p in (points[0],points[-1]))
+    static=solve(net,starts)
+    mock_observations(monkeypatch,lambda *args:Observation('vector',2.,2.,2.))
+    view=TrafficCostView(net.car,{a:Observation('vector',2.,2.,2.) for a in range(len(net.car.arc_edge))})
+    expected=solve(net,starts,cost_views=(view,view))
+    actual=scheduler.solve;calls=[]
+    def counted(*args,**kw):
+        if kw['cost_views'][0].kind=='nominal':
+            calls.append(kw.get('max_seconds',inf))
+            if miss and len(calls)==1:return None
+        return actual(*args,**kw)
+    monkeypatch.setattr(scheduler,'solve',counted)
+    out=evaluate(net,starts,None,(True,True),FakeClient(),static=static,cache_only=True)
+    assert out.nominal.seconds==pytest.approx(expected.seconds)
+    assert calls[0]==pytest.approx(static.seconds*2)
+    assert len(calls)==1+miss
+    if miss:assert calls[1]==inf
+
+
+def test_repriced_witness_bound_is_not_reused_after_closure():
+    from custom_components.meetup.traffic.scheduler import reprice_witness
+    points=[xy(0),xy(100)]
+    net=compile_network(osm(points,[((1,2),{'oneway':'yes','foot':'no'})]))
+    starts=tuple(src(net,p,'car') for p in points)
+    static=solve(net,starts);assert static
+    view=TrafficCostView(net.car,{0:Observation('closed')})
+    assert reprice_witness(net,starts,None,static,(view,view)) is None
