@@ -216,7 +216,7 @@ class SearchEngine:
         n=self.network;c=n.car;changed=list(sources);last=stage=='last'
         slot=island[0] if island and (last or island[2]) else None
         nodes=island[1] if island and island[2] else ()
-        domains=self._entry_domains(sources,target,cost_views or (None,)*len(sources),failed,seed_point,cancel) if stage in ('car_nearest','last') and any(src.mode=='car' for src in sources) and (failed or cost_views is not None or target) else {}
+        domains=self._entry_domains(sources,target,cost_views or (None,)*len(sources),failed,seed_point,cancel) if stage in ('car_nearest','last') and (slot is None or target is not None) and any(src.mode=='car' for src in sources) and (failed or cost_views is not None or target) else {}
         for i,src in enumerate(sources):
             if stage=='entry':
                 if i not in entries:continue
