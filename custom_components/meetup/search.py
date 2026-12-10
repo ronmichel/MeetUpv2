@@ -11,7 +11,7 @@ from .tile_grid import Coverage,SAFETY,R,CAR_CAP,point_tile,tile_bbox,tile_area,
 from .tiles import records_key
 from .csr_graph import compile_network,routing_element,STOP,row
 from .connector import ConnectorGuard
-from .snapping import Attachment,make_source,strict_car,relax_source,last_walk,safe_walk,safe_stops,walking_component,recovery_walk_roots,extend_roots,SnapError,recover_blocked,distant_car_walk
+from .snapping import Attachment,make_source,strict_car,relax_source,last_walk,safe_walk,safe_stops,walking_component,recovery_walk_roots,extend_roots,SnapError,traffic_entry_domain,distant_car_walk
 from .zone_approach import prepare_target
 from .solver import solve,make_overlay
 from .bounds import OpenIndex,proof,outside_for_result,sealed_unreachable,snap_metadata
@@ -65,13 +65,17 @@ def _witness_current(old,network,result,records,compiled):
     return True
 
 
-def _retry_car(network,src,radius,wide,seen,cancel,*,previous=None,last=False,tried=None,allowed=None):
+def _retry_car(network,src,radius,wide,seen,cancel,*,previous=None,last=False,tried=None,allowed=None,verified_radius=None):
     if wide is None or wide<=0:return src
     if tried is None:tried=set()
     tried.update(a.edge for a in src.roots)
     try:alt=strict_car(network,src.point,radius,wide,cancel=cancel,previous=previous,
                        excluded=seen,tried=tried,last=last,allowed=allowed)
     except SnapError:return src
+    if verified_radius is not None:
+        uncertain=alt.roots[0].meters>verified_radius
+        return replace(src,roots=alt.roots,free_radius=max(src.free_radius,wide if uncertain else verified_radius),
+                       recovered=True,position_assumption_uncertain=src.position_assumption_uncertain or uncertain)
     return replace(extend_roots(src,alt.roots),free_radius=max(src.free_radius,alt.free_radius))
 
 
@@ -207,18 +211,23 @@ class SearchEngine:
                     if z not in seen:seen.add(z);stack.append(z)
         event('isolated_component',slot=i,size=size,sealed=not open_);return i,seen,not open_
 
-    def _advance_slots(self,sources,target,stage,coverage,cancel,radius,failed,island,tried,*,positions=(),recovery=0.,target_recovery=0.,previous=(),cost_views=None,seed_point=None):
+    def _advance_slots(self,sources,target,stage,coverage,cancel,radius,failed,island,tried,*,positions=(),recovery=0.,target_recovery=0.,previous=(),cost_views=None,seed_point=None,entries=None):
         """One candidate policy for local stages and loaded-map recovery."""
         n=self.network;c=n.car;changed=list(sources);last=stage=='last'
         slot=island[0] if island and (last or island[2]) else None
         nodes=island[1] if island and island[2] else ()
-        if stage in ('car_nearest','last') and any(src.mode=='car' for src in sources) and (failed or cost_views is not None or target):
-            changed=list(self._directed_entries(sources,target,cost_views or (None,)*len(sources),failed,seed_point,cancel,wide=pi*R if last else radius+recovery))
-            if slot is not None:changed=[z if i==slot else sources[i] for i,z in enumerate(changed)]
+        domains=self._entry_domains(sources,target,cost_views or (None,)*len(sources),failed,seed_point,cancel) if stage in ('car_nearest','last') and any(src.mode=='car' for src in sources) and (failed or cost_views is not None or target) else {}
         for i,src in enumerate(sources):
+            if stage=='entry':
+                if i not in entries:continue
+                r,wide,allowed=entries[i]
+                changed[i]=_retry_car(n,src,r,wide,(),cancel,previous=previous[i] if previous else None,tried=tried[i],allowed=allowed,verified_radius=r)
+                continue
             if slot is not None and i!=slot or target and failed and i not in failed:continue
             if src.mode=='car':
-                if changed[i]!=src:continue
+                if i in domains:
+                    if domains[i] is not None:changed[i]=_retry_car(n,src,src.free_radius,pi*R if last else radius+recovery,(),cancel,last=True,tried=tried[i],allowed=domains[i])
+                    continue
                 if last:
                     tried[i].update(c.arc_edge[a] for k,v in nodes if k=='car' for a in c.outgoing(v))
                     excluded=set(failed.get(i,()))
@@ -230,7 +239,7 @@ class SearchEngine:
                     wide=positions[i].accuracy if stage=='gps' else max(radius+recovery,coverage.clearance(src.point)-SAFETY) if src.roots[0].meters>radius else radius+recovery
                 else:continue
                 changed[i]=_retry_car(n,src,r,wide,excluded,cancel,previous=previous[i] if previous else None,last=last,tried=tried[i])
-            elif last:
+            elif last and not any(domains.values()):
                 used={a.edge for a in src.roots if a.graph=='car'}
                 roots=safe_stops(n,None,src.point,pi*R,cancel,nearest_only=True,allowed=lambda e:e not in used and all(('car',v) not in nodes for v in c.endpoints(e)) and (not cost_views or cost_views[i] is None or any(isfinite(cost_views[i].cost(a)) for a in c.arcs(e)))) if src.mode=='taxi' and (island or not used) else ()
                 a=last_walk(n,src.point,src.roots,cancel,coverage=coverage,excluded={v for k,v in nodes if k=='walk'} if nodes else None)
@@ -241,7 +250,7 @@ class SearchEngine:
                 changed[i]=relax_source(n,self.guard,src,radius,recovery,positions[i].accuracy,stage,cancel,
                                         wide=coverage.clearance(src.point)-SAFETY if stage=='guarded' else 0.)
         new_target=target
-        if target and (slot is None or slot==len(sources)):
+        if target and (slot is None or slot==len(sources)) and (not last or tuple(changed)==sources):
             if last:
                 a=last_walk(n,target.point,target.walk,cancel,reverse=True,coverage=coverage,excluded={v for k,v in nodes if k=='walk'} if nodes else None)
                 if a:new_target=replace(target,walk=target.walk+(a,),radius=max(target.radius,a.meters),recovered=True,air_fallback=True)
@@ -252,7 +261,7 @@ class SearchEngine:
                 extra=tuple(a for a in safe_walk(n,self.guard if stage=='guarded' else None,target.point,max(radius,target_recovery),cancel) if a not in target.walk)
                 if extra:new_target=replace(target,walk=target.walk+extra,recovered=True,air_fallback=True)
         for i,seen in enumerate(tried):
-            if new_target!=target or any(j!=i and a!=b for j,(a,b) in enumerate(zip(sources,changed))):seen.clear()
+            if stage!='entry' and (new_target!=target or any(j!=i and a!=b for j,(a,b) in enumerate(zip(sources,changed)))):seen.clear()
         return tuple(changed),new_target
 
     @traced('static_routing',lambda row:route_summary(row[2]))
@@ -306,9 +315,9 @@ class SearchEngine:
         self.static_memo=(key,row,island,solve_key if row[:2]==(sources,target) and row[2] is not None else None,(failed,tried,coverage.keys,radius))
         return row
 
-    def _directed_entries(self,sources,target,views,failed,seed_point,cancel,*,wide=pi*R):
+    def _entry_domains(self,sources,target,views,failed,seed_point,cancel):
         """Reverse legal Car entries on the solver's split graph, only after route failure."""
-        n=self.network;c=n.car;changed=list(sources);extra=()
+        n=self.network;c=n.car;domains={};extra=()
         if target is None:
             walks=[]
             for src in sources:
@@ -324,7 +333,7 @@ class SearchEngine:
             hit=n.car_index.nearest(seed_point or sources[0].point,pi*R,anchor,cancel)
             if hit is None and preferred:
                 preferred=set();hit=n.car_index.nearest(seed_point or sources[0].point,pi*R,anchor,cancel)
-            if hit is None:return sources
+            if hit is None:return domains
             extra=(Attachment('car',*hit,0.),)
         o=make_overlay(n,sources,target,views,extra=extra)
         goals={('stop',o.node(a)) for a in (target.parking_cuts if target else extra)}
@@ -336,20 +345,19 @@ class SearchEngine:
             if key not in cache:
                 cache[key]=o.directed_reach(goals,'car',view,reverse=True,cancel=cancel)
             back=cache[key]
-            def reaches(e,f):
+            def reaches(e,f,back=back):
                 u,v=c.endpoints(e);node=u if f<=0 else v if f>=1 else o.locations.get(('car',e,f))
                 if node is not None:return ('stop',node) in back or any(('ride',a) in back for a in o.car_out(node))
                 return any(('ride',a) in back and min(o.arc(a)[3:5])<f<max(o.arc(a)[3:5]) for orig in c.arcs(e) for a in o.arc_pieces.get(orig,(orig,)))
-            if any(reaches(a.edge,a.fraction) for a in src.roots):continue
-            def accept(e,q):
+            def accept(e,q,src=src,reaches=reaches):
                 u,v=c.endpoints(e)
                 return reaches(e,project(src.point,c.point(u),c.point(v),length=c.edge_len[e])[0])
-            changed[i]=_retry_car(n,src,src.free_radius,wide,(),cancel,last=True,allowed=accept)
-        return tuple(changed)
+            domains[i]=None if any(reaches(a.edge,a.fraction) for a in src.roots) else accept
+        return domains
 
     def _route_model(self,sources,target,coverage,cancel,radius,*,positions=(),recovery=0.,target_recovery=0.,
                      previous=(),tolerance=0.,can_expand=False,allow_recovery=True,incumbent=None,
-                     local=False,cost_views=None,seed_point=None,after_failure=False,deadline=inf):
+                     local=False,cost_views=None,seed_point=None,after_failure=False,deadline=inf,query=None,entries=None,loaded=True):
         """One progression of directed models: solve, identify disconnected domain, advance entry."""
         known=self.static_memo if after_failure and cost_views is None else None
         known=known if known and known[1]==(sources,target,None) and known[4] and known[4][2:]==(coverage.keys,radius) else None
@@ -357,20 +365,33 @@ class SearchEngine:
         failed,tried=(dict(known[4][0]),[set(x) for x in known[4][1]]) if known else ({},[set() for _ in sources])
         stages=('walk_component','target_component','gps','car_nearest','guarded','unguarded','last')
         start=0 if local else len(stages)-1
-        steps={};visited=set();result=None
+        steps={};visited=set();result=None;origin=(sources,target);entry_pending=bool(entries);entry_trial=False
         while monotonic()<deadline and sources:
             if cancel:cancel()
             if not (after_failure and known):
                 island=self._isolated_walk(sources,target,coverage,cancel,radius);failed.clear()
             if island is None and not after_failure:
-                result=solve(self.network,sources,target,cost_views=cost_views,cancel=cancel,coverage=coverage,
-                    group_tolerance=tolerance,proof_index=self.open_index if cost_views is None else None,
-                    _failed_car=failed if target or any(s.mode=='car' for s in sources) else None,
-                    incumbents=(incumbent[2],) if incumbent is not None and incumbent[:2]==(sources,target) else ())
+                if query is None:
+                    result=solve(self.network,sources,target,cost_views=cost_views,cancel=cancel,coverage=coverage,
+                        group_tolerance=tolerance,proof_index=self.open_index if cost_views is None else None,
+                        _failed_car=failed if target or any(s.mode=='car' for s in sources) else None,
+                        incumbents=(incumbent[2],) if incumbent is not None and incumbent[:2]==(sources,target) else ())
+                else:result,cost_views=query(sources,target,cost_views)
                 if result is not None:break
+            if entry_trial:
+                for i,(before,after) in enumerate(zip(origin[0],sources)):
+                    if before!=after:tried[i].update(a.edge for a in after.roots)
+                sources,target=origin;entry_trial=False;island=None
+            after_failure=False;known=None
+            visited.add((sources,target))
+            if allow_recovery and entry_pending:
+                changed,new_target=self._advance_slots(sources,target,'entry',coverage,cancel,radius,failed,None,tried,previous=previous,entries=entries)
+                if (changed,new_target) not in visited:
+                    sources,target=changed,new_target;visited.add((sources,target));entry_trial=True;continue
+                entry_pending=False
+            if not loaded:break
             if island is None and cost_views is not None and target is None:
                 island=make_overlay(self.network,sources,target,cost_views).isolated(sources,cost_views,self.open_index,cancel=cancel,after_failure=True)
-            after_failure=False;known=None
             if not allow_recovery or can_expand and island is not None and not island[2]:break
             if island and island[2] and island[0]<len(sources) and sources[island[0]].mode=='car':
                 i,nodes,_=island;failed.setdefault(i,set());tried[i].update(self.network.car.arc_edge[a] for k,v in nodes if k=='car' for a in self.network.car.outgoing(v))
@@ -379,7 +400,6 @@ class SearchEngine:
                 if all(sources[i].mode=='car' and any(c.arc_v[a] in opened for a in arcs) for i,arcs in failed.items()):
                     island=(min(failed),set(),False);break
             slot=island[0] if island and island[2] else None
-            visited.add((sources,target))
             changed,new_target=sources,target;step=len(stages)
             while monotonic()<deadline:
                 if cancel:cancel()
@@ -509,44 +529,6 @@ class SearchEngine:
                     if not traffic:meta['optimality_gap_seconds']=max(0.,candidate.seconds-meta['lower_bound_seconds'])
             except SnapError:pass
         return result,traffic,held
-
-    def _evaluate_and_recover_traffic(self,sources,target,result,enabled,accuracy,mobile,car_recovery,radius,previous,tolerance,coverage,session,cache_only,cancel,optimization_remaining,failed_traffic,on_validated,*,allow_recovery=True,incumbents=()):
-        baseline=result;recovered_traffic=()
-        failure_key=(self.key,sources,target,frozenset(session.run.snapshot))
-        reuse_failure=failed_traffic is not None and failed_traffic[0]==failure_key
-        def checkpoint(tr,ss,rr):
-            if not _distant_car_walk(tr.nominal,ss,enabled,radius,baseline):on_validated(tr,ss,target,rr)
-        def run(ss,base,validated):
-            incumbent=min((w.result for w in incumbents if w.sources==ss and w.target==target),key=lambda r:r.seconds,default=None)
-            return evaluate(self.network,ss,target,enabled,self.client,static=base,tolerance=tolerance,session=session,cache_only=cache_only,cancel=cancel,coverage=coverage,on_validated=validated,optimization_remaining=optimization_remaining,open_index=self.open_index,incumbent=incumbent)
-        traffic=failed_traffic[1] if reuse_failure else run(sources,result,lambda tr:checkpoint(tr,sources,()))
-        if allow_recovery and not reuse_failure and (traffic.nominal is None or _distant_car_walk(traffic.nominal,sources,enabled,radius,baseline) or optimization_remaining()>0 and traffic.reason!='time_limit' and any(f and s.mode=='car' and not r.arcs for f,s,r in zip(enabled,sources,traffic.nominal.routes))):
-            accepted=[]
-            for _ in range(4):
-                evidence_count=len(session.run.snapshot);rejected=False
-                recovered,changed=recover_blocked(self.network,sources,target,enabled,accuracy,car_recovery,traffic,session,self.client,previous,cancel,cache_only=cache_only,near_radius=radius,baseline=baseline,open_index=self.open_index)
-                # With no route, test the independent corrections together.
-                # Otherwise preserve healthy slots and correct one at a time.
-                for trial in ((changed,) if changed and traffic.nominal is None else tuple((i,) for i in changed)):
-                    candidate=tuple(recovered[i] if i in trial else src for i,src in enumerate(sources))
-                    alternative=solve(self.network,candidate,target,cancel=cancel,coverage=coverage)
-                    if alternative:
-                        def escapes(tr):
-                            return tr.nominal is not None and (traffic.nominal is None or all(
-                                not distant_car_walk(tr.nominal.routes[i],baseline.routes[i],radius) for i in trial))
-                        def trial_checkpoint(tr):
-                            if escapes(tr):on_validated(tr,candidate,target,tuple(dict.fromkeys(accepted+[mobile[i] for i in trial])))
-                        retry=run(candidate,alternative,trial_checkpoint)
-                        if escapes(retry):
-                            sources,traffic,baseline=candidate,retry,alternative;accepted.extend(mobile[i] for i in trial)
-                            evidence_count=len(session.run.snapshot);continue
-                    c=self.network.car;rejected=True
-                    session.tried_starts.update((i,c.edge_way[e],c.point(c.edge_u[e]),c.point(c.edge_v[e])) for i in trial for a in candidate[i].roots if a.graph=='car' for e in (a.edge,))
-                if len(session.run.snapshot)!=evidence_count:
-                    traffic=run(sources,baseline,lambda tr:checkpoint(tr,sources,tuple(dict.fromkeys(accepted))))
-                if not rejected:break
-            recovered_traffic=tuple(dict.fromkeys(accepted))
-        return sources,traffic,baseline,recovered_traffic
 
     def calculate(self,positions,flags,*,radius=100.,car_recovery=500.,target_recovery=500.,max_area=600.,tolerance=10.,cache_only=False,cancel=None,max_extensions=36,source_ids=(),traffic_cache_only=None,max_driving_speed=160.,on_progress=None):
         traffic_only=cache_only if traffic_cache_only is None else traffic_cache_only
@@ -735,24 +717,48 @@ class _SearchRun:
             if r is not None:e.records[k]=r
         e.activate(self.timed_cancel,profile=self.profile,max_speed_mps=self.car_cap)
 
-    def _recover_closed_traffic(self,baseline,terminal,candidates):
-        e=self.engine;cancel=self.timed_cancel
-        closed=frozenset(a for v in self.views if v is not None for a in v.states if not isfinite(v.cost(a)))
-        if not (closed and (terminal or self.traffic_missing and self.traffic_expansions>=1 and not (candidates and candidates[0][0]<=1))):return
-        # A returned nominal failure is complete; the scheduler reason describes
-        # evidence/proof progress, not whether the mandatory solve finished.
-        (ss,tt,alternative),_=e._route_model(self.sources,self.target,self.coverage,cancel,self.radius,deadline=self.connection_deadline,cost_views=self.views,seed_point=baseline.point,after_failure=True)
-        if not alternative:return
-        # The recovery solve already used the nominal traffic view.
-        # Revalidate new arcs on pinned evidence; never use traffic as the static optimistic bound.
-        retry=revalidate_witness(e.network,ss,tt,self.enabled,replace(self.traffic,nominal=alternative,reason='optimality_unproven'),self.session,e.client,frozenset(self.session.run.snapshot),cancel)
-        if retry is None:
-            # Newly observed closure: the prior nominal view was insufficient.
-            baseline=solve(e.network,ss,tt,cancel=cancel,coverage=self.coverage)
-            if not baseline:return
-        rr=tuple(self.mobile[i] for i,src in enumerate(ss) if self.enabled[i] and src.position_assumption_uncertain)
-        if retry is None:retry=evaluate(e.network,ss,tt,self.enabled,e.client,static=baseline,tolerance=self.tolerance,session=self.session,cache_only=self.traffic_only,cancel=cancel,coverage=self.coverage,on_validated=lambda tr:self.checkpoint(tr,ss,tt,rr),optimization_remaining=lambda:self.expansion_deadline-monotonic())
-        self.sources,self.target,self.traffic,self.result,self.views,self.recovered_traffic=ss,tt,retry,retry.nominal,retry.nominal_views,rr
+    def _traffic_model(self,baseline,terminal,candidates):
+        e=self.engine;cancel=self.timed_cancel;origin=self.sources,self.target;session=self.session
+        key=(e.key,*origin,frozenset(session.run.snapshot))
+        def slots(ss):return tuple(i for i,src,old,f in zip(self.mobile,ss,origin[0],self.enabled) if f and src!=old)
+        def usable(tr,ss):
+            return tr.nominal is not None and not _distant_car_walk(tr.nominal,ss,self.enabled,self.radius,baseline)
+        def evaluate_model(ss,tt,base):
+            incumbent=min((w.result for w in self.routes.values() if w.sources==ss and w.target==tt),key=lambda r:r.seconds,default=None)
+            return evaluate(e.network,ss,tt,self.enabled,e.client,static=base,tolerance=self.tolerance,session=session,
+                cache_only=self.traffic_only,cancel=cancel,coverage=self.coverage,open_index=e.open_index,incumbent=incumbent,
+                on_validated=lambda tr:self.checkpoint(tr,ss,tt,slots(ss)) if usable(tr,ss) else None,
+                optimization_remaining=lambda:self.expansion_deadline-monotonic())
+        traffic=self.failed_traffic[1] if self.failed_traffic and self.failed_traffic[0]==key else evaluate_model(*origin,baseline)
+        initial=traffic;snapshot=frozenset(session.run.snapshot);entries={}
+        if not self.blocked and self.car_recovery>0:
+            for j,(src,f,i) in enumerate(zip(self.sources,self.enabled,self.mobile)):
+                if not f or src.mode!='car':continue
+                route=traffic.nominal.routes[j] if traffic.nominal else None
+                distant=route is None or distant_car_walk(route,baseline.routes[j],self.radius)
+                if not distant and (route.arcs or self.target is not None or monotonic()>=self.expansion_deadline):continue
+                acc=self.positions[i].accuracy or 0.;r=min(max(0.,acc),self.car_recovery)
+                if not r and not distant:continue
+                allowed=traffic_entry_domain(e.network,src,self.target,session,e.client,cancel,cache_only=self.traffic_only,open_index=e.open_index)
+                if allowed is not None:entries[j]=(r,max(self.radius+self.car_recovery,acc) if distant else r,allowed)
+        closed=any(not isfinite(v.cost(a)) for v in traffic.nominal_views if v is not None for a in v.states)
+        loaded=not self.blocked and initial.nominal is None and closed and (terminal or self.traffic_missing and self.traffic_expansions>=1 and not (candidates and candidates[0][0]<=1))
+        if entries or loaded:
+            def query(ss,tt,views):
+                nonlocal traffic
+                base=solve(e.network,ss,tt,cancel=cancel,coverage=self.coverage)
+                if base is None:return None,views
+                traffic=evaluate_model(ss,tt,base)
+                return (traffic.nominal if initial.nominal is None or usable(traffic,ss) else None),traffic.nominal_views
+            (ss,tt,result),_=e._route_model(*origin,self.coverage,cancel,self.radius,after_failure=True,
+                cost_views=traffic.nominal_views,seed_point=baseline.point,deadline=self.connection_deadline,
+                previous=self.previous,entries=entries,loaded=loaded,query=query)
+            if result is not None:
+                self.sources,self.target,self.recovered_traffic=ss,tt,slots(ss)
+            else:
+                traffic=initial if snapshot==frozenset(session.run.snapshot) else evaluate_model(*origin,baseline)
+        self.traffic=traffic;self.result=traffic.nominal;self.views=traffic.nominal_views
+        self.failed_traffic=((e.key,self.sources,self.target,frozenset(session.run.snapshot)),traffic) if self.result is None else None
 
     def _certify_traffic(self,candidates,mandatory):
         e=self.engine;cancel=self.timed_cancel
@@ -963,13 +969,10 @@ class _SearchRun:
                         self.fallback_snap=True;self.reason=None;continue
                 if terminal and self.result is None and self.sources and not self.connected:self.recover_last()
                 if self.session is not None and self.result and (not mandatory or terminal or not self.routes or self.traffic_missing):
-                    self.sources,self.traffic,baseline,self.recovered_traffic=e._evaluate_and_recover_traffic(self.sources,self.target,self.result,self.enabled,tuple(self.positions[i].accuracy for i in self.mobile),self.mobile,self.car_recovery,self.radius,self.previous,self.tolerance,self.coverage,self.session,self.traffic_only,cancel,lambda:self.expansion_deadline-monotonic(),self.failed_traffic,self.checkpoint,allow_recovery=not self.blocked,incumbents=tuple(self.routes.values()))
-                    self.result=self.traffic.nominal;self.views=self.traffic.nominal_views
+                    self._traffic_model(self.result,terminal,candidates)
                     if self.result is None:
                         if self.restore_saved() or self.blocked:break
                         self.routes.clear();self.connected=False
-                        self.failed_traffic=((e.key,self.sources,self.target,frozenset(self.session.run.snapshot)),self.traffic)
-                        self._recover_closed_traffic(baseline,terminal,candidates)
                     if self.result:self.checkpoint(self.traffic,self.sources,self.target,self.recovered_traffic)
                     if self.blocked:break
                     self.update_domains()

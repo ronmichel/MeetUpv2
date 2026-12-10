@@ -776,7 +776,7 @@ def test_fixed_traffic_reverse_recovery_precedes_weighted_solve(tmp_path,monkeyp
     def counted(*args,**kw):
         calls.append('solve')
         return original(*args,**kw)
-    monkeypatch.setattr(engine,'_directed_entries',reverse)
+    monkeypatch.setattr(engine,'_entry_domains',reverse)
     monkeypatch.setattr(search,'solve',counted)
     row,_=engine._route_model(starts,goal,coverage,None,1.,cost_views=(TrafficCostView(net.car),))
     assert row[2] is not None and calls==['solve']

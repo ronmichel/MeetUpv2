@@ -203,7 +203,7 @@ def test_pinned_traffic_closure_reopens_geographic_search(tmp_path,monkeypatch,e
 
 def test_confirmed_blocked_start_recovery_respects_accuracy():
     from custom_components.meetup.traffic.scheduler import TrafficSession
-    from custom_components.meetup.snapping import recover_blocked
+    from custom_components.meetup.snapping import traffic_entry_domain
     a,b,c,d=xy(0),xy(100),xy(0,20),xy(100,20)
     n=compile_network(osm([a,b,c,d],[((1,2),{'oneway':'yes','foot':'no'}),((3,4),{'oneway':'yes'}),((2,4),{'oneway':'yes','foot':'no'})]))
     s=src(n,a,'car',1.)
@@ -217,13 +217,19 @@ def test_confirmed_blocked_start_recovery_respects_accuracy():
     for k in m.tiles(0)|m.tiles(1):client.fetch(session.run,'vector',k)
     traffic=evaluate(n,[s],target,[True],client,static=solve(n,[s],target),session=session)
     assert traffic.nominal is None
-    recovered,changed=recover_blocked(n,[s],target,[True],[25.],50.,traffic,session,client)
+    from custom_components.meetup.search import SearchEngine
+    engine=SearchEngine(None,None);engine.network=n
+    allowed=traffic_entry_domain(n,s,target,session,client)
+    assert allowed is not None
+    recovered,_=engine._advance_slots((s,),target,'entry',None,None,100.,{},None,[set()],entries={0:(25.,150.,allowed)})
+    changed=tuple(i for i,x in enumerate(recovered) if x!=s)
     assert changed==(0,) and recovered[0].roots[0].edge==1
     assert recovered[0].roots[0].seconds==0 and recovered[0].recovered
-    wide,changed=recover_blocked(n,[s],target,[True],[10.],50.,traffic,session,client)
+    wide,_=engine._advance_slots((s,),target,'entry',None,None,100.,{},None,[set()],entries={0:(10.,150.,allowed)})
+    changed=tuple(i for i,x in enumerate(wide) if x!=s)
     assert changed==(0,) and wide[0].position_assumption_uncertain and wide[0].free_radius>=150.
     assert not recovered[0].position_assumption_uncertain
-    assert recover_blocked(n,[s],target,[True],[10.],0.,traffic,session,client)[1]==()
+    assert engine._advance_slots((s,),target,'entry',None,None,100.,{},None,[set()],entries={})[0]==(s,)
 
 
 def test_upper_does_not_park_early_when_target_arrival_is_unknown():
@@ -1296,20 +1302,30 @@ def test_bulk_interior_matches_full_observation_without_tile_enumeration(zoom,mo
 
 
 @pytest.mark.parametrize('accuracy',[None,100.])
-def test_recovery_does_not_move_unknown_start_or_short_local_egress(accuracy):
+def test_recovery_does_not_move_unknown_start_or_short_local_egress(accuracy,monkeypatch):
     from types import SimpleNamespace
     from custom_components.meetup.traffic.scheduler import TrafficSession
-    from custom_components.meetup.snapping import recover_blocked
+    from custom_components.meetup.snapping import traffic_entry_domain
     a,b,c,d=xy(0),xy(200),xy(0,200),xy(200,200)
     n=compile_network(osm([a,b,c,d],[((1,2),{}),((3,4),{}),((2,4),{})]))
     sources=(src(n,a,'car'),);target=prepare_target(n,ConnectorGuard(n),b,1.)
     client=FakeClient(error='no_api_key');session=TrafficSession(client.begin())
     traffic=SimpleNamespace(nominal=None,observations={})
-    assert not recover_blocked(n,sources,target,[True],[accuracy],500.,traffic,session,client)[1]
+    assert traffic_entry_domain(n,sources[0],target,session,client) is None
     client=FakeClient((Feature((a,b),'residential',None,None,True),))
     session=TrafficSession(client.begin())
     traffic=SimpleNamespace(nominal=SimpleNamespace(routes=(SimpleNamespace(arcs=(),steps=(('walk',a,b,20.,None),)),)),observations={})
-    assert not recover_blocked(n,sources,target,[True],[accuracy],500.,traffic,session,client)[1]
+    from custom_components.meetup import search
+    from custom_components.meetup.proximity import Position
+    engine=search.SearchEngine(None,None,client);engine.network=n
+    run=search._SearchRun(engine,(Position(a,'car',1.4,accuracy),Position(b,'stationary',1.4,0.)),(True,False),(0,),1,(),100.,500.,500.,600.,10.,True,None,0,160./3.6,True,None)
+    run.sources=sources;run.target=target;run.enabled=(True,);run.session=session;run.coverage=None
+    run.failed_traffic=None;run.traffic_missing=False;run.traffic_expansions=0;run.recovered_traffic=();run.previous=()
+    traffic.nominal_views=(None,)
+    monkeypatch.setattr(search,'evaluate',lambda *args,**kw:traffic)
+    monkeypatch.setattr(search,'traffic_entry_domain',lambda *args,**kw:pytest.fail('short local egress is not a failed entry'))
+    run._traffic_model(traffic.nominal,True,())
+    assert run.sources==sources and run.result is traffic.nominal
 
 
 def test_route_history_excludes_thousands_of_unrelated_slow_arcs(holdover_client):
@@ -1424,7 +1440,7 @@ def test_driven_start_pocket_skips_next_trapped_geometric_candidate(open_frontie
     from math import isfinite
     from types import SimpleNamespace
     from custom_components.meetup.traffic.scheduler import TrafficSession
-    from custom_components.meetup.snapping import recover_blocked
+    from custom_components.meetup.snapping import traffic_entry_domain
     from custom_components.meetup.bounds import OpenIndex
     a,b,c,d,e,f,g,h=xy(0),xy(30),xy(300),xy(0,20),xy(30,20),xy(0,60),xy(300,60),xy(300,20)
     n=compile_network(osm([a,b,c,d,e,f,g,h],[((1,2),{'oneway':'yes'}),((2,3),{'oneway':'yes'}),((4,5),{'oneway':'yes'}),((5,8),{'oneway':'yes'}),((6,7),{'oneway':'yes'})]))
@@ -1439,7 +1455,11 @@ def test_driven_start_pocket_skips_next_trapped_geometric_candidate(open_frontie
     baseline=SimpleNamespace(routes=(SimpleNamespace(arcs=(arc,),steps=(('car',a,c,300.,arc),)),))
     traffic=SimpleNamespace(nominal=SimpleNamespace(routes=(route,)),observations=observations)
     frontier=OpenIndex((),(n.car.edge_u[root.edge],) if open_frontier else ())
-    recovered,changed=recover_blocked(n,starts,None,(True,),(10.,),100.,traffic,session,client,near_radius=10.,baseline=baseline,open_index=frontier)
+    from custom_components.meetup.search import SearchEngine
+    engine=SearchEngine(None,None);engine.network=n
+    allowed=traffic_entry_domain(n,starts[0],None,session,client,open_index=frontier)
+    recovered,_=engine._advance_slots(starts,None,'entry',None,None,10.,{},None,[set()],entries={0:(10.,110.,allowed)} if allowed else {})
+    changed=tuple(i for i,x in enumerate(recovered) if x!=starts[i])
     if open_frontier:assert not changed
     else:
         assert changed==(0,)
@@ -1465,22 +1485,28 @@ def test_geometric_escape_does_not_depend_on_eta_and_retries_failed_candidate(mo
         return Result(points[3],(Route(seconds,steps),),0,0,None)
     static=result(10.);degraded=result(100.,150.);escaped=result(120.)
     calls=[];published=[]
-    def recover(network,sources,*args,**kwargs):
-        available=[s for s in candidates if (0,net.car.edge_way[s.roots[0].edge],net.car.point(net.car.edge_u[s.roots[0].edge]),net.car.point(net.car.edge_v[s.roots[0].edge])) not in session.tried_starts]
-        return ((available[0],),(0,)) if available else (sources,())
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.tile_grid import Coverage,point_tile
+    from custom_components.meetup.proximity import Position
+    engine.open_index=OpenIndex((),())
+    edges=[original.roots[0].edge]+[s.roots[0].edge for s in candidates]
     def evaluate(network,sources,target,flags,client,*,static,on_validated,**kw):
-        calls.append(sources)
-        nominal=escaped if sources==(candidates[1],) else degraded
+        edge=sources[0].roots[0].edge;calls.append(edge)
+        nominal=escaped if edge==edges[2] else degraded
         tr=TrafficResult(nominal,None,None,{},(None,),False,'optimality_unproven',0)
         on_validated(tr)
         return tr
-    monkeypatch.setattr(search,'recover_blocked',recover)
+    monkeypatch.setattr(search,'traffic_entry_domain',lambda *args,**kw:lambda e,q:e in edges[1:])
     monkeypatch.setattr(search,'solve',lambda *args,**kw:static)
     monkeypatch.setattr(search,'evaluate',evaluate)
-    sources,traffic,_,slots=engine._evaluate_and_recover_traffic((original,),None,static,(True,),(10.,),(0,),100.,10.,(),.1,None,session,True,None,lambda:45.,None,lambda tr,ss,tt,rr:published.append(tr.nominal))
-    assert calls==[(original,),(candidates[0],),(candidates[1],)]
-    assert sources==(candidates[1],) and slots==(0,)
-    assert traffic.nominal is escaped and escaped.seconds>degraded.seconds
+    run=search._SearchRun(engine,(Position(points[0],'car',1.4,10.),),(True,),(0,),None,(),10.,100.,100.,600.,.1,True,None,0,160./3.6,True,None)
+    run.sources=(original,);run.target=None;run.session=session;run.enabled=(True,);run.previous=();run.recovered_traffic=()
+    run.failed_traffic=None;run.traffic_missing=False;run.traffic_expansions=0;run.coverage=Coverage(frozenset(point_tile(p) for p in points))
+    run.checkpoint=lambda tr,ss,tt,rr:published.append(tr.nominal)
+    run._traffic_model(static,True,())
+    assert calls==edges
+    assert run.sources[0].roots[0].edge==edges[2] and run.recovered_traffic==(0,)
+    assert run.traffic.nominal is escaped and escaped.seconds>degraded.seconds
     assert published==[escaped]
 
 
@@ -1517,7 +1543,10 @@ def test_completed_nominal_failure_skips_duplicate_recovery_solve(tmp_path,monke
         attempted.append(ss)
         return ss,tt
     monkeypatch.setattr(engine,'_advance_slots',advance)
-    run._recover_closed_traffic(static,True,())
+    run.session=session;run.mobile=(0,1);run.enabled=(True,True);run.previous=();run.car_recovery=0.
+    run.blocked=False;run.traffic_missing=False;run.traffic_expansions=0;run.traffic_only=True;run.expansion_deadline=inf
+    run.failed_traffic=((engine.key,sources,None,frozenset(session.run.snapshot)),traffic)
+    run._traffic_model(static,True,())
     assert attempted==[sources]
 
 

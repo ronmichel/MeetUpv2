@@ -2,8 +2,8 @@
 from dataclasses import dataclass,replace
 from math import inf,isfinite,pi
 from .csr_graph import STOP,GPS,FWD,BWD,row
-from .tile_grid import R,distance,strictly_covered
-from .flightlog import active,record,traced
+from .tile_grid import R,distance,strictly_covered,project
+from .flightlog import traced
 from .csr_overlay import TransferOverlay
 from .traffic.matching import Matcher,TrafficCostView
 
@@ -235,53 +235,34 @@ def distant_car_walk(route,baseline,radius):
         walked>radius+sum(d for mode,_,_,d,_ in baseline.steps if mode=='walk'))
 
 
-def recover_blocked(network,sources,target,flags,accuracy,recovery,traffic,session,client,previous=(),cancel=None,*,cache_only=False,max_requests=20,near_radius=100.,baseline=None,open_index=None):
-    """Try the GPS accuracy domain first, then a wider confirmed-blockage fallback."""
-    matcher=Matcher.shared(network,client);out=list(sources);changed=[]
-    c=network.car
-    if getattr(client,'strategy','vector')=='raster':return tuple(out),()
+def traffic_entry_domain(network,src,target,session,client,cancel=None,*,cache_only=False,open_index=None):
+    """Confirmed closed directed pocket: admissibility filter for the same nearest snap."""
+    if getattr(client,'strategy','vector')=='raster':return None
+    c=network.car;matcher=Matcher.shared(network,client)
     def probe(keys):
-        if session.failure and session.failure!='request_budget':return
-        session.acquire(client,(('vector',k) for k in sorted(keys)),cache_only=cache_only,max_requests=max_requests,cancel=cancel)
-    view=None;view_size=-1
+        if not session.failure or session.failure=='request_budget':
+            session.acquire(client,(('vector',k) for k in sorted(keys)),cache_only=cache_only,cancel=cancel)
+    view=None;size=-1
     def pocket(a):
-        nonlocal view,view_size
-        if view_size!=len(session.run.snapshot):
-            view=TrafficCostView(c,matcher.bulk(session.run,cancel));view_size=len(session.run.snapshot)
+        nonlocal view,size
+        if size!=len(session.run.snapshot):
+            view=TrafficCostView(c,matcher.bulk(session.run,cancel));size=len(session.run.snapshot)
         o=TransferOverlay(network,(target.attachments if target else ())+(a,),view.pieces)
         seen=o.directed_reach({('root',o.node(a))},'car',view,open_index=open_index,limit=256,cancel=cancel)
         if seen is None:return set()
-        boundary=any(not isfinite(o.arc_cost(b,view)) for k,v in seen for b in (o.turns(v) if k=='ride' else o.car_out(v) if k=='root' else ()))
         goals={o.node(b) for b in target.parking_cuts} if target else set()
+        boundary=any(not isfinite(o.arc_cost(b,view)) for k,v in seen for b in (o.turns(v) if k=='ride' else o.car_out(v) if k=='root' else ()))
         if not boundary or any(k=='stop' and v in goals for k,v in seen):return set()
         return {a.edge}|{c.arc_edge[o.arc(v)[0]] for k,v in seen if k=='ride'}
-    for i,(src,flag,acc) in enumerate(zip(sources,flags,accuracy)):
-        if cancel:cancel()
-        if not flag or src.mode!='car' or recovery<=0:continue
-        route=traffic.nominal.routes[i] if traffic.nominal else None
-        distant=route is None or distant_car_walk(route,baseline.routes[i] if baseline is not None else None,near_radius)
-        if route is not None and not distant and (route.arcs or target is not None):continue
-        radius=min(max(0.,acc or 0.),recovery)
-        if not radius and not distant:continue
-        root=src.roots[0]
-        state=_start_evidence(network,root,matcher,session.run,probe)
-        if active():record('traffic_start_recovery',slot=i,state=state,root_edge=root.edge,root_meters=root.meters,radius=radius)
-        if state=='unknown' or state!='blocked' and not distant:continue
-        dead=pocket(root)
-        if state!='blocked' and not dead:continue
-        wide=max(near_radius+recovery,acc or 0.) if distant else radius
-        prior=previous[i] if previous else None
-        candidates=sorted(network.car_index.radius(src.point,wide,cancel),key=lambda h:(h[3]>radius,snap_rank(h,prior)))
-        for e,f,p,d in candidates:
-            if cancel:cancel()
-            if e==root.edge or e in dead or (i,c.edge_way[e],c.point(c.edge_u[e]),c.point(c.edge_v[e])) in session.tried_starts or not any(c.arc_flags[b]&GPS for b in c.arcs(e)):continue
-            a=Attachment('car',e,f,p,d,0.)
-            if _start_evidence(network,a,matcher,session.run,probe)!='open':continue
-            trapped=pocket(a)
-            if trapped:dead.update(trapped);continue
-            uncertain=d>radius
-            out[i]=replace(src,roots=(a,),free_radius=max(src.free_radius,wide if uncertain else radius),recovered=True,
-                           position_assumption_uncertain=src.position_assumption_uncertain or uncertain)
-            if active():record('traffic_start_recovered',slot=i,edge=e,meters=d,wide=uncertain)
-            changed.append(i);break
-    return tuple(out),tuple(changed)
+    root=src.roots[0];state=_start_evidence(network,root,matcher,session.run,probe)
+    if state=='unknown':return None
+    dead=pocket(root)
+    if state!='blocked' and not dead:return None
+    def allowed(e,q):
+        if e==root.edge or e in dead:return False
+        u,v=c.endpoints(e);f=project(src.point,c.point(u),c.point(v),length=c.edge_len[e])[0]
+        a=Attachment('car',e,f,q,distance(src.point,q),0.)
+        if _start_evidence(network,a,matcher,session.run,probe)!='open':return False
+        trapped=pocket(a);dead.update(trapped)
+        return not trapped
+    return allowed

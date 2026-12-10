@@ -35,7 +35,6 @@ class TrafficSession:
     prefetched:bool=False
     failure:str|None=None
     remaining:object=None
-    tried_starts:set=field(default_factory=set)
     on_evidence:object=None
 
     def fetch(self,client,kind,key,*,cache_only=False,remaining=None):
