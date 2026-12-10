@@ -84,9 +84,10 @@ def test_reverse_recovery_does_not_move_reachable_car(kind):
     view=TrafficCostView(n.car)
     views=(view,view)+( (None,) if kind=='mixed' else () )
     target=prepare_target(n,ConnectorGuard(n),xy(900),10.) if kind=='fixed' else None
-    changed=engine._reverse_traffic_recovery(sources,target,views,frozenset(),{},xy(500),None)
+    changed=engine._recover_car_toward(sources,target,views,frozenset(),{},xy(500),None)
     assert changed[0] is healthy
-    assert len(changed[1].roots)>len(isolated.roots)
+    assert len(changed[1].roots)==1 and changed[1].roots!=isolated.roots
+    assert changed[1].roots[0].seconds==0.
     assert changed[1].position_assumption_uncertain
     if kind=='mixed':assert changed[2] is sources[2]
 
@@ -326,12 +327,14 @@ def test_local_traffic_isolation_does_not_change_physical_components():
     sources=(src(net,points[0],'car'),src(net,points[-1],'car'))
     assert engine._isolated_walk(sources,None,coverage,None,1.) is None
     blocked=set(net.car.arcs(1))
-    island=engine._isolated_walk(sources,None,coverage,None,1.,blocked)
-    assert island is not None and island[2] and len(island[1])<=2048
+    from custom_components.meetup.traffic.matching import Observation,TrafficCostView
+    from custom_components.meetup.solver import solve
+    view=TrafficCostView(net.car,{a:Observation('closed') for a in blocked})
+    assert solve(net,sources,cost_views=(view,view)) is None
     assert engine._isolated_walk(sources,None,coverage,None,1.) is None
 
 
-def test_blocked_fixed_car_isolation_does_not_transfer_to_walk():
+def test_blocked_fixed_car_can_use_legal_walk_egress():
     from custom_components.meetup import search
     from custom_components.meetup.csr_graph import compile_network
     from custom_components.meetup.bounds import OpenIndex
@@ -347,6 +350,31 @@ def test_blocked_fixed_car_isolation_does_not_transfer_to_walk():
     sources=(src(net,points[0],'car'),)
     target=prepare_target(net,ConnectorGuard(net),points[-1],1.)
     assert engine._isolated_walk(sources,target,coverage,None,1.) is None
-    island=engine._isolated_walk(sources,target,coverage,None,1.,set(net.car.arcs(1)))
-    assert island is not None and island[0]==0 and island[2]
-    assert all(k=='car' for k,v in island[1])
+    from custom_components.meetup.traffic.matching import Observation,TrafficCostView
+    from custom_components.meetup.solver import solve
+    view=TrafficCostView(net.car,{a:Observation('closed') for a in net.car.arcs(1)})
+    assert solve(net,sources,target,cost_views=(view,)) is not None
+
+
+def test_directed_recovery_respects_individual_views_and_partial_closure():
+    from math import inf
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.traffic.matching import TrafficCostView,Observation
+    from custom_components.meetup.tile_grid import interpolate
+    from custom_components.meetup.search import SearchEngine
+    from custom_components.meetup.solver import solve
+    from test_core import xy,osm,src
+    points=[xy(x) for x in (0,100,200,300)]
+    net=compile_network(osm(points,[((1,2),{'oneway':'yes'}),((2,3),{'oneway':'yes'}),((3,4),{'oneway':'yes'})]))
+    left=src(net,interpolate(points[1],points[2],.2),'car')
+    right=src(net,interpolate(points[1],points[2],.8),'car')
+    arc=next(iter(net.car.arcs(left.roots[0].edge)))
+    closed=TrafficCostView(net.car,{arc:Observation('vector',1.,1.,1.,((.4,.6,inf,inf,inf),))})
+    clear=TrafficCostView(net.car)
+    sources=(left,right,left,left);views=(closed,closed,None,clear)
+    engine=SearchEngine(None,None);engine.network=net
+    changed=engine._recover_car_toward(sources,None,views,frozenset({arc}),{},xy(250),None)
+    assert changed[0]!=left and changed[0].position_assumption_uncertain
+    assert changed[1] is right and changed[2] is left and changed[3] is left
+    assert len(changed[0].roots)==1
+    assert solve(net,changed,cost_views=views) is not None

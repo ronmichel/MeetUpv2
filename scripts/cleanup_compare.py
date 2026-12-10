@@ -50,9 +50,8 @@ def phase_rows(pairs,phase):
 
 def runtime_stats(base,new):
     ratios=[n['seconds']/b['seconds'] for b,n in zip(base,new) if b['seconds']>0]
-    # Preserve the existing 10% + 50 ms tolerance, applied to each
-    # matched pair rather than to independent medians.
-    scores=[n['seconds']/(b['seconds']*1.10+.05) for b,n in zip(base,new)]
+    # No positive slowdown budget. Remeasure regressions with seven extra pairs.
+    scores=ratios
     return dict(paired_ratios=ratios,median_paired_ratio=statistics.median(ratios) if ratios else None,
                 median_budget_ratio=statistics.median(scores))
 

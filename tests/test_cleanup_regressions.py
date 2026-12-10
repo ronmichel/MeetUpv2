@@ -235,7 +235,14 @@ def test_car_recovery_across_sealed_islands_is_explicit_uncertain_assumption(tmp
     assert out['route_available'] and out['position_assumption_uncertain'] and out['estimate'],out
     assert not out.get('within_tolerance') and out['snap_recovered']==[0]
     assert out['paths'][0]['features'][0]['properties']['mode']=='gps'
-    assert not any(f['properties']['mode']=='car' for f in out['paths'][0]['features'])
+    from custom_components.meetup.tile_grid import distance,project
+    _,snap,_=project(a,c,d)
+    expected=distance(snap,c)
+    features=out['paths'][0]['features']
+    driven=sum(distance(tuple(reversed(p)),tuple(reversed(q)))
+               for f in features if f['properties']['mode']=='car'
+               for p,q in zip(f['geometry']['coordinates'],f['geometry']['coordinates'][1:]))
+    assert driven==pytest.approx(expected,abs=1e-5)
 
 
 def test_missing_snap_only_checks_its_own_frontier(tmp_path,monkeypatch):
@@ -652,12 +659,12 @@ def test_traffic_witness_survives_timeout_before_map_proof(tmp_path,monkeypatch)
     assert out['map_reason']=='map_time_limit'
 
 
-def test_remote_car_last_resort_prefers_substantial_main_network():
+def test_remote_car_last_resort_uses_geometric_nearest_network():
     p=xy(0);a=xy(-750);b=xy(-790);c=xy(950);d=xy(6500)
     net=compile_network(osm([a,b,c,d],[((1,2),{}),((3,4),{})]))
     src=make_source(net,ConnectorGuard(net),p,'car',1.4,100.,500.,last_resort=True)
-    assert src.position_assumption_uncertain and src.roots[0].meters==pytest.approx(950.,abs=.05)
-    assert net.car.gps_components[net.car.edge_u[src.roots[0].edge]]==net.car.main_component_id
+    assert src.position_assumption_uncertain and src.roots[0].meters==pytest.approx(750.,abs=.05)
+    assert net.car.edge_way[src.roots[0].edge]==100
 
 
 def test_connection_after_45_seconds_still_fetches_traffic(tmp_path,monkeypatch):
@@ -748,8 +755,10 @@ def test_traffic_isolation_does_not_recover_disabled_car(tmp_path):
     engine.open_index=search.OpenIndex((),())
     starts=(src(net,points[0],'car'),src(net,points[-1],'car'))
     blocked=frozenset(range(len(net.car.arc_edge)))
-    assert engine._isolated_walk(starts,None,coverage,None,1.,blocked,blocked_slots=(False,True))[0]==1
-    assert engine._isolated_walk(starts,None,coverage,None,1.,blocked,blocked_slots=(False,False)) is None
+    from custom_components.meetup.traffic.matching import TrafficCostView,Observation
+    view=TrafficCostView(net.car,{a:Observation('closed') for a in blocked})
+    assert solve(net,starts,cost_views=(None,view)) is not None
+    assert engine._isolated_walk(starts,None,coverage,None,1.) is None
 
 
 def test_fixed_traffic_reverse_recovery_precedes_weighted_solve(tmp_path,monkeypatch):
@@ -770,7 +779,7 @@ def test_fixed_traffic_reverse_recovery_precedes_weighted_solve(tmp_path,monkeyp
     def counted(*args,**kw):
         calls.append('solve')
         return original(*args,**kw)
-    monkeypatch.setattr(engine,'_reverse_traffic_recovery',reverse)
+    monkeypatch.setattr(engine,'_recover_car_toward',reverse)
     monkeypatch.setattr(search,'solve',counted)
     row=engine._last_resort(starts,goal,coverage,None,1.,cost_views=(TrafficCostView(net.car),))
     assert row[2] is not None and calls==['reverse','solve']
@@ -969,3 +978,132 @@ def test_sealed_snap_error_overrides_irrelevant_map_failure(tmp_path,monkeypatch
     out=engine.calculate((Position(a,'car',1.4,25.),Position(b,'car',1.4,25.)),(False,False),cache_only=True)
     assert out['route_available'] is False and out['status']=='no_common_path',out
     assert out['map_reason']=='no_public_vehicle_snap' and out['search_pending'] is False,out
+
+
+def test_recovery_roots_survive_clean_append_and_static_optimization(tmp_path):
+    from custom_components.meetup.tile_grid import Coverage,CAR_CAP
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a=destination(center,0.,20.);b=destination(center,90.,250.)
+    c=destination(b,90.,1000.);d=destination(b,0.,800.);f=destination(c,0.,800.)
+    points=[center,a,b,c,d,f]
+    ways=[((1,2),{'highway':'footway'}),((3,5,6,4),{'highway':'footway'})]
+    raw=osm(points,ways)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.records[key]=TileRecord(key,tuple(raw),time.time(),'test')
+    engine.near_groups=(None,None);engine.activate()
+    positions=(Position(center,'walking',1.4,0.),Position(c,'walking',1.4,0.))
+    run=search._SearchRun(engine,positions,(False,False),(0,1),None,(),5.,500.,500.,600.,10.,True,None,36,CAR_CAP,True,None)
+    run.coverage=Coverage(frozenset({key}));run.recovered_traffic=()
+    args=(positions,(0,1),None,5.,500.,500.,run.coverage,None)
+    sources,target,result=engine._static(*args,allow_recovery=False)
+    assert result is None
+    run.sources,run.target,first=engine._last_resort(sources,target,run.coverage,None,5.,after_failure=True)
+    assert first and run.sources[0].position_assumption_uncertain
+    run._carry_recovery()
+    roots,_=run._carried_roots()
+    assert roots[0] and not roots[1]
+    new_key=min(run.coverage.frontier())
+    raw2=osm(points,ways+[((3,4),{'highway':'footway'})])
+    engine.records[new_key]=TileRecord(new_key,tuple(raw2[:len(points)]+[raw2[-1]]),time.time(),'test')
+    engine.activate();run.coverage=Coverage(frozenset(engine.records))
+    carried,_=run._carried_roots()
+    assert carried==roots
+    ss,tt,improved=engine._static(positions,(0,1),None,5.,500.,500.,run.coverage,None,allow_recovery=False,carried=carried)
+    assert improved and improved.seconds<first.seconds*.75
+    assert ss[0].position_assumption_uncertain and all(a in ss[0].roots for a in roots[0])
+    # Full recompile invalidates generation-local recovery IDs.
+    engine._invalidate_graph_memos();engine.activate()
+    assert run._carried_roots()==((),())
+
+
+@pytest.mark.parametrize('delta,replace_current',[
+    (-3e-13,False),(0.,False),(3e-13,False),(-.01,True)])
+def test_restore_saved_does_not_discard_certificate_for_roundoff(delta,replace_current):
+    from types import SimpleNamespace
+    run=search._SearchRun.__new__(search._SearchRun)
+    run.refresh=lambda:None
+    run.enabled=();run.mobile=();run.radius=100.
+    run.sources=();run.target=None;run.traffic=None;run.views=None;run.recovered_traffic=()
+    run.result=SimpleNamespace(seconds=970.1759606666559,routes=())
+    current=run.result
+    run.meta={'within_tolerance':True,'conditional_map_within_tolerance':True}
+    run.retained=False;run.pending=True;run.optional_stop=False;run.reason=None
+    saved=search._Witness(SimpleNamespace(seconds=current.seconds+delta,routes=()),(),None,
+                          search._FALLBACK_META,None,None,(),None,{},None)
+    run.routes={():saved}
+    assert run.restore_saved()
+    assert run.retained is replace_current
+    assert (run.result is saved.result) is replace_current
+    assert run.meta['within_tolerance'] is not replace_current
+
+
+@pytest.mark.parametrize('uncertain,retained,blocked,recovered,usable',[
+    (False,False,False,(),True),(True,False,False,(),False),
+    (False,True,False,(),False),(False,False,True,(),False),
+    (False,False,False,(0,),False)])
+def test_proof_usable_matches_finalization(uncertain,retained,blocked,recovered,usable):
+    from types import SimpleNamespace
+    run=search._SearchRun.__new__(search._SearchRun)
+    run.sources=(SimpleNamespace(position_assumption_uncertain=uncertain),)
+    run.target=None;run.retained=retained;run.blocked=blocked;run.recovered_traffic=recovered
+    assert run._proof_usable() is usable
+
+
+def test_conditional_bound_does_not_skip_frontier_for_uncertain_snap(tmp_path,monkeypatch):
+    from custom_components.meetup.tile_grid import tile_area
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a=destination(center,270.,600.);b=destination(a,0.,50.)
+    c=destination(center,90.,600.);d=destination(c,0.,50.)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.records[key]=TileRecord(key,tuple(osm([a,b,c,d],[((1,2),{}),((3,4),{})])),time.time(),'test')
+    original=search.proof
+    def conditional(*args,**kwargs):
+        meta=original(*args,**kwargs)
+        meta.update(conditional_map_within_tolerance=True,within_tolerance=True)
+        return meta
+    monkeypatch.setattr(search,'proof',conditional)
+    original_frontier=engine._rank_frontier;calls=[]
+    def frontier(*args,**kwargs):
+        calls.append(True)
+        return original_frontier(*args,**kwargs)
+    monkeypatch.setattr(engine,'_rank_frontier',frontier)
+    out=engine.calculate((Position(a,'walking',1.4,12.),Position(c,'stationary',1.4,0.)),(False,False),
+                         radius=100.,max_area=tile_area(key),cache_only=True,max_extensions=0)
+    assert out['route_available'] and out['position_assumption_uncertain'],out
+    assert not out['within_tolerance'] and not out['conditional_map_within_tolerance']
+    assert calls and out['map_reason']!='conditional_map_bound'
+
+
+def test_car_recovery_replaces_root_in_geometric_order():
+    points=[xy(0,y) for y in (0,20,40)]+[xy(100,y) for y in (0,20,40)]
+    net=compile_network(osm(points,[((1,4),{}),((2,5),{}),((3,6),{})]))
+    original=make_source(net,ConnectorGuard(net),points[0],'car',1.4,5.,100.)
+    tried=set()
+    second=search._retry_car(net,original,5.,105.,set(),None,tried=tried)
+    third=search._retry_car(net,second,5.,105.,set(),None,tried=tried)
+    assert [len(x.roots) for x in (original,second,third)]==[1,1,1]
+    assert [x.roots[0].meters for x in (original,second,third)]==pytest.approx([0.,20.,40.],abs=.05)
+    assert second.position_assumption_uncertain and third.position_assumption_uncertain
+    assert all(x.roots[0].seconds==0. for x in (original,second,third))
+    assert search._retry_car(net,third,5.,105.,set(),None,tried=tried)==third
+    # A directed admissibility filter must still use the same nearest-first,
+    # single-root selection (including public-road eligibility).
+    directed=search._retry_car(net,original,5.,105.,(),None,last=True,
+                               allowed=lambda e,q:net.car.edge_way[e]==102)
+    assert directed.roots==third.roots and directed.position_assumption_uncertain
+
+
+def test_car_recovery_never_reenters_previously_rejected_island(tmp_path):
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    points=[destination(destination(center,90.,x),0.,y) for x,ys in ((0.,(0.,10.,20.,30.)),(100.,(0.,10.,20.,30.)),(200.,(0.,10.,20.,30.,40.,50.,60.,70.))) for y in ys]
+    net=compile_network(osm(points,[((1,2,3,4),{}),((5,6,7,8),{}),((9,10,11,12,13,14,15,16),{})]))
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.network=net;engine.guard=ConnectorGuard(net)
+    coverage=search.Coverage(frozenset({key}));engine.open_index=search.OpenIndex.build(net,coverage)
+    source=make_source(net,engine.guard,points[0],'car',1.4,1.,0.)
+    target=prepare_target(net,engine.guard,points[8],1.)
+    recovered,_,result=engine._last_resort((source,),target,coverage,None,1.,after_failure=True)
+    assert result is not None
+    assert len(recovered[0].roots)==1
+    assert net.car.edge_way[recovered[0].roots[0].edge]==102
+    assert recovered[0].position_assumption_uncertain
