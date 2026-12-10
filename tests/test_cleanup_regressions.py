@@ -781,7 +781,7 @@ def test_fixed_traffic_reverse_recovery_precedes_weighted_solve(tmp_path,monkeyp
     def counted(*args,**kw):
         calls.append('solve')
         return original(*args,**kw)
-    monkeypatch.setattr(engine,'_reverse_traffic_recovery',reverse)
+    monkeypatch.setattr(engine,'_recover_car_toward',reverse)
     monkeypatch.setattr(search,'solve',counted)
     row=engine._last_resort(starts,goal,coverage,None,1.,cost_views=(TrafficCostView(net.car),))
     assert row[2] is not None and calls==['reverse','solve']

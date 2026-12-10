@@ -7,9 +7,9 @@ from types import SimpleNamespace
 from time import monotonic
 from functools import lru_cache
 from itertools import combinations,chain
-from .tile_grid import Coverage,SAFETY,R,CAR_CAP,point_tile,tile_bbox,tile_area,distance,corridor,strictly_covered
+from .tile_grid import Coverage,SAFETY,R,CAR_CAP,point_tile,tile_bbox,tile_area,distance,corridor,strictly_covered,project
 from .tiles import records_key
-from .csr_graph import compile_network,routing_element,FWD,GPS,STOP,row
+from .csr_graph import compile_network,routing_element,GPS,STOP,row
 from .connector import ConnectorGuard
 from .snapping import Attachment,make_source,strict_car,relax_source,last_walk,safe_walk,safe_stops,walking_component,recovery_walk_roots,extend_roots,SnapError
 from .zone_approach import prepare_target
@@ -142,13 +142,15 @@ class SearchEngine:
                            tiles=len(self.records),walk_nodes=len(network.walk.osm_id),walk_edges=len(network.walk.edge_len),car_nodes=len(network.car.osm_id),
                            car_arcs=len(network.car.arc_edge),obstacles=len(network.obstacles),open_walk=len(self.open_index.walk),open_car=len(self.open_index.car),clean=network.clean,issues=network.issues)
     def _directed_reach(self,o,src,coverage,radius,*,view=None,target=None,limit=2048,cancel=None,reverse=None):
-        """Bounded phase-aware reachability on the solver overlay."""
-        n=self.network;c=n.car;opened={'walk':set(self.open_index.walk),'car':set(self.open_index.car)}
-        if reverse is None and coverage.clearance(src.point)<=max(radius,src.free_radius,max(a.meters for a in src.roots))+SAFETY:return None
+        """Phase-aware reachability; coverage=None searches only the loaded graph, never proves isolation."""
+        c=self.network.car
+        opened={'walk':set(self.open_index.walk),'car':set(self.open_index.car)} if coverage is not None else None
+        if reverse is None and coverage is not None and coverage.clearance(src.point)<=max(radius,src.free_radius,max(a.meters for a in src.roots))+SAFETY:return None
         seen=set();stack=[];nodes=set();terminals=set()
         def offer(kind,v):
             if (kind,v) not in seen:seen.add((kind,v));stack.append((kind,v))
         def visit(kind,v):
+            if coverage is None:return True
             if v<len(o.graph(kind).osm_id):
                 nodes.add((kind,v));return v not in opened[kind]
             return strictly_covered(o.point(kind,v),coverage.keys)
@@ -162,9 +164,9 @@ class SearchEngine:
                 if src.mode=='car' or o.stop(a):drive(a)
         if reverse is not None:
             for kind,v in reverse:
-                if kind=='walk' and src.mode!='car':
-                    offer('access',v)
-                    if src.mode=='taxi':offer('egress',v)
+                if kind=='walk':
+                    if src.mode!='car':offer('access',v)
+                    if src.mode=='taxi' or src.mode=='car' and target is not None:offer('egress',v)
                 cn=o.other('walk',v) if kind=='walk' else v
                 if cn>=0 and src.mode!='walking':offer('stop',cn)
         else:
@@ -448,72 +450,63 @@ class SearchEngine:
                 if active():event('recovery_stage',stage=stage,sources=[snap_summary(x) for x in sources],target=snap_summary(target) if target else None)
                 result=route()
         row=(sources,target,result);self.static_memo=(key,row,isolated,solve_key if normal else None);return row
-    def _reverse_traffic_recovery(self,sources,target,views,blocked,failed,seed_point,cancel):
-        """One directed reachability pass per cost domain; solve validates any added roots."""
+    def _recover_car_toward(self,sources,target,views,blocked,failed,seed_point,cancel):
+        """Propose nearest Car roots using the same directed overlay as isolation."""
         n=self.network;c=n.car;changed=list(sources)
         if target is not None:
-            # Include direct park cuts and legal stops with a directed walk egress.
-            walk=set()
-            for root in target.walk:
-                walking_component(n,root,None,directed=True,reverse=True,seen=walk,cancel=cancel)
-            seeds={a for root in target.parking_cuts for a in c.arcs(root.edge) if c.arc_flags[a]&STOP}
-            for a in range(len(c.arc_edge)):
-                if cancel and a%256==0:cancel()
-                if c.arc_flags[a]&STOP and n.car_to_walk_node[c.arc_v[a]] in walk:seeds.add(a)
+            goals=target.walk+target.parking_cuts
+            o=make_overlay(n,sources,target,views)
         else:
             walking_sets=[]
             for src in sources:
                 if src.mode!='walking':continue
                 seen=set()
-                for root in src.roots:
-                    walking_component(n,root,None,directed=True,seen=seen,cancel=cancel)
+                for root in src.roots:walking_component(n,root,None,directed=True,seen=seen,cancel=cancel)
                 walking_sets.append(seen)
             shared=set.intersection(*walking_sets) if walking_sets else None
             mixed=any(s.mode!='car' for s in sources)
             preferred=max(failed.values(),key=len,default=set())
-            def stoppable(a):return a not in blocked and c.arc_flags[a]&STOP and (a in preferred if preferred else c.gps_components[c.arc_u[a]]==c.main_component_id)
             def anchor(e,q):
                 w=n.car_to_walk_edge[e]
                 if mixed and (w<0 or shared is not None and not shared.intersection(n.walk.endpoints(w))):return False
-                return any(stoppable(a) for a in c.arcs(e))
+                return any(a not in blocked and c.arc_flags[a]&STOP and (a in preferred if preferred else c.gps_components[c.arc_u[a]]==c.main_component_id) for a in c.arcs(e))
             p=seed_point or sources[0].point
             hit=n.car_index.nearest(p,pi*R,anchor,cancel)
             if hit is None and preferred:
                 preferred=set();hit=n.car_index.nearest(p,pi*R,anchor,cancel)
-            seeds={a for a in c.arcs(hit[0]) if stoppable(a)} if hit else set()
-        if not seeds:return sources
-        reachable_by_flag={}
-        def entries(e,f):
-            u,v=c.endpoints(e)
-            if f<=0. or f>=1.:return ((a,0.) for a in c.outgoing(u if f<=0. else v))
-            return ((a,f if c.arc_flags[a]&FWD else 1.-f) for a in c.arcs(e))
+            if hit is None:return sources
+            goals=(Attachment('car',*hit,0.),)
+            o=make_overlay(n,sources,None,views,extra=goals)
+        terminals={(a.graph,o.node(a)) for a in goals};cache={}
         for i,src in enumerate(sources):
             if src.mode!='car' or target is not None and failed and i not in failed:continue
-            view=views[i];active_traffic=view is not None
-            if active_traffic not in reachable_by_flag:
-                closed=blocked if active_traffic else frozenset()
-                reachable=set(seeds)-closed;stack=list(reachable)
-                while stack:
-                    if cancel:cancel()
-                    for a in c.reverse_turns(stack.pop()):
-                        if a not in reachable and a not in closed:reachable.add(a);stack.append(a)
-                reachable_by_flag[active_traffic]=reachable
-            reachable=reachable_by_flag[active_traffic]
-            if not reachable:continue
+            view=views[i];key=id(view)
+            if key not in cache:
+                cache[key]=self._directed_reach(o,src,None,0.,view=view,target=target,limit=inf,cancel=cancel,reverse=terminals)
+            back=cache[key]
+            if not back:continue
             def reaches(e,f):
-                # A partially closed arc can still be left from beyond its closure.
-                return any((a in reachable or view is not None and view.cost(a,start,1.)<inf and any(b in reachable for b in c.turns(a))) for a,start in entries(e,f))
-            if any(root.graph=='car' and reaches(root.edge,root.fraction) for root in src.roots):continue
-            tried={root.edge for root in src.roots if root.graph=='car'}
+                u,v=c.endpoints(e)
+                node=u if f<=0. else v if f>=1. else o.locations.get(('car',e,f))
+                if node is not None:
+                    return (('stop',node) in back and (target is not None or any(c.arc_flags[a]&STOP for a in c.arcs(e)))) or any(('ride',a) in back for a in o.car_out(node))
+                # An arbitrary new snap may lie inside an existing traffic piece.
+                for a in c.arcs(e):
+                    for part in o.arc_pieces.get(a,(a,)):
+                        if ('ride',part) in back:
+                            _,_,_,l,r,*_=o.arc(part)
+                            if min(l,r)<f<max(l,r):return True
+                return False
+            if any(reaches(a.edge,a.fraction) for a in src.roots):continue
+            tried={a.edge for a in src.roots}
             def accept(e,q):
                 if e in tried or not any(c.arc_flags[a]&GPS for a in c.arcs(e)):return False
                 u,v=c.endpoints(e)
-                if q==c.point(u):return reaches(e,0.)
-                if q==c.point(v):return reaches(e,1.)
-                return any(a in reachable for a in c.arcs(e))
+                f=0. if q==c.point(u) else 1. if q==c.point(v) else project(src.point,c.point(u),c.point(v),length=c.edge_len[e])[0]
+                return reaches(e,f)
             hit=n.car_index.nearest(src.point,pi*R,accept,cancel)
             if hit:changed[i]=replace(extend_roots(src,(Attachment('car',*hit,0.),)),free_radius=max(src.free_radius,hit[3]))
-        if tuple(changed)!=sources:event('recovery_stage',stage='reverse_traffic')
+        if tuple(changed)!=sources:event('recovery_stage',stage='directed_car')
         return tuple(changed)
 
     @traced('last_resort',lambda row:route_summary(row[2]))
@@ -527,7 +520,7 @@ class SearchEngine:
         tried=[{a.edge for a in src.roots} for src in sources]
         rejected=[set() for _ in sources]
         if island is None and cost_views is not None and (target is not None or seed_point is not None) and any(s.mode=='car' for s in sources) and monotonic()<deadline:
-            sources=self._reverse_traffic_recovery(sources,target,cost_views,blocked,failed,seed_point,cancel)
+            sources=self._recover_car_toward(sources,target,cost_views,blocked,failed,seed_point,cancel)
         for attempt in range(8):
             if monotonic()>=deadline:return sources,target,None
             island=island if not attempt and sources==initial_sources and island is not None else self._isolated_walk(sources,target,coverage,cancel,radius,cost_views=cost_views,after_failure=not attempt and after_failure)
@@ -538,7 +531,7 @@ class SearchEngine:
             if monotonic()>=deadline:return sources,target,None
             changed=list(sources)
             if not attempt and island is None and cost_views is not None and target is None and any(s.mode=='car' for s in sources):
-                changed=list(self._reverse_traffic_recovery(sources,target,cost_views,blocked,failed,seed_point,cancel))
+                changed=list(self._recover_car_toward(sources,target,cost_views,blocked,failed,seed_point,cancel))
                 if tuple(changed)!=sources:
                     sources=tuple(changed);failed.clear();continue
             for i,src in enumerate(sources):
