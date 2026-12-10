@@ -1143,3 +1143,21 @@ def test_last_resort_reuses_static_failure_and_tried_roots(tmp_path,monkeypatch)
     assert net.car.edge_way[ss[0].roots[0].edge]==102
     assert engine._last_resort(sources,target,coverage,None,5.,after_failure=True)[2] is result
     assert len(calls)==1
+
+
+@pytest.mark.parametrize('stage',['walk_component','last'])
+def test_shared_recovery_step_preserves_healthy_slots(tmp_path,stage):
+    from test_core import src
+    points=[xy(0),xy(20),xy(100),xy(200)]
+    net=compile_network(osm(points,[((1,2),{'highway':'footway'}),((3,4),{'highway':'footway'})]))
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.network=net;engine.guard=ConnectorGuard(net)
+    coverage=search.Coverage(frozenset(point_tile(p) for p in points))
+    sources=(src(net,points[0],'walking',1.),src(net,points[2],'walking',1.))
+    nodes={('walk',v) for v in net.walk.endpoints(sources[0].roots[0].edge)}
+    island=(0,nodes,True)
+    changed,_=engine._advance_slots(sources,None,stage,coverage,None,150.,{},island,[set(),set()])
+    assert changed[1] is sources[1]
+    if stage=='last':
+        assert changed[0]!=sources[0] and changed[0].position_assumption_uncertain
+        assert all(a.seconds>=a.meters/changed[0].walking_mps-1e-8 for a in changed[0].roots)

@@ -208,6 +208,52 @@ class SearchEngine:
                     if z not in seen:seen.add(z);stack.append(z)
         event('isolated_component',slot=i,size=size,sealed=not open_);return i,seen,not open_
 
+    def _advance_slots(self,sources,target,stage,coverage,cancel,radius,failed,island,tried,*,positions=(),recovery=0.,target_recovery=0.,previous=(),cost_views=None,blocked=()):
+        """One candidate policy for local stages and loaded-map recovery."""
+        n=self.network;c=n.car;changed=list(sources);last=stage=='last'
+        slot=island[0] if island and (last or island[2]) else None
+        nodes=island[1] if island and island[2] else ()
+        if stage=='car_nearest' and slot is None and target is None and failed and any(s.mode!='car' for s in sources):
+            changed=list(self._recover_car_toward(sources,target,(None,)*len(sources),(),failed,None,cancel,wide=radius+recovery))
+        for i,src in enumerate(sources):
+            if slot is not None and i!=slot or target and failed and i not in failed:continue
+            if src.mode=='car':
+                if last:
+                    tried[i].update(c.arc_edge[a] for k,v in nodes if k=='car' for a in c.outgoing(v))
+                    excluded=set(failed.get(i,()))
+                    view=cost_views[i] if cost_views else None
+                    if view is not None:excluded.update(a for a in blocked if not isfinite(view.cost(a)))
+                    wide=pi*R;r=src.free_radius
+                elif stage in ('gps','car_nearest') and i in failed and changed[i]==src:
+                    excluded=failed[i];r=radius
+                    wide=positions[i].accuracy if stage=='gps' else max(radius+recovery,coverage.clearance(src.point)-SAFETY) if src.roots[0].meters>radius else radius+recovery
+                else:continue
+                changed[i]=_retry_car(n,src,r,wide,excluded,cancel,previous=previous[i] if previous else None,last=last,tried=tried[i])
+            elif last:
+                used={a.edge for a in src.roots if a.graph=='car'}
+                roots=safe_stops(n,None,src.point,pi*R,cancel,nearest_only=True,allowed=lambda e:e not in used and all(('car',v) not in nodes for v in c.endpoints(e)) and (not cost_views or cost_views[i] is None or any(isfinite(cost_views[i].cost(a)) for a in c.arcs(e)))) if src.mode=='taxi' and (island or not used) else ()
+                a=last_walk(n,src.point,src.roots,cancel,coverage=coverage,excluded={v for k,v in nodes if k=='walk'} if nodes else None)
+                changed[i]=extend_roots(src,tuple(roots)+((a,) if a else ()))
+            elif stage=='walk_component' and src.mode=='walking' and coverage.clearance(src.point)>radius+SAFETY:
+                changed[i]=extend_roots(src,recovery_walk_roots(n,self.guard,src.roots[0],src.point,radius,coverage,cancel),uncertain=False)
+            elif stage in ('gps','guarded') or stage=='unguarded' and coverage.clearance(src.point)>max(radius,recovery)+SAFETY:
+                changed[i]=relax_source(n,self.guard,src,radius,recovery,positions[i].accuracy,stage,cancel,
+                                        wide=coverage.clearance(src.point)-SAFETY if stage=='guarded' else 0.)
+        new_target=target
+        if target and (slot is None or slot==len(sources)):
+            if last:
+                a=last_walk(n,target.point,target.walk,cancel,reverse=True,coverage=coverage,excluded={v for k,v in nodes if k=='walk'} if nodes else None)
+                if a:new_target=replace(target,walk=target.walk+(a,),radius=max(target.radius,a.meters),recovered=True,air_fallback=True)
+            elif stage=='target_component' and target.walk and any(s.mode!='taxi' for s in sources) and coverage.clearance(target.point)>target.radius+SAFETY:
+                extra=recovery_walk_roots(n,self.guard,target.walk[0],target.point,min(target.radius,max(radius,target_recovery)),coverage,cancel,reverse=True,max_roots=8 if target.air_fallback else None)
+                if extra:new_target=replace(target,walk=target.walk+extra,recovered=True)
+            elif stage=='guarded' or stage=='unguarded' and coverage.clearance(target.point)>max(radius,target_recovery)+SAFETY:
+                extra=tuple(a for a in safe_walk(n,self.guard if stage=='guarded' else None,target.point,max(radius,target_recovery),cancel) if a not in target.walk)
+                if extra:new_target=replace(target,walk=target.walk+extra,recovered=True,air_fallback=True)
+        for i,seen in enumerate(tried):
+            if new_target!=target or any(j!=i and a!=b for j,(a,b) in enumerate(zip(sources,changed))):seen.clear()
+        return tuple(changed),new_target
+
     @traced('static_routing',lambda row:route_summary(row[2]))
     def _static(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.,*,last_loaded=False,can_expand=False,allow_recovery=True,carried=()):
         key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous,self.near_groups,tolerance,last_loaded,can_expand,allow_recovery,self.network.max_speed_mps,carried)
@@ -274,40 +320,21 @@ class SearchEngine:
         def finish():
             row=(sources,target,result);self.static_memo=(key,row,isolated,solve_key if normal else None,(failed,tried,coverage.keys,radius));return row
         if result is None and (not allow_recovery or can_expand and isolated is not None and not isolated[2]):return finish()
-        for stage in ('walk_component','target_component','gps','car_nearest','guarded','unguarded'):
-            if result is not None:break
+        stages=('walk_component','target_component','gps','car_nearest','guarded','unguarded');slot_stages={}
+        while result is None:
+            slot=isolated[0] if isolated and isolated[2] else None
+            step=slot_stages.get(slot,0)
+            if step>=len(stages):break
+            stage=stages[step];slot_stages[slot]=step+1
+            if can_expand and isolated is not None and not isolated[2]:break
             if stage=='gps' and can_expand and isolated is None and failed:
                 c=self.network.car;opened=set(self.open_index.car)
                 if all(sources[i].mode=='car' and any(c.arc_v[a] in opened for a in arcs) for i,arcs in failed.items()):
                     isolated=(min(failed),set(),False);return finish()
-            changed=list(sources);new_target=target
-            if stage=='car_nearest' and isolated is None and target is None and failed and any(s.mode!='car' for s in sources):
-                changed=list(self._recover_car_toward(sources,target,(None,)*len(sources),(),failed,None,cancel,wide=radius+recovery))
-            for i,src in enumerate(sources):
-                if stage=='walk_component':
-                    if src.mode=='walking' and not (target and failed and i not in failed) and coverage.clearance(src.point)>radius+SAFETY:
-                        changed[i]=extend_roots(src,recovery_walk_roots(self.network,self.guard,src.roots[0],src.point,radius,coverage,cancel),uncertain=False)
-                    continue
-                if stage=='target_component' or isolated is not None and isolated[2] and i!=isolated[0] or target and failed and i not in failed:continue
-                p=positions[mobile[i]]
-                if src.mode!='car':
-                    if stage in ('gps','guarded') or stage=='unguarded' and coverage.clearance(src.point)>max(radius,recovery)+SAFETY:
-                        changed[i]=relax_source(self.network,self.guard,src,radius,recovery,p.accuracy,stage,cancel,
-                                                wide=coverage.clearance(src.point)-SAFETY if stage=='guarded' else 0.)
-                elif stage in ('gps','car_nearest') and i in failed and changed[i]==src:
-                    wide=p.accuracy if stage=='gps' else max(radius+recovery,coverage.clearance(src.point)-SAFETY) if src.roots[0].meters>radius else radius+recovery
-                    changed[i]=_retry_car(self.network,src,radius,wide,failed[i],cancel,previous=previous[i] if previous else None,tried=tried[i])
-            if target:
-                if stage=='target_component' and target.walk and any(s.mode!='taxi' for s in sources) and coverage.clearance(target.point)>target.radius+SAFETY:
-                    extra=recovery_walk_roots(self.network,self.guard,target.walk[0],target.point,min(target.radius,max(radius,target_recovery)),coverage,cancel,reverse=True,max_roots=8 if target.air_fallback else None)
-                    if extra:new_target=replace(target,walk=target.walk+extra,recovered=True)
-                elif stage=='guarded' or stage=='unguarded' and coverage.clearance(target.point)>max(radius,target_recovery)+SAFETY:
-                    extra=tuple(a for a in safe_walk(self.network,self.guard if stage=='guarded' else None,target.point,max(radius,target_recovery),cancel) if a not in target.walk)
-                    if extra:new_target=replace(target,walk=target.walk+extra,recovered=True,air_fallback=True)
-            if tuple(changed)!=sources or new_target!=target:
-                for i,seen in enumerate(tried):
-                    if new_target!=target or any(j!=i and a!=b for j,(a,b) in enumerate(zip(sources,changed))):seen.clear()
-                sources=tuple(changed);target=new_target
+            changed,new_target=self._advance_slots(sources,target,stage,coverage,cancel,radius,failed,isolated,tried,
+                positions=tuple(positions[i] for i in mobile),recovery=recovery,target_recovery=target_recovery,previous=previous)
+            if changed!=sources or new_target!=target:
+                sources=changed;target=new_target
                 if active():event('recovery_stage',stage=stage,sources=[snap_summary(x) for x in sources],target=snap_summary(target) if target else None)
                 result=route()
         return finish()
@@ -363,7 +390,7 @@ class SearchEngine:
         attr='traffic_resort_memo' if cost_views is not None else 'resort_memo';memo=getattr(self,attr)
         if memo and memo[0]==key and not memo[2]:return memo[1]
         setattr(self,attr,None)
-        initial=sources;c=self.network.car if sources else None
+        initial=sources
         if cost_views is not None and (target or seed_point) and any(s.mode=='car' for s in sources) and monotonic()<deadline:
             sources=self._recover_car_toward(sources,target,cost_views,blocked,failed,seed_point,cancel)
         for attempt in range(8):
@@ -381,32 +408,15 @@ class SearchEngine:
             if not attempt and failed and cost_views is not None and target is None:
                 trial=self._recover_car_toward(sources,target,cost_views,blocked,failed,seed_point,cancel)
                 if trial!=sources:sources=trial;continue
-            changed=list(sources);slot=island[0] if island else None
-            for i,src in enumerate(sources):
-                if slot is not None and i!=slot or target and failed and i not in failed:continue
-                if src.mode=='car':
-                    if island and island[2]:tried[i].update(c.arc_edge[a] for k,v in island[1] if k=='car' for a in c.outgoing(v))
-                    exhausted=set(failed.get(i,()))
-                    view=cost_views[i] if cost_views else None
-                    if view is not None:exhausted.update(a for a in blocked if not isfinite(view.cost(a)))
-                    changed[i]=_retry_car(self.network,src,src.free_radius,pi*R,exhausted,cancel,last=True,tried=tried[i])
-                else:
-                    roots=()
-                    if src.mode=='taxi':
-                        used={a.edge for a in src.roots if a.graph=='car'}
-                        if island or not used:
-                            roots=safe_stops(self.network,None,src.point,pi*R,cancel,nearest_only=True,allowed=lambda e:e not in used and (not island or all(('car',v) not in island[1] for v in c.endpoints(e))) and (not cost_views or cost_views[i] is None or any(isfinite(cost_views[i].cost(a)) for a in c.arcs(e))))
-                    excluded={v for k,v in island[1] if k=='walk'} if island and island[2] else None
-                    a=last_walk(self.network,src.point,src.roots,cancel,coverage=coverage,excluded=excluded)
-                    changed[i]=extend_roots(src,tuple(roots)+((a,) if a else ()))
-            new_target=target
-            if target and (slot is None or slot==len(sources)):
-                a=last_walk(self.network,target.point,target.walk,cancel,reverse=True,coverage=coverage)
-                if a:new_target=replace(target,walk=target.walk+(a,),radius=max(target.radius,a.meters),recovered=True,air_fallback=True)
-            if tuple(changed)==sources and new_target==target:break
-            for i in range(len(sources)):
-                if new_target!=target or any(j!=i and a!=b for j,(a,b) in enumerate(zip(sources,changed))):tried[i].clear()
-            sources=tuple(changed);target=new_target
+            changed,new_target=self._advance_slots(sources,target,'last',coverage,cancel,radius,failed,island,tried,cost_views=cost_views,blocked=blocked)
+            if changed==sources and new_target==target:
+                # A bounded domain after a complete joint failure is a
+                # candidate, not proof that this is the only failing slot.
+                if not prior or island is None or cost_views is None:break
+                island=None
+                changed,new_target=self._advance_slots(sources,target,'last',coverage,cancel,radius,failed,None,tried,cost_views=cost_views,blocked=blocked)
+                if changed==sources and new_target==target:break
+            sources=changed;target=new_target
         else:result=None;attempt=8;island=None
         row=(sources,target,result);setattr(self,attr,(key,row,attempt==8,island))
         return row
