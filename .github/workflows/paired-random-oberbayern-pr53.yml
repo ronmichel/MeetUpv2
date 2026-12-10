@@ -1,0 +1,140 @@
+name: Paired random Oberbayern main vs PR53
+on:
+  push:
+    branches: ['diagnostic/paired-random-oberbayern-main-pr53']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  paired:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        people: [2, 3, 4]
+        batch: [0, 1]
+        distance:
+          - {min: 1, max: 5}
+          - {min: 5, max: 15}
+          - {min: 15, max: 25}
+          - {min: 25, max: 40}
+    env:
+      MAIN_SHA: '9d961cb41bba47c45f3867de07defac69156927b'
+      PR53_SHA: '3a9671be711cfc7e7b2bec3b2492cc62450916fa'
+      PYTHONHASHSEED: '0'
+      PEOPLE: ${{ matrix.people }}
+      MIN_KM: ${{ matrix.distance.min }}
+      MAX_KM: ${{ matrix.distance.max }}
+      BATCH: ${{ matrix.batch }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pytest aiohttp
+      - uses: actions/download-artifact@v4
+        with:
+          name: oberbayern-pbf
+          run-id: 48320812694
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/osm
+      - uses: actions/download-artifact@v4
+        with:
+          name: paired-${{ matrix.people }}-${{ matrix.distance.min }}-${{ matrix.batch }}
+          run-id: 48431255438
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/original
+      - name: Pin versions and reuse exact saved random fixture
+        run: |
+          set -euo pipefail
+          (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
+          mkdir -p "$RUNNER_TEMP/results/"{main,pr53}
+          git worktree add --detach "$RUNNER_TEMP/main" "$MAIN_SHA"
+          git worktree add --detach "$RUNNER_TEMP/pr53" "$PR53_SHA"
+          for version in main pr53; do
+            # Identical test instrumentation, including offline map-error audit.
+            # No production code is copied or changed in either worktree.
+            cp scripts/compare_legacy.py scripts/replay_oberbayern.py scripts/paired_random_oberbayern.py "$RUNNER_TEMP/$version/scripts/"
+          done
+          seed=$((202612100000 + MIN_KM*100 + PEOPLE*10 + BATCH))
+          printf 'main=%s\npr53=%s\nseed=%s\n' "$MAIN_SHA" "$PR53_SHA" "$seed" > "$RUNNER_TEMP/results/versions.txt"
+          cp "$RUNNER_TEMP/osm/SHA256SUMS" "$RUNNER_TEMP/results/PBF_SHA256SUMS"
+          cp "$RUNNER_TEMP/original/fixtures.json" "$RUNNER_TEMP/results/fixtures.json"
+          cmp "$RUNNER_TEMP/original/fixtures.json" "$RUNNER_TEMP/results/fixtures.json"
+          sha256sum "$RUNNER_TEMP/results/fixtures.json" > "$RUNNER_TEMP/results/fixture.sha256"
+      - name: Run both versions with identical GPS and traffic fixtures
+        run: |
+          set -euo pipefail
+          # Alternate order by batch to reduce systematic runner/cache bias.
+          versions=(main pr53)
+          if [ "$BATCH" = 1 ]; then versions=(pr53 main); fi
+          for version in "${versions[@]}"; do
+            (
+              cd "$RUNNER_TEMP/$version"
+              python -u scripts/paired_random_oberbayern.py run "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" "$RUNNER_TEMP/results/fixtures.json" "$RUNNER_TEMP/results/$version/random.json"
+            ) 2>&1 | tee "$RUNNER_TEMP/results/$version/random.log"
+          done
+          sha256sum -c "$RUNNER_TEMP/results/fixture.sha256"
+          python scripts/paired_random_oberbayern.py compare "$RUNNER_TEMP/results/fixtures.json" "$RUNNER_TEMP/results/main/random.json" "$RUNNER_TEMP/results/pr53/random.json" "$RUNNER_TEMP/results/paired.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: paired-${{ matrix.people }}-${{ matrix.distance.min }}-${{ matrix.batch }}
+          path: ${{ runner.temp }}/results/
+          retention-days: 90
+  aggregate:
+    if: always()
+    needs: paired
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: paired-*
+          path: paired
+      - name: Aggregate paired results
+        run: |
+          python - <<'PY'
+          import json,os,statistics
+          from pathlib import Path
+          from collections import Counter
+          files=list(Path('paired').glob('*/paired.json'))
+          total={k:Counter() for k in ('main','pr53')}
+          pairs=[];deviations=[]
+          for p in files:
+              d=json.loads(p.read_text())
+              for k,v in d['summary'].items():total[k].update(v)
+              pairs.extend(d['pairs'])
+              deviations.extend(dict(shard=p.parent.name,**x) for x in d['deviations'])
+          valid=[p for p in pairs if all(p[k].get('route_available') and not p[k].get('audit_errors') and not p[k].get('error') for k in total)]
+          details=dict(shards=len(files),summary=total,both_valid=len(valid),
+                       pr_only=sum(bool(p['pr53'].get('route_available')) and not p['main'].get('route_available') for p in pairs),
+                       main_only=sum(bool(p['main'].get('route_available')) and not p['pr53'].get('route_available') for p in pairs))
+          if valid:
+              details['paired_median_runtime_ratio']=statistics.median(p['pr53']['seconds']/p['main']['seconds'] for p in valid if p['main'].get('seconds',0)>0)
+              details['paired_median_eta_delta_s']=statistics.median(p['pr53']['eta']-p['main']['eta'] for p in valid)
+          details['strict_deviation_count']=len(deviations)
+          details['strict_divergent_phases']=len({(d['shard'],d['case'],d['phase']) for d in deviations})
+          details['strict_identical_phases']=len(pairs)-details['strict_divergent_phases']
+          details['strict_pass']=len(files)==24 and len(pairs)==1152 and not deviations
+          Path('deviations.json').write_text(json.dumps(deviations,indent=2))
+          print('PAIRED_OBERBAYERN_TOTAL',json.dumps(details))
+          Path('aggregate.json').write_text(json.dumps(details,indent=2))
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
+              print('### Paired Oberbayern comparison',file=f)
+              print(f'Completed shards: {len(files)}/24',file=f)
+              print('| Metric | main | PR53 |\n|---|---:|---:|',file=f)
+              for k in sorted(total['main'].keys()|total['pr53'].keys()):
+                  print(f'| {k} | {total["main"][k]} | {total["pr53"][k]} |',file=f)
+          assert len(files)==24 and len(pairs)==1152,'Incomplete paired matrix'
+          assert not deviations,'Strict behavior-neutral gate failed; do not merge'
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: aggregate-paired-oberbayern
+          path: |
+            aggregate.json
+            deviations.json
