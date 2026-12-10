@@ -989,6 +989,9 @@ class _SearchRun:
     def _position_uncertain(self):
         return bool(self.target and self.target.air_fallback) or any(s.position_assumption_uncertain for s in self.sources)
 
+    def _proof_usable(self):
+        return not (self.retained or self.blocked or self.recovered_traffic or self._position_uncertain())
+
     def _finalize(self):
         e=self.engine;cancel=self.external_cancel
         if e.network is None:
@@ -1024,7 +1027,7 @@ class _SearchRun:
             matcher=Matcher.shared(e.network,e.client)
             e.witness_tiles={k for f,r in zip(self.enabled,self.result.routes) if f for a in r.arcs for k in matcher.tiles(a)}
         uncertain=bool(self.recovered_traffic) or self._position_uncertain()
-        if uncertain or self.retained or self.blocked:self.meta=_incomplete_proof(self.meta)
+        if not self._proof_usable():self.meta=_incomplete_proof(self.meta)
         data=publish(self.result,self.positions,self.mobile,self.meta,self.traffic)
         if self.session:data.update(traffic_evidence_tiles=len(self.session.run.snapshot),traffic_evidence=hash(tuple((k,self.session.run.get(*k)) for k in sorted(self.session.run.snapshot))))
         distances=[None]*len(self.positions)
@@ -1144,8 +1147,8 @@ class _SearchRun:
                         self.pending=e.resort_memo is None or e.resort_memo[2];self.reason=('map_time_limit' if monotonic()>=self.connection_deadline else 'map_step_limit') if self.pending else 'sealed_unreachable_conditional';break
                     connecting=False;deadline=self.expansion_deadline;budget=self.remaining>0
                 # A sealed certificate already excludes mandatory snap/target repairs.
-                if self.session is None and self.result and self.meta.get('conditional_map_within_tolerance'):
-                    if not self.retained and not any(self.enabled) and not self._position_uncertain():mark_route(self.result,optimal=True,tiles=len(e.records))
+                if self.session is None and self.result and self.meta.get('conditional_map_within_tolerance') and self._proof_usable():
+                    if not any(self.enabled):mark_route(self.result,optimal=True,tiles=len(e.records))
                     self.pending=False;self.reason='conditional_map_bound';break
                 candidates,repair_blocked,snap_blocked=e._rank_frontier(self.positions,self.sources,self.target,self.coverage,self.domains,snap_failed,failed_slot,self.result,self.traffic_missing,self.pairs,self.meta,self.unavailable_tiles,self.connection_area,cancel)
                 if (deferred and repair_blocked and not any(p<=1 for p,_,_ in candidates)) or (snap_failed and snap_blocked and not candidates):
@@ -1183,7 +1186,7 @@ class _SearchRun:
                         candidates,repair_blocked,snap_blocked=e._rank_frontier(self.positions,self.sources,self.target,self.coverage,self.domains,False,None,self.result,False,self.pairs,self.meta,self.unavailable_tiles,self.connection_area,cancel)
                     certified,outside_ok,mandatory=self._certify_traffic(candidates,mandatory)
                     if self.result:
-                        if certified and self.traffic.reason not in TRAFFIC_ERRORS and self.traffic.reason!='time_limit' and not self.retained and not self._position_uncertain():mark_route(self.result,optimal=True,tiles=len(e.records))
+                        if certified and self.traffic.reason not in TRAFFIC_ERRORS and self.traffic.reason!='time_limit' and self._proof_usable():mark_route(self.result,optimal=True,tiles=len(e.records))
                         self.traffic_missing=False;self.traffic_expansions=0;self.failed_traffic=None;self.remember_current()
                         connecting=False;deadline=self.hard_deadline();budget=self.remaining>0 or bool(self.max_extensions>0 and candidates and candidates[0][0]<2)
                     elif not self.traffic_missing:
@@ -1207,7 +1210,7 @@ class _SearchRun:
                     if not candidates:
                         if self.result is None and (snap_blocked or repair_blocked or any(k in self.unavailable_tiles and area+tile_area(k)<=self.connection_area+1e-8 for k in self.coverage.frontier())):
                             self.pending=True;self.optional_stop=False;self.reason=_prefer(self.reason,'osm_unavailable')
-                        else:self.pending=False;self.optional_stop=not bool(self.meta.get('conditional_map_within_tolerance'));self.reason=self.reason or 'area_limit_or_no_frontier'
+                        else:self.pending=False;self.optional_stop=not (self.meta.get('conditional_map_within_tolerance') and self._proof_usable());self.reason=self.reason or 'area_limit_or_no_frontier'
                     else:self.reason=self.reason or ('osm_unavailable' if self.blocked else 'connection_memory_limit' if not memory_ok else 'map_time_limit' if monotonic()>=deadline else 'map_step_limit')
                     break
                 # Load a ranked frontier batch before rebuilding the CSR once.

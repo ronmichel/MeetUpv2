@@ -1030,3 +1030,40 @@ def test_restore_saved_does_not_discard_certificate_for_roundoff(delta,replace_c
     assert run.retained is replace_current
     assert (run.result is saved.result) is replace_current
     assert run.meta['within_tolerance'] is not replace_current
+
+
+@pytest.mark.parametrize('uncertain,retained,blocked,recovered,usable',[
+    (False,False,False,(),True),(True,False,False,(),False),
+    (False,True,False,(),False),(False,False,True,(),False),
+    (False,False,False,(0,),False)])
+def test_proof_usable_matches_finalization(uncertain,retained,blocked,recovered,usable):
+    from types import SimpleNamespace
+    run=search._SearchRun.__new__(search._SearchRun)
+    run.sources=(SimpleNamespace(position_assumption_uncertain=uncertain),)
+    run.target=None;run.retained=retained;run.blocked=blocked;run.recovered_traffic=recovered
+    assert run._proof_usable() is usable
+
+
+def test_conditional_bound_does_not_skip_frontier_for_uncertain_snap(tmp_path,monkeypatch):
+    from custom_components.meetup.tile_grid import tile_area
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a=destination(center,270.,600.);b=destination(a,0.,50.)
+    c=destination(center,90.,600.);d=destination(c,0.,50.)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.records[key]=TileRecord(key,tuple(osm([a,b,c,d],[((1,2),{}),((3,4),{})])),time.time(),'test')
+    original=search.proof
+    def conditional(*args,**kwargs):
+        meta=original(*args,**kwargs)
+        meta.update(conditional_map_within_tolerance=True,within_tolerance=True)
+        return meta
+    monkeypatch.setattr(search,'proof',conditional)
+    original_frontier=engine._rank_frontier;calls=[]
+    def frontier(*args,**kwargs):
+        calls.append(True)
+        return original_frontier(*args,**kwargs)
+    monkeypatch.setattr(engine,'_rank_frontier',frontier)
+    out=engine.calculate((Position(a,'walking',1.4,12.),Position(c,'stationary',1.4,0.)),(False,False),
+                         radius=100.,max_area=tile_area(key),cache_only=True,max_extensions=0)
+    assert out['route_available'] and out['position_assumption_uncertain'],out
+    assert not out['within_tolerance'] and not out['conditional_map_within_tolerance']
+    assert calls and out['map_reason']!='conditional_map_bound'
