@@ -748,7 +748,11 @@ def test_traffic_isolation_does_not_recover_disabled_car(tmp_path):
     engine.open_index=search.OpenIndex((),())
     starts=(src(net,points[0],'car'),src(net,points[-1],'car'))
     blocked=frozenset(range(len(net.car.arc_edge)))
-    assert engine._isolated_walk(starts,None,coverage,None,1.,blocked,blocked_slots=(False,True))[0]==1
+    # The unblocked participant can drive to the closed participant's root.
+    from custom_components.meetup.traffic.matching import TrafficCostView,Observation
+    view=TrafficCostView(net.car,{a:Observation('closed') for a in blocked})
+    assert solve(net,starts,cost_views=(None,view)) is not None
+    assert engine._isolated_walk(starts,None,coverage,None,1.,blocked,blocked_slots=(False,True)) is None
     assert engine._isolated_walk(starts,None,coverage,None,1.,blocked,blocked_slots=(False,False)) is None
 
 
@@ -969,3 +973,39 @@ def test_sealed_snap_error_overrides_irrelevant_map_failure(tmp_path,monkeypatch
     out=engine.calculate((Position(a,'car',1.4,25.),Position(b,'car',1.4,25.)),(False,False),cache_only=True)
     assert out['route_available'] is False and out['status']=='no_common_path',out
     assert out['map_reason']=='no_public_vehicle_snap' and out['search_pending'] is False,out
+
+
+def test_recovery_roots_survive_clean_append_and_static_optimization(tmp_path):
+    from custom_components.meetup.tile_grid import Coverage,CAR_CAP
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
+    a=destination(center,0.,20.);b=destination(center,90.,250.)
+    c=destination(b,90.,1000.);d=destination(b,0.,800.);f=destination(c,0.,800.)
+    points=[center,a,b,c,d,f]
+    ways=[((1,2),{'highway':'footway'}),((3,5,6,4),{'highway':'footway'})]
+    raw=osm(points,ways)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path))
+    engine.records[key]=TileRecord(key,tuple(raw),time.time(),'test')
+    engine.near_groups=(None,None);engine.activate()
+    positions=(Position(center,'walking',1.4,0.),Position(c,'walking',1.4,0.))
+    run=search._SearchRun(engine,positions,(False,False),(0,1),None,(),5.,500.,500.,600.,10.,True,None,36,CAR_CAP,True,None)
+    run.coverage=Coverage(frozenset({key}));run.recovered_traffic=()
+    args=(positions,(0,1),None,5.,500.,500.,run.coverage,None)
+    sources,target,result=engine._static(*args,allow_recovery=False)
+    assert result is None
+    run.sources,run.target,first=engine._last_resort(sources,target,run.coverage,None,5.,after_failure=True)
+    assert first and run.sources[0].position_assumption_uncertain
+    run._carry_recovery()
+    roots,_=run._carried_roots()
+    assert roots[0] and not roots[1]
+    new_key=min(run.coverage.frontier())
+    raw2=osm(points,ways+[((3,4),{'highway':'footway'})])
+    engine.records[new_key]=TileRecord(new_key,tuple(raw2[:len(points)]+[raw2[-1]]),time.time(),'test')
+    engine.activate();run.coverage=Coverage(frozenset(engine.records))
+    carried,_=run._carried_roots()
+    assert carried==roots
+    ss,tt,improved=engine._static(positions,(0,1),None,5.,500.,500.,run.coverage,None,allow_recovery=False,carried=carried)
+    assert improved and improved.seconds<first.seconds*.75
+    assert ss[0].position_assumption_uncertain and all(a in ss[0].roots for a in roots[0])
+    # Full recompile invalidates generation-local recovery IDs.
+    engine._invalidate_graph_memos();engine.activate()
+    assert run._carried_roots()==((),())
