@@ -372,6 +372,16 @@ class SearchEngine:
             if cancel:cancel()
             if not (after_failure and (known or island is not None)):
                 island=self._isolated_walk(sources,target,coverage,cancel,radius);failed.clear()
+                # On large mixed graphs a connected undirected component
+                # does not imply a common directed meeting domain. Check
+                # small loaded directed pockets before exhausting Dijkstra.
+                if island is None and target is None and cost_views is None and len(self.network.car.arc_edge)>=100000 and any(s.mode=='car' for s in sources) and any(s.mode=='walking' for s in sources):
+                    pocket=make_overlay(self.network,sources,None,(),cancel=cancel).isolated(sources,(None,)*len(sources),None,limit=16384,cancel=cancel)
+                    if pocket is not None:
+                        i,nodes,_=pocket
+                        sealed=not any(v in getattr(self.open_index,k) for k,v in nodes) and coverage.clearance(sources[i].point)>max(radius,max(a.meters for a in sources[i].roots))+SAFETY
+                        island=(i,nodes,sealed)
+                        event('directed_loaded_pocket',slot=i,size=len(nodes),sealed=sealed)
             if island is None and not after_failure:
                 if query is not None:result,cost_views,island=query(sources,target,cost_views)
                 if query is None:
