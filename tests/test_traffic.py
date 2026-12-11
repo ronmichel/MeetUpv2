@@ -1632,3 +1632,19 @@ def test_tile_unavailable_does_not_block_batch(raises):
     client.error='auth_disabled';client.fetch=original
     assert not session.acquire(client,[('vector',(13,3,1)),('vector',(13,4,1))])[0]
     assert session.failure=='auth_disabled' and ('vector',(13,4,1)) not in session.attempted
+
+
+@pytest.mark.parametrize('kind',['lower','nominal','upper'])
+@pytest.mark.parametrize('obs',[
+    Observation('closed'),
+    Observation('vector',2.,2.,2.),
+    Observation('unknown',1.,1.,inf),
+    Observation('partial_vector',1.,1.,1.,((.4,.6,1.,inf,inf),)),
+    Observation('partial_vector',1.,1.,inf,((0.,1.,1.,1.,1.),)),
+])
+def test_closure_flag_matches_effective_observed_costs(kind,obs):
+    from math import isfinite
+    n=compile_network(osm([xy(0),xy(100)],[((1,2),{})]))
+    v=TrafficCostView(n.car,{0:obs},kind)
+    assert v.has_closures == any(not isfinite(v.cost(a)) for a in v.states)
+    assert not TrafficCostView(n.car,{},kind).has_closures

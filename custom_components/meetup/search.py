@@ -736,7 +736,7 @@ class _SearchRun:
                 if not r and not distant:continue
                 allowed=traffic_entry_domain(e.network,src,self.target,session,e.client,cancel,cache_only=self.traffic_only,open_index=e.open_index)
                 if allowed is not None:entries[j]=(r,max(self.radius+self.car_recovery,acc) if distant else r,allowed)
-        closed=any(not isfinite(v.cost(a)) for v in traffic.nominal_views if v is not None for a in v.states)
+        closed=any(v is not None and v.has_closures for v in traffic.nominal_views)
         loaded=not self.blocked and initial.nominal is None and closed and (terminal or self.traffic_missing and self.traffic_expansions>=1 and not (candidates and candidates[0][0]<=1))
         if entries or loaded:
             def query(ss,tt,views):
