@@ -265,7 +265,7 @@ class SearchEngine:
         return tuple(changed),new_target
 
     @traced('static_routing',lambda row:route_summary(row[2]))
-    def _route_positions(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.,*,last_loaded=False,can_expand=False,allow_recovery=True,incumbent=None):
+    def _route_positions(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.,*,last_loaded=False,can_expand=False,allow_recovery=True,incumbent=None,initial_query=None):
         key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous,self.near_groups,tolerance,last_loaded,can_expand,allow_recovery,self.network.max_speed_mps)
         if self.static_memo and self.static_memo[0]==key:
             event('static_cache_hit');return self.static_memo[1]
@@ -308,6 +308,9 @@ class SearchEngine:
         if self.static_memo and self.static_memo[3]==solve_key:
             self.static_memo=(key,self.static_memo[1],None,solve_key,None)
             event('static_cache_hit');return self.static_memo[1]
+        if initial_query is not None:
+            result=initial_query(sources,target)
+            if result is not None:return sources,target,result
         row,diagnosis=self._route_model(sources,target,coverage,cancel,radius,positions=tuple(positions[i] for i in mobile),
             recovery=recovery,target_recovery=target_recovery,previous=previous,tolerance=tolerance,
             can_expand=can_expand,allow_recovery=allow_recovery,incumbent=incumbent,local=True)
@@ -719,6 +722,21 @@ class _SearchRun:
             if r is not None:e.records[k]=r
         e.activate(self.timed_cancel,profile=self.profile,max_speed_mps=self.car_cap)
 
+    def _initial_traffic_route(self,ss,tt):
+        # Warm large free Taxi graphs benefit from pricing traffic on the
+        # first solve. Strict Car recovery still needs its physical baseline.
+        e=self.engine
+        if tt is not None or any(s.mode=='car' or s.position_assumption_uncertain for s in ss) or len(e.network.car.arc_edge)<10000:return None
+        matcher=Matcher.shared(e.network,e.client)
+        if matcher.strategy!='vector' or not self.session.run.snapshot:return None
+        observations=matcher.bulk(self.session.run,self.timed_cancel)
+        if not observations:return None
+        view=TrafficCostView(e.network.car,observations,'optimistic')
+        views=tuple(view if f else None for f in self.enabled)
+        result=solve(e.network,ss,tt,cost_views=views,coverage=self.coverage,cancel=self.timed_cancel)
+        if result is not None:self.initial_optimistic=(ss,tt,result,views)
+        return result
+
     def _evaluate_traffic(self,ss,tt,base,prove,on_validated):
         e=self.engine
         if not self.session.prefetched and not self.traffic_only and getattr(e.client,'strategy','vector')!='raster':
@@ -733,7 +751,9 @@ class _SearchRun:
                     for arc in e.network.car.arcs(edge):
                         self.session.preferred.update(matcher.tiles(arc));break
         incumbents=tuple(w.result for w in self.routes.values() if w.sources==ss and w.target==tt)
-        return evaluate(e.network,ss,tt,self.enabled,e.client,static=base,tolerance=self.tolerance,session=self.session,
+        initial=getattr(self,'initial_optimistic',None)
+        initial=initial[2:] if initial is not None and initial[:2]==(ss,tt) else None
+        return evaluate(e.network,ss,tt,self.enabled,e.client,static=None if initial else base,initial_optimistic=initial,tolerance=self.tolerance,session=self.session,
             cache_only=self.traffic_only,cancel=self.timed_cancel,coverage=self.coverage,open_index=e.open_index,incumbents=incumbents,
             on_validated=on_validated,optimization_remaining=lambda:self.expansion_deadline-monotonic(),prove=prove)
 
@@ -935,10 +955,10 @@ class _SearchRun:
                 if self.routes or self.progress is not None:self.refresh()
                 if prior is not None and not _witness_current(old,e.network,prior[2],records,e._compiled_records):prior=None
                 self.sources=();self.target=None;self.meta={};snap_failed=False;failed_slot=None;failed_radius=None
-                self.traffic=None;self.views=None;self.recovered_traffic=()
+                self.traffic=None;self.views=None;self.recovered_traffic=();self.initial_optimistic=None
                 memory_ok=len(e.records)<self.connection_tiles and sum(len(r.elements) for r in e.records.values())<self.connection_elements
                 can_expand=not self.force_recovery and not self.blocked and self.max_extensions>0 and memory_ok and any(self.coverage.area+tile_area(k)<=self.connection_area+1e-8 for k in self.coverage.frontier())
-                try:self.sources,self.target,self.result=e._route_positions(self.positions,self.mobile,self.anchor,self.radius,self.car_recovery,self.target_recovery,self.coverage,cancel,self.previous,static_tolerance,last_loaded=self.fallback_snap,can_expand=can_expand,allow_recovery=not self.blocked,incumbent=prior)
+                try:self.sources,self.target,self.result=e._route_positions(self.positions,self.mobile,self.anchor,self.radius,self.car_recovery,self.target_recovery,self.coverage,cancel,self.previous,static_tolerance,last_loaded=self.fallback_snap,can_expand=can_expand,allow_recovery=not self.blocked,incumbent=prior,initial_query=self._initial_traffic_route if self.session and not self.blocked else None)
                 except SnapError as exc:self.result=None;snap_failed=True;failed_slot=getattr(exc,'slot',None);failed_radius=getattr(exc,'radius',None);snap_reason=str(exc);self.reason=_prefer(self.reason,snap_reason)
                 if self.blocked and self.result is None:break
                 if self.result is not None:self.retained=False
@@ -964,7 +984,7 @@ class _SearchRun:
                             self.traffic_expansions+=int(self.traffic_missing);continue
                         if self.blocked:break
                 if self.result:
-                    if self.traffic is None:mark_route(self.result,static=True,tiles=len(e.records))
+                    if self.traffic is None and self.initial_optimistic is None:mark_route(self.result,static=True,tiles=len(e.records))
                     if self.session is not None:self.meta=dict(_FALLBACK_META,**snap_metadata(e.network,e.open_index,self.sources,self.target,self.result,self.coverage,tuple(self.domains[i] for i in self.mobile)))
                     else:
                         self.meta=_FALLBACK_META.copy();self.remember_current()
