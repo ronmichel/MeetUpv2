@@ -38,11 +38,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN: ${{ inputs.source_run }}
           CASE_ARTIFACT: ${{ inputs.case_artifact }}
+          REPLAY_REQUIRED_RUN: ${{ github.event.pull_request.number == 54 && '48879438150' || '' }}
         run: |
           set -euo pipefail
           if [[ -z "$SOURCE_RUN" ]]; then
             test -z "$CASE_ARTIFACT"
             python scripts/rolling_replay.py
+          elif [[ -z "$CASE_ARTIFACT" ]]; then
+            [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+            REPLAY_SOURCE_RUN="$SOURCE_RUN" python scripts/rolling_replay.py
           else
             [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
             python - <<'PY'
