@@ -1610,3 +1610,35 @@ def test_solver_rejects_disappeared_taxi_transfer_cut():
     candidate=Result(points[1],(Route(40.,(('walk',points[0],cut,50.,None),('car',cut,points[1],50.,arc))),Route(80.,(('walk',points[2],points[1],100.,None),))),0,0,None)
     views=(None,None);overlay=make_overlay(net,starts,None,views)
     assert reprice_witness(net,starts,None,candidate,views,overlay) is None
+
+
+@pytest.mark.parametrize('raises',[True,False])
+def test_unavailable_tile_does_not_block_batch_and_retries_after_expansion(raises):
+    from custom_components.meetup.traffic.scheduler import TrafficSession
+    client=FakeClient();session=TrafficSession(client.begin())
+    missing=('vector',(13,1,1));other=('vector',(13,2,1))
+    original=client.fetch;available=False;calls=[]
+    def fetch(run,kind,key,**kwargs):
+        calls.append((kind,key))
+        if (kind,key)==missing and not available:
+            if raises:raise FetchDeferred('no_tile_progress')
+            return None
+        return original(run,kind,key,**kwargs)
+    client.fetch=fetch
+    assert session.acquire(client,[missing,other])[0]
+    assert session.failure is None and session.tile_failures=={missing}
+    assert session.run.get(*other)==() and session.run.get(*missing) is None
+    assert not session.acquire(client,[missing,other])[0] and calls==[missing,other]
+    available=True;session.reset_tile_failures()
+    assert session.acquire(client,[missing,other])[0] and calls==[missing,other,missing]
+    assert session.run.get(*missing)==() and not session.tile_failures
+
+
+def test_account_error_still_stops_traffic_batch():
+    from custom_components.meetup.traffic.scheduler import TrafficSession
+    client=FakeClient(error='auth_disabled');session=TrafficSession(client.begin())
+    keys=[('vector',(13,1,1)),('vector',(13,2,1))]
+    assert not session.acquire(client,keys)[0]
+    assert session.failure=='auth_disabled' and session.attempted=={keys[0]}
+    session.reset_tile_failures()
+    assert session.failure=='auth_disabled' and session.attempted=={keys[0]}
