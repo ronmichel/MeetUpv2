@@ -564,7 +564,7 @@ class _SearchRun:
         self.routes={};self.progress=None;self.connected=False;self.session=None
 
     def hard_deadline(self):
-        return min(self.expansion_deadline,self.connection_deadline+45) if self.connected and not self.cache_only else self.connection_deadline
+        return min(self.expansion_deadline,self.connection_deadline+45) if self.connected and not self.cache_only and self.expansion_deadline!=inf else self.connection_deadline
 
     def timed_cancel(self):
         if self.external_cancel:self.external_cancel()
@@ -622,9 +622,11 @@ class _SearchRun:
         snapshot=self.refresh();e=self.engine
         w=_Witness(result,sources,target,dict(meta),traffic,views,recovered,e.network,e._compiled_records,snapshot)
         quality=self._bucket(w);best=self.routes.get(quality)
-        if not self.connected:
-            mark_route(result,tiles=len(e.records))
-            if not self.cache_only and self.expansion_deadline==inf:self.expansion_deadline=monotonic()+45
+        if not self.connected:mark_route(result,tiles=len(e.records))
+        # Keep the first free-flow witness, but do not spend the optimization
+        # window before the initial traffic acquisition has been attempted.
+        if not self.cache_only and self.expansion_deadline==inf and (traffic is None or not traffic.incomplete or self.session.run.snapshot or self.session.attempted or traffic.reason!='time_limit'):
+            self.expansion_deadline=monotonic()+45
         self.connected=True
         if best is None or self.rank(w)<=self.rank(best):self.routes[quality]=w
         self.publish_preview(snapshot)

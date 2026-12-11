@@ -522,3 +522,33 @@ def test_incomplete_faster_route_beats_complete_detour(tmp_path,monkeypatch,clos
     assert run.restore_saved()
     assert run.result is (slow if closed else fast)
     assert run.traffic.incomplete is (not closed)
+
+
+@pytest.mark.parametrize('interrupted',[False,True])
+def test_first_nominal_witness_survives_initial_fetch_without_starting_optimization(tmp_path,monkeypatch,interrupted):
+    import time
+    from custom_components.meetup import search
+    from custom_components.meetup.tile_grid import point_tile,tile_bbox,destination
+    from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
+    from custom_components.meetup.prepared import PreparedDisk
+    from custom_components.meetup.proximity import Position
+    from test_traffic import FakeClient
+    from test_core import xy,osm
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);a=((s+n)/2,(w+e)/2);b=destination(a,90.,500.)
+    clock=[100.];monkeypatch.setattr(search,'monotonic',lambda:clock[0])
+    checkpoints=[];original=search._SearchRun.checkpoint
+    def checked(self,*args):
+        original(self,*args);checkpoints.append((len(self.session.run.snapshot),self.expansion_deadline,self.hard_deadline()))
+    monkeypatch.setattr(search._SearchRun,'checkpoint',checked)
+    class Client(FakeClient):
+        def fetch(self,*args,**kwargs):
+            assert checkpoints[0]==(0,float('inf'),280.)
+            clock[0]=160.
+            if interrupted:raise search._SearchTimeout()
+            return super().fetch(*args,**kwargs)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path),Client())
+    engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{'maxspeed':'36'})])),time.time(),'test')
+    out=engine.calculate((Position(a,'taxi',1.4,0.),Position(b,'stationary',1.4,0.)),(True,False),radius=10.,max_extensions=0)
+    assert out['route_available']
+    if interrupted:assert out['traffic_data_incomplete'] and not out['within_tolerance']
+    else:assert any(count and deadline==205. for count,deadline,_ in checkpoints)
