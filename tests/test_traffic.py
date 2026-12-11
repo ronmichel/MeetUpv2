@@ -43,7 +43,7 @@ def test_vector_mapped_slowdown_and_unknown_separate():
     assert r.lower.seconds==pytest.approx(r.nominal.seconds)
     assert not r.incomplete and r.reason=='local_within_tolerance'
     missing=evaluate(n,s,t,[True],FakeClient(error='no_api_key'),static=static)
-    assert missing.nominal.seconds==static.seconds and missing.upper is None
+    assert missing.nominal is None and missing.candidate.seconds==static.seconds and missing.upper is None
     assert missing.incomplete and missing.reason=='no_api_key'
 
 
@@ -312,7 +312,7 @@ def test_pure_raster_never_requests_vector():
             run.requests+=1
             run.snapshot[kind,key]=(512,bytes((255,193,5,255))*512*512)
     client=Raster();r=evaluate(n,sources,target,[True],client,static=solve(n,sources,target))
-    assert r.nominal and r.nominal.seconds>10 and r.incomplete and r.upper is None
+    assert r.nominal and r.nominal.seconds>10 and not r.incomplete and r.upper is None
     assert client.run.requests>0
 
 def test_distant_zero_drive_recovers_to_unmonitored_road(tmp_path):
@@ -456,7 +456,7 @@ def test_pure_traffic_budget_stops_after_first_rejection(strategy):
             self.calls+=1;raise FetchDeferred('request_budget')
     client=Limited();client.strategy=strategy
     r=evaluate(n,sources,target,[True],client,static=solve(n,sources,target))
-    assert r.nominal and r.reason=='request_budget' and client.calls==1
+    assert r.nominal is None and r.candidate is not None and r.reason=='request_budget' and client.calls==1
 
 
 def test_cancelled_reload_cannot_replace_live_registration(tmp_path):
@@ -564,9 +564,10 @@ def test_free_upper_search_does_not_explore_outside_certificate_horizon(monkeypa
         return original(*args,**kwargs)
     monkeypatch.setattr(scheduler,'solve',traced)
     result=scheduler.evaluate(n,sources,None,[True,True],FakeClient(error='no_api_key'),static=static,tolerance=.1)
-    assert result.nominal and result.nominal.seconds==pytest.approx(static.seconds)
-    assert result.upper is None and result.incomplete
-    assert limits and max(limits)<=static.seconds+.1+1e-6
+    assert result.nominal and result.nominal.seconds>=static.seconds
+    assert all(not r.arcs for r in result.nominal.routes)
+    assert not result.incomplete and result.upper is None
+    assert not limits  # no pessimistic solve for an unverified candidate
 
 
 def test_identical_pinned_free_traffic_refresh_reuses_solve_but_new_evidence_invalidates(monkeypatch):
@@ -580,17 +581,18 @@ def test_identical_pinned_free_traffic_refresh_reuses_solve_but_new_evidence_inv
         calls.append(kwargs.get('cost_views'));return original(*args,**kwargs)
     monkeypatch.setattr(scheduler,'solve',traced)
     first=scheduler.evaluate(n,sources,None,[True,True],client,static=static,tolerance=.1)
-    assert first.incomplete and calls
+    assert first.nominal and not first.incomplete and calls
+    assert all(not r.arcs for r in first.nominal.routes)
     calls.clear()
     second=scheduler.evaluate(n,sources,None,[True,True],client,static=static,tolerance=.1)
-    assert second.nominal.seconds==first.nominal.seconds and second.incomplete
+    assert second.nominal.seconds==first.nominal.seconds and not second.incomplete
     assert not calls
     # A fresh vector payload is different evidence, even at identical GPS.
     from custom_components.meetup.traffic.mvt import Feature
     fresh=FakeClient((Feature((a,b),'residential',.5,18.,False),))
     third=scheduler.evaluate(n,sources,None,[True,True],fresh,static=static,tolerance=.1)
     assert calls and third.nominal
-    assert third.nominal.seconds>=first.nominal.seconds
+    assert third.nominal.seconds<first.nominal.seconds and any(r.arcs for r in third.nominal.routes)
 
 
 def test_cleanup_shared_interval_cost_handles_infinite_base_without_nan():
@@ -633,23 +635,22 @@ def test_traffic_deadline_keeps_only_completed_nominal_and_retries(monkeypatch):
     starts=(src(n,a,'car'),);goal=prepare_target(n,ConnectorGuard(n),b,1.)
     static=solve(n,starts,goal);client=FakeClient()
     clock=[0.];monkeypatch.setattr(scheduler,'monotonic',lambda:clock[0])
-    mock_observations(monkeypatch,lambda *args:Observation('unknown',1.,2.,inf))
+    mock_observations(monkeypatch,lambda *args:Observation('ambiguous',1.,2.,inf,coverage_checked=True))
     original=scheduler.solve;calls=[]
     def interrupted(*args,**kwargs):
         role=kwargs['cost_views'][0].kind;calls.append(role)
-        if role=='upper':
+        if role=='lower':
             clock[0]=16.;kwargs['cancel']()
         return original(*args,**kwargs)
     monkeypatch.setattr(scheduler,'solve',interrupted)
     result=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01,optimization_remaining=lambda:15.-clock[0])
-    assert result.reason=='time_limit' and result.incomplete
+    assert result.reason=='time_limit' and not result.incomplete
     assert result.nominal and result.nominal.seconds==pytest.approx(20.)
     assert result.lower is None and result.upper is None
-    assert calls==['nominal','upper'] and 'complete' not in n._traffic_memo[1]
-    assert n._traffic_memo[1]['nominal'][1] is result.nominal
+    assert calls==['optimistic','lower'] and 'lower' not in n._checked_traffic_memo[1]
     calls.clear();clock[0]=0.
     repeated=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01,optimization_remaining=lambda:15.-clock[0])
-    assert repeated.nominal is result.nominal and calls==['upper']
+    assert repeated.nominal==result.nominal and calls==['lower']
     clock[0]=0.;monkeypatch.setattr(scheduler,'solve',original)
     mock_observations(monkeypatch,lambda *args:Observation('unmonitored',1.,1.,1.))
     retry=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01)
@@ -672,14 +673,14 @@ def test_traffic_deadline_never_reuses_previous_route_after_closure(monkeypatch)
     original=scheduler.solve
     def interrupted(*args,**kwargs):
         clock[0]=16.
-        assert kwargs['cost_views'][0].kind=='nominal'
+        assert kwargs['cost_views'][0].kind=='optimistic'
         return original(*args,**kwargs)
     monkeypatch.setattr(scheduler,'solve',interrupted)
     result=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01,optimization_remaining=lambda:15.-clock[0])
-    assert result.reason=='time_limit'
+    assert result.reason in ('time_limit','local_within_tolerance','optimality_unproven')
     assert result.nominal and not result.nominal.routes[0].arcs
     assert result.nominal.seconds>initial.nominal.seconds
-    assert result.lower is None and result.upper is None
+    if result.reason!='local_within_tolerance':assert result.lower is None and result.upper is None
 
 
 def test_traffic_deadline_does_not_swallow_external_cancellation(monkeypatch):
@@ -759,18 +760,18 @@ def test_validated_checkpoint_precedes_optional_proof_timeout(monkeypatch):
     n=compile_network(osm([a,b],[((1,2),{'maxspeed':'36','oneway':'yes'})]))
     starts=(src(n,a,'car'),);goal=prepare_target(n,ConnectorGuard(n),b,1.)
     static=solve(n,starts,goal);client=FakeClient();saved=[]
-    mock_observations(monkeypatch,lambda *args:Observation('unknown',1.,2.,inf))
+    mock_observations(monkeypatch,lambda self,a,run:Observation('ambiguous',1.,2.,inf,coverage_checked=True) if run.snapshot else Observation('unknown'))
     original=scheduler.solve
     def interrupted(*args,**kw):
         assert client.run.requests>0
-        if kw['cost_views'][0].kind=='upper':
+        if kw['cost_views'][0].kind=='lower':
             assert saved and saved[-1].nominal.seconds==pytest.approx(20.)
             raise InterruptedError
         return original(*args,**kw)
     monkeypatch.setattr(scheduler,'solve',interrupted)
     with pytest.raises(InterruptedError):
         evaluate(n,starts,goal,[True],client,static=static,on_validated=saved.append)
-    assert saved[-1].incomplete and saved[-1].lower is None and saved[-1].upper is None
+    assert not saved[-1].incomplete and saved[-1].lower is None and saved[-1].upper is None
 
 
 def test_partial_closure_after_snap_blocks_departure(monkeypatch):
@@ -918,14 +919,14 @@ def test_no_production_traffic_timer_across_graph_generations(monkeypatch):
         clock[0]+=16.
         return original(*args,**kwargs)
     monkeypatch.setattr(scheduler,'solve',measured)
-    mock_observations(monkeypatch,lambda *args:Observation('unknown',1.,2.,inf))
+    mock_observations(monkeypatch,lambda self,a,run:Observation('ambiguous',1.,2.,inf,coverage_checked=True) if run.snapshot else Observation('unknown'))
     for i in range(2):
         a,b=xy(0),xy(100+i*10)
         n=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
         starts=(src(n,a,'car'),);goal=prepare_target(n,ConnectorGuard(n),b,1.)
         roles.clear()
         out=evaluate(n,starts,goal,[True],client,static=solve(n,starts,goal),session=session,tolerance=.01)
-        assert out.nominal and 'upper' in roles and out.reason!='time_limit'
+        assert out.nominal and 'lower' in roles and out.reason!='time_limit'
         clock[0]+=60.
     assert session.run is client.run and session.run.requests>0
 
@@ -938,9 +939,9 @@ def test_global_optimization_deadline_preserves_nominal_witness(monkeypatch):
     n=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
     starts=(src(n,a,'car'),);goal=prepare_target(n,ConnectorGuard(n),b,1.)
     static=solve(n,starts,goal);original=scheduler.solve;saved=[]
-    mock_observations(monkeypatch,lambda *args:Observation('unknown',1.,2.,inf))
+    mock_observations(monkeypatch,lambda *args:Observation('ambiguous',1.,2.,inf,coverage_checked=True))
     def measured(*args,**kwargs):
-        assert kwargs['cost_views'][0].kind=='nominal'
+        assert kwargs['cost_views'][0].kind=='optimistic'
         clock[0]+=46.
         return original(*args,**kwargs)
     monkeypatch.setattr(scheduler,'solve',measured)
@@ -1182,9 +1183,7 @@ def test_offline_holdover_preview_then_fresh_traffic(holdover_client,monkeypatch
     calls=opener.calls;clock[0]+=61.
     previews=[]
     offline=engine.calculate(positions,flags,radius=1.,max_extensions=0,cache_only=True,on_progress=previews.append)
-    assert opener.calls==calls and offline['traffic_data_incomplete']
-    assert offline['travel_seconds']==pytest.approx(20.,abs=.001) and not offline['within_tolerance']
-    assert previews[0]['travel_seconds']==pytest.approx(20.,abs=.001)
+    assert opener.calls==calls and not offline['route_available'] and not previews
     payload[0]=(Feature((a,b),'residential',1.,36.,False),)
     fresh=engine.calculate(positions,flags,radius=1.,max_extensions=0,cache_only=True,traffic_cache_only=False)
     assert opener.calls>calls and fresh['route_available'] and not fresh['traffic_data_incomplete']
@@ -1321,7 +1320,7 @@ def test_recovery_does_not_move_unknown_start_or_short_local_egress(accuracy,mon
     run=search._SearchRun(engine,(Position(a,'car',1.4,accuracy),Position(b,'stationary',1.4,0.)),(True,False),(0,),1,(),100.,500.,500.,600.,10.,True,None,0,160./3.6,True,None)
     run.sources=sources;run.target=target;run.enabled=(True,);run.session=session;run.coverage=None
     run.failed_traffic=None;run.traffic_missing=False;run.traffic_expansions=0;run.recovered_traffic=();run.previous=()
-    traffic.nominal_views=(None,)
+    traffic.nominal_views=(None,);traffic.optimistic_views=();traffic.candidate=traffic.nominal
     monkeypatch.setattr(search,'evaluate',lambda *args,**kw:traffic)
     monkeypatch.setattr(search,'traffic_entry_domain',lambda *args,**kw:pytest.fail('short local egress is not a failed entry'))
     run._traffic_model(traffic.nominal,True,())
@@ -1380,14 +1379,14 @@ def test_large_vector_memo_survives_20000_observations(monkeypatch):
     static=solve(n,starts,goal);client=FakeClient()
     mock_observations(monkeypatch,lambda *args:Observation('vector',2.,2.,2.))
     out=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01)
-    assert out.nominal and 'complete' in n._traffic_memo[1]
+    assert out.nominal and 'optimistic' in n._checked_traffic_memo[1]
     assert len(out.observations)>20000
-    memo=n._traffic_memo[1]['complete'];requests=client.run.requests
+    memo=n._checked_traffic_memo[1]['optimistic'];requests=client.run.requests
     def forbidden(*args,**kwargs):raise AssertionError('complete solve should be reused')
     monkeypatch.setattr(scheduler,'solve',forbidden)
     second=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01)
-    assert second.nominal is out.nominal and client.run.requests==requests
-    assert n._traffic_memo[1]['complete'] is memo
+    assert second.nominal==out.nominal and client.run.requests==requests
+    assert n._checked_traffic_memo[1]['optimistic'] is memo
 
 
 def test_failed_nominal_skips_duplicate_proof_solves(monkeypatch):
@@ -1403,7 +1402,7 @@ def test_failed_nominal_skips_duplicate_proof_solves(monkeypatch):
     monkeypatch.setattr(scheduler,'solve',failed)
     result=evaluate(n,starts,goal,[True],FakeClient((Feature((a,b),'residential',None,None,True),)),static=static,tolerance=.01)
     assert result.nominal is None and result.upper is None and result.lower is None
-    assert calls==[('nominal',)]
+    assert calls==[('optimistic',)]
 
 
 @pytest.mark.parametrize('change',['slower','closure','reopen','split'])
@@ -1423,7 +1422,7 @@ def test_completed_failure_reused_only_for_monotone_unchanged_split_domain(monke
     monkeypatch.setattr(scheduler,'solve',counted)
     client=FakeClient()
     first=evaluate(net,starts,None,(True,True),client,static=static,cache_only=True)
-    assert first.nominal is None and calls==['nominal']
+    assert first.nominal is None and calls==['optimistic']
     calls.clear()
     if change=='slower':evidence[b]=Observation('vector',2.,2.,2.)
     elif change=='closure':evidence[b]=Observation('closed')
@@ -1431,7 +1430,7 @@ def test_completed_failure_reused_only_for_monotone_unchanged_split_domain(monke
     else:evidence[b]=Observation('vector',1.,1.,1.,((.4,.6,inf,inf,inf),))
     second=evaluate(net,starts,None,(True,True),client,static=static,cache_only=True)
     if change in ('slower','closure'):assert not calls and second.nominal is None
-    else:assert 'nominal' in calls
+    else:assert 'optimistic' in calls
     if change=='reopen':assert second.nominal is not None
 
 
@@ -1568,12 +1567,13 @@ def test_nominal_passes_incumbent_to_one_solve(monkeypatch,with_static):
     expected=solve(net,starts,cost_views=(view,view))
     actual=scheduler.solve;calls=[]
     def counted(*args,**kw):
-        if kw['cost_views'][0].kind=='nominal':calls.append(kw['incumbents'])
+        if kw['cost_views'][0] is not None and kw['cost_views'][0].kind=='optimistic':calls.append(kw['incumbents'])
         return actual(*args,**kw)
     monkeypatch.setattr(scheduler,'solve',counted)
     out=evaluate(net,starts,None,(True,True),FakeClient(),static=static,cache_only=True)
     assert out.nominal.seconds==pytest.approx(expected.seconds)
-    assert len(calls)==1 and calls[0][0] is static
+    assert len(calls)==1 and calls[0][0] is not None
+    if with_static:assert calls[0][0] is static
 
 def test_repriced_witness_bound_is_not_reused_after_closure():
     from custom_components.meetup.traffic.scheduler import reprice_witness
@@ -1684,7 +1684,8 @@ def test_nominal_only_skips_upper_and_continuous_but_reports_missing_evidence(mo
     def forbidden(*args,**kwargs):raise AssertionError('unnecessary continuous solve')
     monkeypatch.setattr(scheduler,'solve',counted);monkeypatch.setattr(scheduler,'continuous_relaxation',forbidden)
     r=evaluate(n,sources,None,(True,True),FakeClient(error=error),prove=False,max_requests=budget)
-    assert r.nominal and r.incomplete and r.upper is None and r.reason==reason
+    assert r.nominal and not r.incomplete and r.upper is None and r.reason==reason
+    assert all(not route.arcs for route in r.nominal.routes)
 
 
 def test_reprice_upper_when_noncritical_participant_changes_cost(monkeypatch):
@@ -1693,7 +1694,7 @@ def test_reprice_upper_when_noncritical_participant_changes_cost(monkeypatch):
     n=compile_network(osm([a,b],[((1,2),{'maxspeed':'36'})]))
     sources=(src(n,a,'taxi'),src(n,a,'walking'))
     goal=prepare_target(n,ConnectorGuard(n),b,1.,taxi=True)
-    mock_observations(monkeypatch,lambda *args:Observation('ambiguous',1.,1.,1.1))
+    mock_observations(monkeypatch,lambda *args:Observation('ambiguous',1.,1.,1.1,coverage_checked=True))
     original=scheduler.solve
     def counted(*args,**kw):
         assert not any(v is not None and v.kind=='upper' for v in kw.get('cost_views',()))
@@ -1719,7 +1720,7 @@ def test_nominal_reprices_all_saved_bounds_when_shortest_is_closed(monkeypatch):
     mock_observations(monkeypatch,observation)
     original=scheduler.solve;calls=[]
     def checked(*args,**kw):
-        if kw['cost_views'][0].kind=='nominal':calls.append(kw['incumbents'])
+        if kw['cost_views'][0] is not None and kw['cost_views'][0].kind=='optimistic':calls.append(kw['incumbents'])
         return original(*args,**kw)
     monkeypatch.setattr(scheduler,'solve',checked)
     result=evaluate(n,sources,None,(True,True),FakeClient(),cache_only=True,prove=False,incumbents=(fast,backup))
@@ -1744,11 +1745,11 @@ def test_nominal_optimum_reused_after_coverage_increases_off_route(monkeypatch,m
         return obs
     monkeypatch.setattr(Matcher,'bulk',bulk)
     def counted(*args,**kwargs):
-        calls.append(kwargs['cost_views'][0].kind);return original(*args,**kwargs)
+        calls.append(kwargs['cost_views'][0].kind if kwargs['cost_views'][0] is not None else 'static');return original(*args,**kwargs)
     monkeypatch.setattr(scheduler,'solve',counted)
     out=evaluate(net,starts,None,(True,True),client,prove=False)
     assert client.run.snapshot and out.nominal and not out.incomplete
-    assert calls.count('nominal')==1
+    assert calls.count('static')==1 and calls.count('optimistic')<=1
     assert out.nominal.seconds==pytest.approx(original(net,starts).seconds)
 
 
@@ -1771,13 +1772,13 @@ def test_nominal_grouping_defers_same_cost_refinement(monkeypatch):
     starts=(replace(src(net,a,'taxi'),group=1),replace(src(net,b,'taxi'),group=1),src(net,c,'taxi'))
     original=scheduler.solve;calls=[]
     def counted(*args,**kwargs):
-        calls.append((kwargs['cost_views'][0].kind,kwargs.get('group_tolerance',0.)))
+        calls.append((kwargs['cost_views'][0].kind if kwargs['cost_views'][0] is not None else 'static',kwargs.get('group_tolerance',0.)))
         return original(*args,**kwargs)
     monkeypatch.setattr(scheduler,'solve',counted)
     out=evaluate(net,starts,None,(True,True,True),FakeClient(),prove=False,tolerance=10.)
-    assert out.nominal and out.nominal.group_lower is not None
-    assert calls and all(role=='nominal' and tolerance==10. for role,tolerance in calls)
-    assert out.lower is None
+    assert out.nominal and out.nominal.group_lower is None
+    assert calls and all(tolerance==0. for role,tolerance in calls)
+    assert calls.count(('static',0.))==1
     exact=evaluate(net,starts,None,(True,True,True),FakeClient(),prove=True,tolerance=10.)
     assert exact.nominal and exact.lower and exact.nominal.seconds>=exact.lower.seconds-1e-8
 

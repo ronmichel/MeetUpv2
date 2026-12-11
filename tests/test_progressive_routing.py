@@ -147,7 +147,7 @@ def test_fixed_target_can_join_independent_components():
 
 @pytest.mark.parametrize('repriced,complete,new_complete,expected',[
     (60.,True,True,60.),(80.,True,True,70.),(None,True,True,70.),
-    (60.,False,True,60.),(60.,True,False,60.),(60.,False,False,60.),
+    (60.,False,True,70.),(60.,True,False,60.),(60.,False,False,None),
 ])
 def test_checkpoint_reprices_old_witness_before_replacement(tmp_path,monkeypatch,repriced,complete,new_complete,expected):
     import time
@@ -173,7 +173,7 @@ def test_checkpoint_reprices_old_witness_before_replacement(tmp_path,monkeypatch
         on_validated(old)  # same nominal in a new checkpoint wrapper
         session.run.snapshot['vector',(13,0,0)]=()
         session.on_evidence()
-        assert repricings==[60.]  # published and saved wrappers share the repricing
+        assert repricings==([60.] if complete else [])  # unchecked witnesses are never retained
         assert all(p['route_available'] for p in previews)  # no transient unavailable publication
         new=replace(old,nominal=eta(static,70.),incomplete=not new_complete)
         on_validated(new)
@@ -185,9 +185,12 @@ def test_checkpoint_reprices_old_witness_before_replacement(tmp_path,monkeypatch
     monkeypatch.setattr(search,'evaluate',evaluate);monkeypatch.setattr(search,'revalidate_witness',revalidate)
     previews=[]
     out=engine.calculate((Position(a,'car',1.4,0.),Position(b,'stationary',1.4,0.)),(True,False),radius=10.,max_extensions=0,traffic_cache_only=True,on_progress=previews.append)
-    assert previews[0]['route_available']
-    assert out['route_available'] and out['travel_seconds']==pytest.approx(expected)
-    assert not out['within_tolerance']
+    if expected is None:
+        assert not previews and not out['route_available']
+    else:
+        assert previews[0]['route_available']
+        assert out['route_available'] and out['travel_seconds']==pytest.approx(expected)
+        assert not out['within_tolerance']
 
 
 def test_proof_without_traffic_lower_keeps_geographic_frontier(monkeypatch):
@@ -395,14 +398,14 @@ def test_pending_traffic_route_is_published_before_proof(tmp_path,monkeypatch):
     engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{'maxspeed':'36'})])),time.time(),'test')
     previews=[]
     def evaluate(network,sources,target,flags,client,*,static,on_validated,**kw):
-        tr=TrafficResult(static,None,None,{},(TrafficCostView(network.car),),True,'optimality_unproven',0)
+        tr=TrafficResult(static,None,None,{},(TrafficCostView(network.car,kind='checked'),),False,'optimality_unproven',0)
         on_validated(tr)
-        assert previews and previews[0]['route_available'] and previews[0]['traffic_data_incomplete']
+        assert previews and previews[0]['route_available'] and not previews[0]['traffic_data_incomplete']
         assert previews[0]['search_pending'] and not previews[0]['within_tolerance']
         raise search._SearchTimeout()
     monkeypatch.setattr(search,'evaluate',evaluate)
     out=engine.calculate((Position(a,'car',1.4,0.),Position(b,'stationary',1.4,0.)),(True,False),radius=10.,max_extensions=0,on_progress=previews.append)
-    assert out['route_available'] and out['traffic_data_incomplete']
+    assert out['route_available'] and not out['traffic_data_incomplete']
 
 
 @pytest.mark.parametrize('limit,opened',[(64,False),(1,False),(64,True)])
@@ -454,7 +457,8 @@ def test_directed_isolation_is_conservative_on_split_oneway(open_frontier):
     assert o.isolated(starts,(None,None),OpenIndex((),())) is None
 
 
-def test_traffic_quota_keeps_followup_after_map_exhaustion(tmp_path,monkeypatch):
+@pytest.mark.parametrize('checked',[True,False])
+def test_traffic_quota_keeps_followup_after_map_exhaustion(tmp_path,monkeypatch,checked):
     import time
     from custom_components.meetup import search
     from custom_components.meetup.traffic.scheduler import TrafficResult
@@ -469,11 +473,11 @@ def test_traffic_quota_keeps_followup_after_map_exhaustion(tmp_path,monkeypatch)
     engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path),FakeClient())
     engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{'maxspeed':'36'})])),time.time(),'test')
     def evaluate(network,sources,target,flags,client,*,static,on_validated,**kw):
-        return TrafficResult(static,None,None,{},(TrafficCostView(network.car),),True,'refresh_limit',20)
+        return TrafficResult(static if checked else None,None,None,{},(TrafficCostView(network.car,kind='checked'),),not checked,'refresh_limit',20,candidate=static)
     monkeypatch.setattr(search,'evaluate',evaluate)
     monkeypatch.setattr(engine,'_rank_frontier',lambda *a,**kw:([],False,False))
     out=engine.calculate((Position(a,'car',1.4,0.),Position(b,'stationary',1.4,0.)),(True,False),radius=10.,max_extensions=0)
-    assert out['route_available'] and out['traffic_reason']=='refresh_limit'
+    assert out['route_available']==checked and out['traffic_reason']=='refresh_limit'
     assert out['search_pending'] and not out['map_deferred']
 
 
@@ -509,7 +513,7 @@ def test_connected_traffic_model_starts_with_exact_static_solve(tmp_path,monkeyp
 
 
 @pytest.mark.parametrize('closed',[False,True])
-def test_incomplete_faster_route_beats_complete_detour(tmp_path,monkeypatch,closed):
+def test_incomplete_faster_route_never_replaces_checked_detour(tmp_path,monkeypatch,closed):
     from custom_components.meetup import search
     from custom_components.meetup.traffic.scheduler import TrafficResult,TrafficSession
     from custom_components.meetup.solver import Result,Route
@@ -525,12 +529,12 @@ def test_incomplete_faster_route_beats_complete_detour(tmp_path,monkeypatch,clos
     slow=Result(xy(0),(Route(22852.,()),),0,0,None);fast=Result(xy(0),(Route(2225.,()),),0,0,None)
     for result,incomplete in ((slow,False),(fast,True)):
         run.checkpoint(TrafficResult(result,None,None,{},(None,),incomplete,'optimality_unproven',0),run.sources,None,())
-    assert min(run.routes.values(),key=run.rank).result is fast
+    assert min(run.routes.values(),key=run.rank).result is slow
     client.run.snapshot['vector',(13,0,0)]=()
-    monkeypatch.setattr(search,'revalidate_witness',lambda n,s,t,f,tr,*args:None if closed and tr.nominal is fast else tr)
-    assert run.restore_saved()
-    assert run.result is (slow if closed else fast)
-    assert run.traffic.incomplete is (not closed)
+    monkeypatch.setattr(search,'revalidate_witness',lambda n,s,t,f,tr,*args:None if closed else tr)
+    assert run.restore_saved() is not closed
+    assert run.result is (None if closed else slow)
+    if not closed:assert not run.traffic.incomplete
 
 
 @pytest.mark.parametrize('interrupted',[False,True])

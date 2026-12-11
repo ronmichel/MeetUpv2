@@ -616,6 +616,8 @@ class _SearchRun:
         return snapshot
 
     def remember(self,result,sources,target,meta,traffic,views,recovered):
+        if self.session and (traffic is None or traffic.incomplete):return
+        if not self.session and any(f and r.arcs for f,r in zip(self.enabled,result.routes)):return
         snapshot=self.refresh();e=self.engine
         w=_Witness(result,sources,target,dict(meta),traffic,views,recovered,e.network,e._compiled_records,snapshot)
         quality=self._bucket(w);best=self.routes.get(quality)
@@ -734,6 +736,10 @@ class _SearchRun:
             return self._evaluate_traffic(ss,tt,base,prove,lambda tr:self.checkpoint(tr,ss,tt,slots(ss)) if usable(tr,ss) else None)
         traffic=initial or (self.failed_traffic[1] if self.failed_traffic and self.failed_traffic[0]==key else evaluate_model(*origin,baseline))
         initial=traffic;snapshot=frozenset(session.run.snapshot);entries={}
+        # Missing traffic coverage is not physical disconnection.
+        if traffic.nominal is None and traffic.candidate is not None:
+            self.traffic=traffic;self.result=None;self.views=traffic.nominal_views
+            return
         if not self.blocked and self.car_recovery>0:
             for j,(src,f,i) in enumerate(zip(self.sources,self.enabled,self.mobile)):
                 if not f or src.mode!='car':continue
@@ -744,15 +750,19 @@ class _SearchRun:
                 if not r and not distant:continue
                 allowed=traffic_entry_domain(e.network,src,self.target,session,e.client,cancel,cache_only=self.traffic_only,open_index=e.open_index)
                 if allowed is not None:entries[j]=(r,max(self.radius+self.car_recovery,acc) if distant else r,allowed)
-        closed=any(v is not None and v.has_closures for v in traffic.nominal_views)
+        physical=traffic.optimistic_views or traffic.nominal_views
+        closed=any(v is not None and v.has_closures for v in physical)
         loaded=not self.blocked and initial.nominal is None and closed and (terminal or self.traffic_missing and self.traffic_expansions>=1 and not (candidates and candidates[0][0]<=1))
         if entries or loaded:
             def query(ss,tt,views):
                 nonlocal traffic
                 traffic=evaluate_model(ss,tt,None)
-                return (traffic.nominal if initial.nominal is None or usable(traffic,ss) else None),traffic.nominal_views,traffic.island
+                # An internal optimistic witness stops snap recovery when
+                # this hypothesis only needs more traffic. It is not published.
+                witness=traffic.candidate if traffic.nominal is None else traffic.nominal if initial.nominal is None or usable(traffic,ss) else None
+                return witness,traffic.optimistic_views or traffic.nominal_views,traffic.island
             (ss,tt,result),_=e._route_model(*origin,self.coverage,cancel,self.radius,after_failure=True,
-                cost_views=traffic.nominal_views,seed_point=baseline.point if baseline else initial.nominal.point if initial.nominal else e.previous_point or self.sources[0].point,deadline=self.connection_deadline,
+                cost_views=physical,seed_point=baseline.point if baseline else initial.nominal.point if initial.nominal else e.previous_point or self.sources[0].point,deadline=self.connection_deadline,
                 previous=self.previous,entries=entries,loaded=loaded,query=query,island=initial.island)
             if result is not None:
                 self.sources,self.target,self.recovered_traffic=ss,tt,slots(ss)
@@ -799,8 +809,10 @@ class _SearchRun:
         if e.network is None:
             return dict(status='waiting_for_osm_tiles',route_available=False,search_pending=True,map_reason=self.reason,loaded_tiles=len(e.records))
         # Never publish a stale or invalidated traffic witness.
-        if self.session and (self.traffic is None or self.result is not self.traffic.nominal):self.result=None
+        if self.session and (self.traffic is None or self.result is not self.traffic.nominal or self.traffic.incomplete):self.result=None
         if self.routes:self.restore_saved()
+        if self.result is not None and self.session is None and any(f and r.arcs for f,r in zip(self.enabled,self.result.routes)):
+            return dict(status=TRAFFIC_ERRORS['no_api_key'],traffic_reason='no_api_key',route_available=False,search_pending=True,loaded_tiles=len(e.records))
         if not self.blocked and self.traffic and self.traffic.reason=='refresh_limit':
             self.pending=True;self.optional_stop=False
         if e._prepared_dirty:
@@ -811,7 +823,7 @@ class _SearchRun:
         common=dict(map_cache_expired=any(r.source!='pbf' and not e.provider.current(r) for r in e.records.values()),search_pending=self.pending,search_area_km2=self.coverage.area,loaded_tiles=len(e.records),clean=e.network.clean,map_issues=e.network.issues,map_deferred=self.optional_stop,map_reason=self.reason,traffic_map_deferred=False)
         if self.result is None:
             if self.reason in ('request_budget','download_budget'):return dict(status='waiting_for_osm_budget',route_available=False,**common)
-            if self.traffic is not None and not self.blocked:return dict(status='waiting_for_traffic_limit' if self.traffic.reason=='refresh_limit' else 'traffic_route_unavailable',traffic_reason=self.traffic.reason,route_available=False,**common)
+            if self.traffic is not None and not self.blocked:return dict(status=TRAFFIC_ERRORS.get(self.traffic.reason,'traffic_route_unavailable'),traffic_reason=self.traffic.reason,route_available=False,**{**common,'search_pending':self.pending or self.traffic.incomplete})
             return dict(status='search_area_exhausted' if self.optional_stop else 'no_common_path' if not self.pending else 'waiting_for_osm_tiles',route_available=False,**common)
         optimum=self.result;modes=tuple(p.mode for p in self.positions)
         held=False
@@ -986,6 +998,8 @@ class _SearchRun:
                     if self.result is None:
                         if self.restore_saved() or self.blocked:break
                         self.routes.clear();self.connected=False
+                        if self.traffic.candidate is not None:
+                            self.pending=True;break
                     if self.blocked:break
                     if self.result:
                         if certified and self.traffic.reason not in TRAFFIC_ERRORS and self.traffic.reason!='time_limit' and self._proof_usable():mark_route(self.result,optimal=True,tiles=len(e.records))
