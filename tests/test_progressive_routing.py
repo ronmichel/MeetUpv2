@@ -552,3 +552,29 @@ def test_first_nominal_witness_survives_initial_fetch_without_starting_optimizat
     assert out['route_available']
     if interrupted:assert out['traffic_data_incomplete'] and not out['within_tolerance']
     else:assert any(count and deadline==205. for count,deadline,_ in checkpoints)
+
+
+@pytest.mark.parametrize('outside_ok',[False,True])
+def test_fixed_target_optional_proof_obeys_outside_bound(tmp_path,monkeypatch,outside_ok):
+    import time
+    from custom_components.meetup import search
+    from custom_components.meetup.tile_grid import point_tile,tile_bbox,destination
+    from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
+    from custom_components.meetup.prepared import PreparedDisk
+    from custom_components.meetup.proximity import Position
+    from test_traffic import FakeClient
+    from test_core import xy,osm
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);a=((s+n)/2,(w+e)/2);b=destination(a,90.,500.)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path),FakeClient())
+    engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{'maxspeed':'36'})])),time.time(),'test')
+    actual=search.evaluate;calls=[]
+    def evaluate(*args,**kwargs):
+        calls.append(kwargs['prove']);return actual(*args,**kwargs)
+    monkeypatch.setattr(search,'evaluate',evaluate)
+    original=search._SearchRun._certify_traffic
+    def certify(self,candidates,mandatory):
+        certified,_,mandatory=original(self,candidates,mandatory)
+        return certified if calls[-1] else False,outside_ok,False
+    monkeypatch.setattr(search._SearchRun,'_certify_traffic',certify)
+    out=engine.calculate((Position(a,'taxi',1.4,0.),Position(b,'stationary',1.4,0.)),(True,False),radius=10.,max_extensions=0)
+    assert out['route_available'] and calls==([False,True] if outside_ok else [False])

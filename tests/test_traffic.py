@@ -1761,3 +1761,22 @@ def test_full_arc_interval_is_a_single_weight(kind,rate):
     assert 0 not in full.pieces and full.costs[0]==base*rate
     assert full.cost(0,.2,.7)==pytest.approx(.5*base*rate)
     assert 0 in partial.pieces and partial.cost(0,0.,.001)==pytest.approx(.001*base)
+
+
+def test_nominal_grouping_defers_same_cost_refinement(monkeypatch):
+    from dataclasses import replace
+    from custom_components.meetup.traffic import scheduler
+    a,b,c=xy(0),xy(2),xy(200)
+    net=compile_network(osm([a,c],[((1,2),{'maxspeed':'36'})]))
+    starts=(replace(src(net,a,'taxi'),group=1),replace(src(net,b,'taxi'),group=1),src(net,c,'taxi'))
+    original=scheduler.solve;calls=[]
+    def counted(*args,**kwargs):
+        calls.append((kwargs['cost_views'][0].kind,kwargs.get('group_tolerance',0.)))
+        return original(*args,**kwargs)
+    monkeypatch.setattr(scheduler,'solve',counted)
+    out=evaluate(net,starts,None,(True,True,True),FakeClient(),prove=False,tolerance=10.)
+    assert out.nominal and out.nominal.group_lower is not None
+    assert calls and all(role=='nominal' and tolerance==10. for role,tolerance in calls)
+    assert out.lower is None
+    exact=evaluate(net,starts,None,(True,True,True),FakeClient(),prove=True,tolerance=10.)
+    assert exact.nominal and exact.lower and exact.nominal.seconds>=exact.lower.seconds-1e-8

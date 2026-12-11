@@ -903,7 +903,7 @@ class _SearchRun:
         if self.session and self.on_progress is not None:self.session.on_evidence=self.refresh
         # Strict fixed Car parking still needs the free-flow walking reference.
         def query(ss,tt,views):
-            tr=self._evaluate_traffic(ss,tt,None,tt is not None,lambda tr:self.checkpoint(tr,ss,tt,()))
+            tr=self._evaluate_traffic(ss,tt,None,False,lambda tr:self.checkpoint(tr,ss,tt,()))
             if tr.nominal is not None:self.traffic=tr;self.views=tr.nominal_views
             else:self.failed_traffic=((e.key,ss,tt,frozenset(self.session.run.snapshot)),tr)
             return tr.nominal,None,None
@@ -984,13 +984,13 @@ class _SearchRun:
                 if terminal and self.result is None and self.sources and not self.connected:self.recover_last()
                 if self.session is not None and self.result and (self.traffic is not None or not mandatory or terminal or not self.routes or self.traffic_missing):
                     initial=self.traffic;baseline=None if initial else self.result;origin=self.sources,self.target
-                    for prove in (self.target is not None,True):
+                    for prove in (False,True):
                         self._traffic_model(baseline,terminal,candidates,prove=prove,initial=initial);initial=None
                         if self.result is None or self.blocked:break
                         self.checkpoint(self.traffic,self.sources,self.target,self.recovered_traffic)
                         self.update_domains()
                         certified,outside_ok,mandatory=self._certify_traffic(candidates,mandatory)
-                        if prove or certified or not outside_ok or mandatory or (self.sources,self.target)!=origin or not self._proof_usable() or self.traffic.incomplete or self.traffic.reason in TRAFFIC_ERRORS or self.traffic.reason=='time_limit':break
+                        if prove or certified or not outside_ok or mandatory or (self.sources,self.target)!=origin or not self._proof_usable() or (self.traffic.incomplete and self.target is None) or self.traffic.reason in TRAFFIC_ERRORS or self.traffic.reason=='time_limit':break
                     if self.result is None:
                         if self.restore_saved() or self.blocked:break
                         self.routes.clear();self.connected=False

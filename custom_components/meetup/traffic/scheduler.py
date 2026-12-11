@@ -242,7 +242,7 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
             # Car parking selection additionally requires an unchanged domain.
             static_exact=static is not None and static.group_lower is None
             monotone=static_exact and (not strict_fixed or all(v is None or not v.has_closures for v in nv))
-            nom=static if static_usable(nv) else route(nv,group_tolerance=0. if same and not monotone else tolerance)
+            nom=static if static_usable(nv) else route(nv,group_tolerance=0. if prove and same and not monotone else tolerance)
             lo=nom if same and nom is not None and nom.group_lower is None else static if not same and static_exact and static_usable(lv) else None
             if strategy=='vector':break
             unseen={a for a in arcs_of(nom) if observations.get(a) is None}
@@ -258,7 +258,7 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
         if nom is None and (same or not can_fetch()):return None,None,None,nv
         up=None
         try:
-            if lo is None and not monotone and (prove or can_fetch()):lo=route(lv,role='lower')
+            if lo is None and not monotone and (prove or not same and can_fetch()):lo=route(lv,role='lower')
             if can_fetch() and lo is not None:
                 pending_fetch=needs(lo)
                 if pending_fetch:return lo,nom,None,nv
@@ -346,7 +346,7 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
             if lower is None and not needs(nominal,upper):reason=session.failure or ('traffic_no_route' if nominal is None else 'optimality_unproven');break
             new_arcs={a for a in arcs_of(lower,nominal) if observations.get(a) is None} if strategy!='vector' else ()
             if new_arcs:observe(new_arcs);continue
-            if upper is not None and upper.seconds-lower.seconds<=tolerance+1e-8:reason='local_within_tolerance';break
+            if lower is not None and upper is not None and upper.seconds-lower.seconds<=tolerance+1e-8:reason='local_within_tolerance';break
         needed=pending_fetch or needs(lower,nominal,upper)
         if not needed:reason=session.failure or 'unobserved_or_ambiguous_path';break
         if run.requests>=max_requests:reason='refresh_limit';break
