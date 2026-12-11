@@ -1648,3 +1648,24 @@ def test_closure_flag_matches_effective_observed_costs(kind,obs):
     v=TrafficCostView(n.car,{0:obs},kind)
     assert v.has_closures == any(not isfinite(v.cost(a)) for a in v.states)
     assert not TrafficCostView(n.car,{},kind).has_closures
+
+
+@pytest.mark.parametrize('close',[False,True])
+def test_traffic_moved_witness_is_repriced(close):
+    from custom_components.meetup.solver import moved_witness,reprice_witness
+    from custom_components.meetup.tile_grid import interpolate
+    p=[xy(0),xy(1000),xy(1000,1000),xy(0,1000)]
+    n=compile_network(osm(p,[((1,2,3,4,1),{'maxspeed':'36'}),((1,3),{'maxspeed':'30'})]))
+    starts=(src(n,p[0],'car'),src(n,p[2],'car'))
+    view=TrafficCostView(n.car,{a:Observation('vector',2.,2.,2.) for a in range(len(n.car.arc_edge))})
+    first=solve(n,starts,cost_views=(view,view),reuse=False);assert first
+    moved=(src(n,interpolate(p[0],p[1],.035),'car'),starts[1])
+    witness=moved_witness(n,(starts,first),moved)
+    obs={a:Observation('vector',3.,3.,3.) for a in range(len(n.car.arc_edge))}
+    if close:
+        for a in first.routes[0].arcs or first.routes[1].arcs:obs[a]=Observation('closed')
+    changed=TrafficCostView(n.car,obs);views=(changed,changed)
+    reference=solve(n,moved,cost_views=views,reuse=False)
+    actual=solve(n,moved,cost_views=views,reuse=False,incumbents=(witness,))
+    assert (actual is None)==(reference is None)
+    if reference is not None:assert actual.seconds==pytest.approx(reference.seconds,abs=1e-6)

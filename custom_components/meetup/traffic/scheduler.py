@@ -4,7 +4,7 @@ from math import inf,isfinite
 from time import monotonic
 from .matching import Evidence,Matcher,TrafficCostView,raster_candidate
 from ..overpass import FetchDeferred
-from ..solver import solve,continuous_relaxation,make_overlay,route_evidence,reprice_witness
+from ..solver import solve,continuous_relaxation,make_overlay,route_evidence,reprice_witness,moved_witness
 from ..csr_graph import ROADS,STOP
 from ..flightlog import active,record,traced
 
@@ -153,6 +153,7 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
     key,witnesses=getattr(network,'_traffic_memo',(None,{}))
     old_memo=witnesses.get('complete')
     previous=old_memo[0] if strategy!='vector' and old_memo is not None and key[-2:]==memo_key[-2:] else ()
+    warm=moved_witness(network,(key[0],witnesses['nominal'][1]),sources) if key and key!=memo_key and target is None and key[1] is None and key[2]==tuple(flags) and 'nominal' in witnesses else None
     if key!=memo_key:
         witnesses={};network._traffic_memo=(memo_key,witnesses)
     uv=None;island=None
@@ -190,7 +191,7 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
                 if active():record('isolated_component',slot=island[0],size=len(island[1]),sealed=True)
                 witnesses[role]=(costs,None,kwargs.get('max_seconds',inf),reference);return None
         result=solve(network,sources,target,cost_views=costs,cancel=callback,coverage=coverage,_overlay=overlay,
-                     incumbents=(static,incumbent,prior[1] if prior else None,saved[0] if saved else None),**kwargs)
+                     incumbents=(static,incumbent,prior[1] if prior else None,saved[0] if saved else None,warm),**kwargs)
         witnesses[role]=(costs,result,kwargs.get('max_seconds',inf),reference)
         return result
     saved=None

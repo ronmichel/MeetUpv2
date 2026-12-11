@@ -460,6 +460,16 @@ def _group_route(network,leader,member,route,view):
     return None
 
 
+def moved_witness(network,previous,sources):
+    """Adapt a real route through the current legal root on the same road."""
+    if previous is None:return None
+    old,result=previous
+    if result is None or len(old)!=len(sources) or any((a.mode,a.walking_mps)!=(b.mode,b.walking_mps) for a,b in zip(old,sources)):return None
+    rows=tuple(None if a.mode=='taxi' and a.roots!=b.roots and any(root.graph=='car' for root in a.roots)
+               else _group_route(network,a,b,route,None) for a,b,route in zip(old,sources,result.routes))
+    if all(r is not None for r in rows):return replace(result,routes=rows,forward=(),group_lower=None)
+
+
 def _boarding_exceptions(network):
     """Limit of boarding just before a vertex on a shared stoppable arc."""
     cached=getattr(network,'_boarding_exceptions',None)
@@ -1033,18 +1043,8 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     warm_static=not fixed and reuse and not any(v is not None for v in views) and not isfinite(limit) and not _proof_boarding and _weights is None and _overlay is None and geometric and use_grid
     previous=getattr(network,'_free_witness',None) if warm_static and prior_result is None else None
     if previous is not None:
-        old_sources,old_result=previous
-        if len(old_sources)==len(sources) and all((a.mode,a.walking_mps)==(b.mode,b.walking_mps) for a,b in zip(old_sources,sources)):
-            # Use only legal real route extensions on the same initial
-            # road, never carry a proof or a guessed time across GPS moves.
-            rows=[]
-            for a,b,route in zip(old_sources,sources,old_result.routes):
-                if a.mode=='taxi' and a.roots!=b.roots and any(root.graph=='car' for root in a.roots):
-                    rows.append(None)
-                else:rows.append(_group_route(network,a,b,route,None))
-            if all(row is not None for row in rows):
-                prior_result=replace(old_result,routes=tuple(rows),forward=(),group_lower=None)
-                U=prior_result.seconds
+        prior_result=moved_witness(network,previous,sources)
+        if prior_result is not None:U=prior_result.seconds
     for i,src in enumerate(sources):
         for a in src.roots:
             n=overlay.node(a);connector=('gps' if src.mode=='car' else 'walk',src.point,a.point,a.meters,None)
@@ -1262,18 +1262,17 @@ def fixed_car_batch(network,sources,target,view=None,cancel=None):
     network._car_reverse_fields=cache
     out=[inf]*len(sources)
     base=len(network.car.osm_id)
-    stable=TransferOverlay(network,target.attachments,view.pieces if view else None)
+    fields={stops:entry for goal,v,spd,stops,entry in cache if goal==target and spd==speed and
+            (v is view or v is not None and view is not None and v.costs==view.costs and v.pieces==view.pieces)}
+    stable=next((entry.overlay for entry in fields.values()),None)
+    if stable is None:stable=TransferOverlay(network,target.attachments,view.pieces if view else None)
     mapped={n:stable.locations[k] for k,n in overlay.locations.items() if k[0]=='car' and n>=base and k in stable.locations}
     for nodes,group in groups.items():
         # Target and traffic cuts have stable physical identities even if
         # unrelated GPS cuts renumber their virtual nodes in this batch.
         stable_nodes=tuple(sorted(n if n<base else mapped.get(n,-1) for n in nodes))
         reusable=-1 not in stable_nodes
-        field=None
-        if reusable:
-            for goal,v,spd,stops,entry in cache:
-                if goal==target and spd==speed and stops==stable_nodes and (v is view or v is not None and view is not None and v.costs==view.costs and v.pieces==view.pieces):
-                    field=entry;break
+        field=fields.get(stable_nodes) if reusable else None
         if field is None:
             field=_CarReverse(stable if reusable else overlay,target,speed,view,stable_nodes if reusable else nodes,cancel)
             if reusable:
