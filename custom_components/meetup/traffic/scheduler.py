@@ -143,10 +143,16 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
             old,reference,horizon,result=previous
             if reference==stamp[1] and horizon==stamp[2]:
                 if same_costs(old,costs):return result
-                # With the same transfer cuts, increasing costs in a free
-                # meeting model cannot repair a proven disconnection.
-                if role=='optimistic' and result is None and target is None and all(a is b or a is not None and b is not None and a.pieces==b.pieces and all(x<=y for x,y in zip(a.costs,b.costs)) for a,b in zip(old,costs)):
-                    memo[role]=(*stamp,None);return None
+                # Identical transfer topology, nondecreasing costs and an
+                # unchanged feasible optimum prove the next solve redundant.
+                if role=='optimistic' and not strict and all(a is b or a is not None and b is not None and a.pieces.keys()==b.pieces.keys() and
+                        all(len(rows)==len(b.pieces[k]) and all(l==x and r==y and t<=u for (l,r,t),(x,y,u) in zip(rows,b.pieces[k])) for k,rows in a.pieces.items()) and
+                        all(x<=y for x,y in zip(a.costs,b.costs)) for a,b in zip(old,costs)):
+                    if result is None:
+                        memo[role]=(*stamp,None);return None
+                    priced=price(result,costs,make_overlay(network,sources,target,costs,cancel=check) if taxi else None)
+                    if priced is not None and all(abs(a-b)<=1e-8 for a,b in zip(priced.individual_seconds,result.individual_seconds)):
+                        memo[role]=(*stamp,priced);return priced
         check()
         result=solve(network,sources,target,cost_views=costs,cancel=check,coverage=coverage,**kwargs)
         memo[role]=(*stamp,result);return result
