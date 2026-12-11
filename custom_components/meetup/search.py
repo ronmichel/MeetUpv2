@@ -304,16 +304,18 @@ class SearchEngine:
                 except SnapError as exc:exc.slot=anchor;raise
             target=self.target_memo[1]
             if active():event('snap_target',slot=anchor,**snap_summary(target))
-        solve_key=(sources,target,tolerance,radius,recovery,target_recovery,can_expand,allow_recovery,
-                   tuple(positions),previous if any(s.mode=='car' for s in sources) else (),self.network.max_speed_mps)
-        if self.static_memo and self.static_memo[3]==solve_key:
-            self.static_memo=(key,self.static_memo[1],None,solve_key,None)
+        solve_key=(sources,target,tolerance,self.network.max_speed_mps)
+        recovery_key=(*solve_key,radius,recovery,target_recovery,can_expand,allow_recovery,
+                      tuple(positions),previous if any(s.mode=='car' for s in sources) else ())
+        if self.static_memo and self.static_memo[3] in (solve_key,recovery_key):
+            self.static_memo=(key,self.static_memo[1],None,self.static_memo[3],None)
             event('static_cache_hit');return self.static_memo[1]
         row,diagnosis=self._route_model(sources,target,coverage,cancel,radius,positions=tuple(positions[i] for i in mobile),
             recovery=recovery,target_recovery=target_recovery,previous=previous,tolerance=tolerance,
             can_expand=can_expand,allow_recovery=allow_recovery,incumbent=incumbent,local=True)
         island,failed,tried=diagnosis
-        self.static_memo=(key,row,island,solve_key if row[2] is not None else None,(failed,tried,coverage.keys,radius))
+        memo_key=solve_key if row[:2]==(sources,target) else recovery_key
+        self.static_memo=(key,row,island,memo_key if row[2] is not None else None,(failed,tried,coverage.keys,radius))
         return row
 
     def _entry_domains(self,sources,target,views,failed,seed_point,cancel):
