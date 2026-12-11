@@ -6,6 +6,7 @@ from .matching import Evidence,Matcher,TrafficCostView,raster_candidate
 from ..overpass import FetchDeferred
 from ..solver import solve,continuous_relaxation,make_overlay,route_evidence,reprice_witness,_boarding_exceptions
 from ..csr_graph import ROADS,STOP
+from ..zone_approach import TargetSnap
 from ..flightlog import active,record,traced
 
 
@@ -152,6 +153,25 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
     def price(result,costs,overlay=None):
         if result is None:return None
         return reprice_witness(network,sources,target,result,costs,overlay)
+    def unchanged_parking(result,overlay,costs):
+        # A non-increasing parking domain cannot improve the static optimum.
+        # Compare physical identities, not virtual IDs renumbered by traffic.
+        if taxi or any(p is not None and n is None for p,n in zip(result.parkings,result.parked_nodes)):return None
+        base=len(network.car.osm_id)
+        old=make_overlay(network,sources,target,(),cancel=cancel)
+        mapping={n:overlay.locations[k] for k,n in old.locations.items() if k[0]=='car' and k in overlay.locations}
+        def mapped(n):return n if n<base else mapping.get(n,-1)
+        approach=getattr(overlay,'_target_snap',None)
+        if approach is None or approach.target!=target:approach=overlay._target_snap=TargetSnap(overlay,target,cancel)
+        approach.cancel=cancel
+        parkings=[];stops=[]
+        for src,view,p,n in zip(sources,costs,result.parkings,result.parked_nodes):
+            if p is None:parkings.append(None);stops.append(None);continue
+            current=approach.select(src,view,coverage);stop=mapped(n)
+            if stop not in current.nodes or not set(current.nodes)<={mapped(x) for x in p.nodes}:return None
+            if abs(current.walk_meters-p.walk_meters)>1e-8:return None
+            parkings.append(current);stops.append(stop)
+        return replace(result,parkings=tuple(parkings),parked_nodes=tuple(stops))
     def needs(result):
         needed={}
         for a in arcs_of(result):
@@ -207,8 +227,11 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
             # interval cuts or closures elsewhere do not invalidate that bound.
             # Strict parking and exceptional boarding still require the old guard.
             repriced=price(static,optimistic,overlay) if static is not None and static.group_lower is None else None
+            unchanged=repriced is not None and all(abs(a-b)<=1e-8 for a,b in zip(repriced.individual_seconds,static.individual_seconds))
             if island is not None:candidate=None
-            elif repriced is not None and all(abs(a-b)<=1e-8 for a,b in zip(repriced.individual_seconds,static.individual_seconds)) and ov is not None and (continuous_static or not ov.pieces and not ov.has_closures):
+            elif unchanged and strict and (same:=unchanged_parking(repriced,overlay,optimistic)) is not None:
+                candidate=same
+            elif unchanged and ov is not None and (continuous_static or not ov.pieces and not ov.has_closures):
                 candidate=static
             else:
                 candidate=route(optimistic,'optimistic',incumbents=(() if strict else (candidate,best,*incumbents)),**({'_overlay':overlay} if strict else {}))
