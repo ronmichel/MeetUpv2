@@ -1,0 +1,93 @@
+name: PR54 compact changes paired five cases
+on:
+  push:
+    branches: ['benchmark/pr54-five-cases-compact']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {artifact: pbf-4-25-1, case: 5, label: '12541-5'}
+          - {artifact: pbf-4-25-1, case: 2, label: '12541-2'}
+          - {artifact: pbf-4-15-0, case: 1, label: '11540-1'}
+          - {artifact: pbf-2-15-0, case: 1, label: '11520-1'}
+          - {artifact: pbf-4-5-1, case: 2, label: '10541-2'}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: 4a5836b740f07bd59e53dbee6d6d1dede84bb762
+          path: before
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: c7da0a7e7ef8bf235d84cb2913a190eecd7664ed
+          path: after
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pytest aiohttp
+      - uses: actions/download-artifact@v4
+        with:
+          name: oberbayern-pbf
+          run-id: 48743865319
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/osm
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          run-id: 48743865319
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/fixture
+      - name: Replay both revisions on the original PBF and inputs
+        env:
+          CASE: ${{ matrix.case }}
+        run: |
+          set -euo pipefail
+          (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
+          cmp "$RUNNER_TEMP/osm/SHA256SUMS" "$RUNNER_TEMP/fixture/PBF_SHA256SUMS"
+          mkdir -p "$RUNNER_TEMP/results"
+          python - "$RUNNER_TEMP/fixture" "$RUNNER_TEMP/results/case.json" "$CASE" <<'PY'
+          import json,sys
+          from pathlib import Path
+          p=Path(sys.argv[1]); case=int(sys.argv[3])
+          a,b=(json.loads((p/v/'random.json').read_text()) for v in ('base','pr'))
+          a,b=([r for r in d['cases'] if r['case']['case']==case] for d in (a,b))
+          assert len(a)==len(b)==1 and a[0]['case']==b[0]['case']
+          Path(sys.argv[2]).write_text(json.dumps([{'case':a[0]['case']}]))
+          PY
+          cp "$RUNNER_TEMP/osm/SHA256SUMS" "$RUNNER_TEMP/results/PBF_SHA256SUMS"
+          order="before after"
+          if [ "$((CASE % 2))" = 0 ]; then order="after before"; fi
+          for variant in $order; do
+            mkdir -p "$RUNNER_TEMP/results/$variant"
+            if (cd "$GITHUB_WORKSPACE/$variant" && python -u scripts/replay_oberbayern.py --pbf "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" --fixtures "$RUNNER_TEMP/results/case.json" --availability-only --output "$RUNNER_TEMP/results/$variant/replay.json") | tee "$RUNNER_TEMP/results/$variant/replay.log"; then
+              echo 0 > "$RUNNER_TEMP/results/$variant/exit-code"
+            else
+              echo "$?" > "$RUNNER_TEMP/results/$variant/exit-code"
+            fi
+          done
+          python - "$RUNNER_TEMP/results" <<'PY'
+          import json,sys
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          a,b=(json.loads((p/v/'replay.json').read_text())['results'][0] for v in ('before','after'))
+          assert a['case']==b['case'] and len(a['rows'])==len(b['rows'])==4
+          fields=('seconds','eta','route_available','certified','snap_recovered','loaded_tiles','loaded_edges','traffic_requests','traffic_reason','map_reason','solver_work','audit_errors')
+          pairs=[dict(phase=x['phase'],before={k:x.get(k) for k in fields},after={k:y.get(k) for k in fields}) for x,y in zip(a['rows'],b['rows'])]
+          assert all(x['phase']==y['phase'] for x,y in zip(a['rows'],b['rows']))
+          (p/'comparison.json').write_text(json.dumps(pairs,indent=2))
+          print('PAIRED_REPLAY',json.dumps(pairs))
+          if any(int((p/v/'exit-code').read_text()) for v in ('before','after')):raise SystemExit('Replay gate failed')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: case-${{ matrix.label }}
+          path: ${{ runner.temp }}/results/
+          retention-days: 90
