@@ -304,7 +304,8 @@ class SearchEngine:
                 except SnapError as exc:exc.slot=anchor;raise
             target=self.target_memo[1]
             if active():event('snap_target',slot=anchor,**snap_summary(target))
-        solve_key=(sources,target,tolerance,self.network.max_speed_mps)
+        solve_key=(sources,target,tolerance,radius,recovery,target_recovery,can_expand,allow_recovery,
+                   tuple(positions),previous if any(s.mode=='car' for s in sources) else (),self.network.max_speed_mps)
         if self.static_memo and self.static_memo[3]==solve_key:
             self.static_memo=(key,self.static_memo[1],None,solve_key,None)
             event('static_cache_hit');return self.static_memo[1]
@@ -312,7 +313,7 @@ class SearchEngine:
             recovery=recovery,target_recovery=target_recovery,previous=previous,tolerance=tolerance,
             can_expand=can_expand,allow_recovery=allow_recovery,incumbent=incumbent,local=True)
         island,failed,tried=diagnosis
-        self.static_memo=(key,row,island,solve_key if row[:2]==(sources,target) and row[2] is not None else None,(failed,tried,coverage.keys,radius))
+        self.static_memo=(key,row,island,solve_key if row[2] is not None else None,(failed,tried,coverage.keys,radius))
         return row
 
     def _entry_domains(self,sources,target,views,failed,seed_point,cancel):
@@ -989,11 +990,12 @@ class _SearchRun:
                     budget=budget or bool(self.max_extensions>0 and candidates and candidates[0][0]<2)
                 if self.session is None and self.result and not mandatory and self.target is None and self.meta.get('snap_covered') and self.meta.get('graph_outside_complete') and outside_for_result(self.meta,self.result)>=self.result.seconds-self.tolerance-1e-8:
                     self.pending=False;self.optional_stop=True;self.reason='loaded_model_gap';break
+                traffic_more=bool(self.traffic and self.traffic.reason=='refresh_limit' and not self.blocked)
                 if not candidates or not budget or self.blocked or not memory_ok or monotonic()>=deadline:
                     if not candidates:
                         if self.result is None and (snap_blocked or repair_blocked or any(k in self.unavailable_tiles and area+tile_area(k)<=self.connection_area+1e-8 for k in self.coverage.frontier())):
                             self.pending=True;self.optional_stop=False;self.reason=_prefer(self.reason,'osm_unavailable')
-                        else:self.pending=False;self.optional_stop=not (self.meta.get('conditional_map_within_tolerance') and self._proof_usable());self.reason=self.reason or 'area_limit_or_no_frontier'
+                        else:self.pending=traffic_more;self.optional_stop=not traffic_more and not (self.meta.get('conditional_map_within_tolerance') and self._proof_usable());self.reason=self.reason or 'area_limit_or_no_frontier'
                     else:self.reason=self.reason or ('osm_unavailable' if self.blocked else 'connection_memory_limit' if not memory_ok else 'map_time_limit' if monotonic()>=deadline else 'map_step_limit')
                     break
                 # Load a ranked frontier batch before rebuilding the CSR once.
@@ -1010,7 +1012,7 @@ class _SearchRun:
                     batch_priority=priority;batch.append(k);area+=size
                 if not batch:
                     if deferred:self.force_recovery=True;continue
-                    self.pending=False;self.optional_stop=True;self.reason=self.reason or 'area_limit_or_no_frontier';break
+                    self.pending=traffic_more;self.optional_stop=not traffic_more and not (self.meta.get('conditional_map_within_tolerance') and self._proof_usable());self.reason=self.reason or 'area_limit_or_no_frontier';break
                 if not connecting and batch_priority>=2:self.remaining-=1
                 if active():event('expansion',connecting=connecting,mandatory=mandatory,selected=[(p,score,k) for p,score,k in candidates if k in batch],deadline_remaining_seconds=deadline-monotonic())
                 loaded,error=self.acquire(batch,deadline=deadline)
