@@ -454,3 +454,26 @@ def test_directed_isolation_is_conservative_on_split_oneway(open_frontier):
     island=o.isolated(starts,views,frontier)
     assert (island is None)==open_frontier
     assert o.isolated(starts,(None,None),OpenIndex((),())) is None
+
+
+def test_traffic_quota_keeps_followup_after_map_exhaustion(tmp_path,monkeypatch):
+    import time
+    from custom_components.meetup import search
+    from custom_components.meetup.traffic.scheduler import TrafficResult
+    from custom_components.meetup.traffic.matching import TrafficCostView
+    from custom_components.meetup.tile_grid import point_tile,tile_bbox,destination
+    from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
+    from custom_components.meetup.prepared import PreparedDisk
+    from custom_components.meetup.proximity import Position
+    from test_traffic import FakeClient
+    from test_core import xy,osm
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);a=((s+n)/2,(w+e)/2);b=destination(a,90.,100.)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path),FakeClient())
+    engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{'maxspeed':'36'})])),time.time(),'test')
+    def evaluate(network,sources,target,flags,client,*,static,on_validated,**kw):
+        return TrafficResult(static,None,None,{},(TrafficCostView(network.car),),True,'refresh_limit',20)
+    monkeypatch.setattr(search,'evaluate',evaluate)
+    monkeypatch.setattr(engine,'_rank_frontier',lambda *a,**kw:([],False,False))
+    out=engine.calculate((Position(a,'car',1.4,0.),Position(b,'stationary',1.4,0.)),(True,False),radius=10.,max_extensions=0)
+    assert out['route_available'] and out['traffic_reason']=='refresh_limit'
+    assert out['search_pending'] and not out['map_deferred']

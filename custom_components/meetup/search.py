@@ -792,6 +792,8 @@ class _SearchRun:
         # Never publish a stale or invalidated traffic witness.
         if self.session and (self.traffic is None or self.result is not self.traffic.nominal):self.result=None
         if self.routes:self.restore_saved()
+        if not self.blocked and self.traffic and self.traffic.reason=='refresh_limit':
+            self.pending=True;self.optional_stop=False
         if e._prepared_dirty:
             if cancel:cancel()
             e.prepared.save(e.records,e.network);e._prepared_dirty=False
