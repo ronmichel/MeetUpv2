@@ -63,8 +63,9 @@ class TrafficCostView:
             self.costs[a]=base*rate
             self.states[a]=o.state
             if o.known and (isfinite(o.hi) or o.state=='closed'):self.known.add(a)
-            if o.pieces:
-                self.pieces[a]=tuple((l,r,base*(lo,nom,hi)[pos]) for l,r,lo,nom,hi in o.pieces)
+            if len(o.pieces)==1 and o.pieces[0][:2]==(0.,1.):
+                self.costs[a]=base*o.pieces[0][pos+2]
+            elif o.pieces:self.pieces[a]=tuple((l,r,base*(lo,nom,hi)[pos]) for l,r,lo,nom,hi in o.pieces)
             if not self.has_closures and not isfinite(self.cost(a)):self.has_closures=True
     def cost(self,a,l=0.,r=1.):
         if r<=l:return 0.

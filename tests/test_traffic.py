@@ -1739,7 +1739,7 @@ def test_nominal_optimum_reused_after_coverage_increases_off_route(monkeypatch,m
         obs=Evidence();obs.covered=bytes([bool(run.snapshot)])*len(net.car.arc_edge)
         if run.snapshot:
             for i in range(len(net.car.arc_edge)):
-                if net.car.edge_way[net.car.arc_edge[i]]==101:obs[i]=Observation('vector',2.,2.,2.)
+                if net.car.edge_way[net.car.arc_edge[i]]==101:obs[i]=Observation('vector',1.,1.,1.,((0.,1.,2.,2.,2.),))
         return obs
     monkeypatch.setattr(Matcher,'bulk',bulk)
     def counted(*args,**kwargs):
@@ -1749,3 +1749,14 @@ def test_nominal_optimum_reused_after_coverage_increases_off_route(monkeypatch,m
     assert client.run.snapshot and out.nominal and not out.incomplete
     assert calls.count('nominal')==1
     assert out.nominal.seconds==pytest.approx(original(net,starts).seconds)
+
+
+@pytest.mark.parametrize('kind,rate',[('lower',1.5),('nominal',2.),('upper',3.)])
+def test_full_arc_interval_is_a_single_weight(kind,rate):
+    n=compile_network(osm([xy(0),xy(100)],[((1,2),{'maxspeed':'36'})]))
+    base=n.car.arc_base_time[0]
+    full=TrafficCostView(n.car,{0:Observation('vector',1.,1.,1.,((0.,1.,1.5,2.,3.),))},kind)
+    partial=TrafficCostView(n.car,{0:Observation('vector',1.,1.,1.,((.001,1.,1.5,2.,3.),))},kind)
+    assert 0 not in full.pieces and full.costs[0]==base*rate
+    assert full.cost(0,.2,.7)==pytest.approx(.5*base*rate)
+    assert 0 in partial.pieces and partial.cost(0,0.,.001)==pytest.approx(.001*base)
