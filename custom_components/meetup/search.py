@@ -1,6 +1,6 @@
 """One map search, deterministic recovery and optional expansion scheduling."""
 from dataclasses import replace
-from collections import namedtuple
+from collections import namedtuple,Counter
 from array import array
 from math import inf,radians,pi,isfinite
 from types import SimpleNamespace
@@ -318,8 +318,19 @@ class SearchEngine:
 
     def _entry_domains(self,sources,target,views,failed,seed_point,cancel):
         """Reverse legal Car entries on the solver's split graph, only after route failure."""
-        n=self.network;c=n.car;domains={};extra=()
-        if target is None:
+        n=self.network;c=n.car;domains={};extra=();reachable=None
+        if target is None and all(s.mode=='car' for s in sources):
+            o=make_overlay(n,sources,None,views);reachable=[]
+            for src,view in zip(sources,views):
+                seeds={('root',o.node(a)) for a in src.roots}
+                seeds.update(('stop',o.node(a)) for a in src.roots if any(c.arc_flags[x]&STOP for x in c.arcs(a.edge)))
+                seen=o.directed_reach(seeds,'car',view,cancel=cancel)
+                reachable.append({v for k,v in seen if k=='stop'})
+            counts=Counter(v for stops in reachable for v in stops)
+            if not counts:return domains
+            anchor=min(counts,key=lambda v:(-counts[v],distance(seed_point or sources[0].point,o.point('car',v)),v))
+            goals={('stop',anchor)}
+        elif target is None:
             walks=[]
             for src in sources:
                 if src.mode=='walking':
@@ -336,12 +347,14 @@ class SearchEngine:
                 preferred=set();hit=n.car_index.nearest(seed_point or sources[0].point,pi*R,anchor,cancel)
             if hit is None:return domains
             extra=(Attachment('car',*hit,0.),)
-        o=make_overlay(n,sources,target,views,extra=extra)
-        goals={('stop',o.node(a)) for a in (target.parking_cuts if target else extra)}
+        if reachable is None:
+            o=make_overlay(n,sources,target,views,extra=extra)
+            goals={('stop',o.node(a)) for a in (target.parking_cuts if target else extra)}
         if target and not target.meeting_only:goals.update(('egress',o.node(a)) for a in target.walk)
         cache={}
         for i,src in enumerate(sources):
             if src.mode!='car' or target and failed and i not in failed:continue
+            if reachable is not None and anchor in reachable[i]:domains[i]=None;continue
             view=views[i];key=id(view)
             if key not in cache:
                 cache[key]=o.directed_reach(goals,'car',view,reverse=True,cancel=cancel)
