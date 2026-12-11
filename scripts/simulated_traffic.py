@@ -50,10 +50,11 @@ class SimulatedTraffic:
         # Traffic is an independent service. Full-way OSM loading and
         # matching halos can require a traffic tile outside the route graph.
         # Read the same pinned PBF tile without expanding the routing graph.
-        if row is None:
-            _,row,_=self.engine.provider.get_many(((y,x),),cache_only=True,
-                                                  deadline=monotonic()+kwargs.get('timeout',8.))[0]
+        pbf=getattr(self.engine.provider,'pbf',None)
         start=monotonic()
+        if row is None and pbf is None:
+            _,row,_=self.engine.provider.get_many(((y,x),),cache_only=True,
+                                                  deadline=start+kwargs.get('timeout',8.))[0]
         if row is None:
             # The synthetic service is defined on all complete way segments
             # in the pinned extract, including ways overhanging its polygon.
@@ -62,7 +63,6 @@ class SimulatedTraffic:
             from contextlib import closing
             import sqlite3
             from custom_components.meetup.pbf import extract_tile
-            pbf=getattr(self.engine.provider,'pbf',None)
             if pbf is None:raise FetchDeferred('no_tile_progress')
             version=pbf.version;deadline=start+kwargs.get('timeout',8.)
             def check():
@@ -73,6 +73,7 @@ class SimulatedTraffic:
                         raise FetchDeferred('no_tile_progress')
                     elements=extract_tile(db,tile_bbox((y,x)),check)
                 if pbf.version!=version:raise FetchDeferred('no_tile_progress')
+            except FetchDeferred:raise
             except (sqlite3.Error,ValueError,OSError) as exc:raise FetchDeferred('no_tile_progress') from exc
         else:elements=row.elements
         payload=random_features(elements,(y,x),self.seed)
