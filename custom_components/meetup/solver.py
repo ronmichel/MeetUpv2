@@ -1168,7 +1168,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     return result if result.seconds<=limit+EPS else None
 
 
-def continuous_relaxation(network,sources,target,result,*,cost_views=None,cancel=None,coverage=None):
+def continuous_relaxation(network,sources,target,result,*,cost_views=None,cancel=None,coverage=None,required=True):
     """Lower witness for arbitrary on-edge Taxi transfers, never a nominal route.
 
     On each split segment walking and directed ride cost are affine. For
@@ -1195,6 +1195,9 @@ def continuous_relaxation(network,sources,target,result,*,cost_views=None,cancel
             if bound<=horizon+EPS:possible=True;break
         if possible:break
     if not possible:return result
+    # A finite nominal optimum is not a continuous lower bound. If a
+    # certificate cannot close, omit this optional proof rather than fake it.
+    if not required:return None
     independent=tuple(replace(s,group=None) for s in sources)
     return solve(network,independent,target,cost_views=cost_views,cancel=cancel,coverage=coverage,_proof_boarding=True,incumbents=(result,))
 
