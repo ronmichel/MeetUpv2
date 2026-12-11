@@ -136,7 +136,7 @@ def open_interior_lower(network,index,sources,target,free,per_source,cancel=None
     return best
 
 
-def snap_covered(network,index,sources,target,coverage,radii):
+def snap_covered(network,sources,target,coverage,radii):
     if not network.clean:return False
     if any(coverage.clearance(s.point)<=r+SAFETY for s,r in zip(sources,radii)):return False
     if target is not None and coverage.clearance(target.point)<=target.radius+SAFETY:return False
@@ -154,7 +154,7 @@ def domain_distance(p,domains):
     return max((max(0.,sqrt(sum(max(a-x,x-b,0.)**2 for x,a,b in zip(v,lo,hi)))-1e-5) for lo,hi in domains),default=0.)
 
 
-def closed_walk_lower(network,index,sources,coverage,free,cancel=None,limit=12000,horizon=inf,domains=None):
+def closed_walk_lower(network,index,sources,free,cancel=None,limit=12000,horizon=inf,domains=None):
     """Bound a walker by the directed domain reachable before the witness.
 
     Even an open component can be sealed for this horizon. A partial edge
@@ -212,7 +212,7 @@ def sealed_unreachable(network,index,sources,target,coverage,radii,cancel=None):
     A relaxed prefix admits every legal mode/transfer and ignores turns.
     Infinity is useful only after complete traversal, not after a work cap.
     """
-    if not sources or target is not None and target.air_fallback or not snap_covered(network,index,sources,target,coverage,radii):return False
+    if not sources or target is not None and target.air_fallback or not snap_covered(network,sources,target,coverage,radii):return False
     opened={'walk':set(index.walk),'car':set(index.car)}
     for src in sources:
         if not src.roots:return False
@@ -232,8 +232,8 @@ def outside_for_result(meta,result):
     return inf if meta.get('outside_infinite') else meta.get('outside_lower_seconds') or 0.
 
 
-def snap_metadata(network,index,sources,target,result,coverage,radii):
-    fixed=target is not None;sealed=snap_covered(network,index,sources,target,coverage,radii)
+def snap_metadata(network,sources,target,result,coverage,radii):
+    fixed=target is not None;sealed=snap_covered(network,sources,target,coverage,radii)
     target_frontier=();target_tiles=()
     target_sealed=True
     if fixed:
@@ -257,7 +257,7 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
     U=result.seconds
     # The finite route is an upper witness. Arbitrary continuous transfer
     # positions need their own loaded-model lower, including junction limits.
-    snap=snap_metadata(network,index,sources,target,result,coverage,radii)
+    snap=snap_metadata(network,sources,target,result,coverage,radii)
     sealed=snap['snap_covered']
     physical_ready=sealed and static_proof and air>=U-tolerance-1e-8 and air<=U+1e-7
     # For a fixed goal, any excursion must cross the covered boundary
@@ -286,7 +286,7 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
         if shortcut:
             graph=first_exit_lower(network,index,sources,target,U,cancel=cancel,forward=forward)
         if not shortcut or min(max(geo_min,graph),interior)<U-tolerance-1e-8:
-            if not fixed:domain=closed_walk_lower(network,index,sources,coverage,free,cancel,horizon=U,domains=domains)
+            if not fixed:domain=closed_walk_lower(network,index,sources,free,cancel,horizon=U,domains=domains)
             graph=first_exit_lower(network,index,sources,target,U,cancel=cancel,per_source=fixed,exit_scores=exit_scores,two_sided=fixed,forward=forward,domains=domains)
     # Conditional stable attachments and complete-way incidence only.
     if fixed:

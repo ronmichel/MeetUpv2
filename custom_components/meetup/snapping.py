@@ -180,7 +180,7 @@ def recovery_walk_roots(network,guard,attachment,p,radius,coverage,cancel=None,*
 
 
 @traced('last_walk')
-def last_walk(network,p,roots,cancel=None,*,reverse=False,guard=None,coverage=None,excluded=None):
+def last_walk(network,p,roots,cancel=None,*,reverse=False,coverage=None,excluded=None):
     """Nearest new directed entry on an already connected physical network.
 
     A sealed component may be left only as an explicit paid snap hypothesis.
