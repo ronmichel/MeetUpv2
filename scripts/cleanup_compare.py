@@ -2,10 +2,14 @@
 import argparse,json,pickle,statistics,subprocess,sys,tempfile
 from pathlib import Path
 from math import comb
-from cleanup_ablation import real_fixture,synthetic_fixture,quality
+from cleanup_ablation import real_fixture,synthetic_fixture,quality as base_quality
 
 ROOT=Path(__file__).resolve().parents[1]
 PHASES=('cold','unchanged','moved','restored')
+
+
+def quality(row):
+    return dict(base_quality(row),**{k:row.get(k) for k in ('sampled_earliest_seconds','sampled_latest_seconds','traffic_evidence_tiles','traffic_incomplete','loaded_tiles','traffic_requests')})
 
 
 def scenarios(people):
@@ -26,6 +30,12 @@ import sys,pickle,json
 from unittest.mock import patch
 sys.path.insert(0,'scripts')
 import compare_legacy as bench
+original_row=bench.row
+def instrumented_row(modes,traffic,phase,elapsed,result,requests,tiles):
+    row=original_row(modes,traffic,phase,elapsed,result,requests,tiles)
+    row.update({k:result.get(k) for k in ('sampled_earliest_seconds','sampled_latest_seconds','traffic_evidence_tiles')})
+    return row
+bench.row=instrumented_row
 with open(sys.argv[1],'rb') as f:data=pickle.load(f)
 modes=tuple(sys.argv[2].split(','));traffic=sys.argv[3]=='1'
 with patch.object(bench,'cases',lambda *a,**kw:iter(((modes,traffic),))):
