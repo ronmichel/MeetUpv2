@@ -1780,3 +1780,30 @@ def test_nominal_grouping_defers_same_cost_refinement(monkeypatch):
     assert out.lower is None
     exact=evaluate(net,starts,None,(True,True,True),FakeClient(),prove=True,tolerance=10.)
     assert exact.nominal and exact.lower and exact.nominal.seconds>=exact.lower.seconds-1e-8
+
+def test_checked_coverage_is_independent_of_cost_uncertainty():
+    n=compile_network(osm([xy(0),xy(100)],[((1,2),{'oneway':'yes'})]))
+    m=Matcher(n);run=FakeRun()
+    assert not m.observe(0,run).examined
+    keys=m.tiles(0)
+    for k in keys:run.snapshot['vector',k]=()
+    o=m.observe(0,run)
+    assert o.examined and o.known and o.state=='unmonitored'
+    assert m.bulk(run).get(0).examined
+    assert Observation('ambiguous',coverage_checked=True).examined
+    assert not Observation('ambiguous',coverage_checked=True).known
+    assert not Observation('partial_vector').examined
+    assert not Observation('unknown',1.,2.,inf).examined
+    run.snapshot.pop(('vector',next(iter(keys))))
+    assert not m.observe(0,run).examined
+
+
+def test_raster_checked_even_without_attributable_report(monkeypatch):
+    from custom_components.meetup.traffic import matching
+    n=compile_network(osm([xy(0),xy(100)],[((1,2),{})]))
+    m=Matcher(n,strategy='raster');run=FakeRun()
+    monkeypatch.setattr(matching,'raster_estimate',lambda *args:Observation('raster_unknown'))
+    assert not m.observe(0,run).examined
+    for k in m.tiles(0):run.snapshot['raster',k]=(256,b'')
+    o=m.observe(0,run)
+    assert o.examined and not o.known and o.state=='raster_unknown'

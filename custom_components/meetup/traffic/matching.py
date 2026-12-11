@@ -1,7 +1,7 @@
 """Evidence and interval cost vectors. Unknown is never a verified upper."""
 from array import array
 from collections import OrderedDict,defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass,replace
 from math import inf,isfinite,ceil,cos,radians,degrees,hypot,floor,asinh,tan,pi
 from bisect import bisect_right
 from functools import lru_cache
@@ -20,6 +20,7 @@ class Observation:
     # Fractions along the directed arc; each piece has dimensionless rates.
     pieces:tuple=()
     ambiguous_closure:bool=False
+    coverage_checked:bool=False
 
     def __post_init__(self):
         if self.state not in KNOWN|{'unknown','partial_vector','raster_unknown','raster_estimate','ambiguous','closed'}:raise ValueError('unknown observation state')
@@ -28,6 +29,11 @@ class Observation:
         for a,b,lo,nom,hi in self.pieces:
             if not last<=a<b<=1 or not 1.<=lo<=nom<=hi:raise ValueError('invalid traffic pieces')
             last=b
+
+    @property
+    def examined(self):
+        """Successful coverage check, independent of cost uncertainty."""
+        return self.coverage_checked or self.state in KNOWN or self.state=='closed'
 
     @property
     def known(self):return (self.state in KNOWN or self.state=='closed' or self.state in ('ambiguous','partial_vector') and isfinite(self.hi)) and all(isfinite(hi) or nom==inf for _,_,_,nom,hi in self.pieces)
@@ -314,7 +320,9 @@ class Matcher:
 
     def observe(self,arc,run,required=None):
         required=sorted(self.tiles(arc)) if required is None else required;payload=[run.get('vector',k) for k in required];full=all(p is not None for p in payload)
-        if self.strategy=='raster' and not any(p is not None for p in payload):return raster_estimate(self.network,arc,run,self.zoom)
+        if self.strategy=='raster' and not any(p is not None for p in payload):
+            o=raster_estimate(self.network,arc,run,self.zoom)
+            return replace(o,coverage_checked=all(run.get('raster',k) is not None for k in required))
         hits={hit for k,f in zip(required,payload) if f is not None for hit in self._index(k,f,run)[1].rows.get(arc,())}
         if not hits:
             history=getattr(run,'history',{}) if self.strategy!='raster' else {}
@@ -336,7 +344,7 @@ class Matcher:
             hi=max([nom]+[inf if rate is None else rate for rate in possible]) if full else inf
             if (nom,hi)!=(1.,1. if full else inf):pieces.append((l,r,nom,nom,hi))
         state='partial_vector' if not full or uncertain and exact else 'ambiguous' if uncertain else 'vector_fallback' if has_gap else 'vector'
-        return Observation(state,1.,1.,1. if full else inf,tuple(pieces),ambiguous_closure)
+        return Observation(state,1.,1.,1. if full else inf,tuple(pieces),ambiguous_closure,coverage_checked=full and state not in KNOWN)
 
     def record_history(self,arcs,observations,run):
         remember=getattr(run,'remember_road',None)
