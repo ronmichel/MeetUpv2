@@ -277,7 +277,12 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
                 if floor is not None and up.seconds-floor.seconds<=tolerance+1e-8:
                     witnesses['complete']=memo=(evidence_key() if strategy=='vector' else observations.copy(),(floor,nom,up,nv),uv);return memo[1]
             if lo is None:lo=route(lv,role='lower')
-            lo=continuous_relaxation(network,sources,target,lo,cost_views=lv,cancel=check,coverage=coverage)
+            relaxed=continuous_relaxation(network,sources,target,lo,cost_views=lv,cancel=check,coverage=coverage,
+                                           required=can_fetch() or up is not None and lo is not None and up.seconds-lo.seconds<=tolerance+1e-8)
+            if lo is not None and relaxed is None:
+                pending_fetch=needs(lo,nom,up)
+                return None,nom,up,nv
+            lo=relaxed
             witnesses['complete']=memo=(evidence_key() if strategy=='vector' else observations.copy(),(lo,nom,up,nv),uv);return memo[1]
         except TrafficTimeLimit:
             reason='time_limit';return None,nom,up,nv
