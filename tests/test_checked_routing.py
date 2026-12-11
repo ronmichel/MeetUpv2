@@ -291,3 +291,22 @@ def test_simulated_traffic_independent_of_loaded_osm(monkeypatch):
     with pytest.raises(FetchDeferred,match='no_tile_progress'):
         client.fetch(run,'vector',(13,x+1,y))
     assert run.requests==1
+
+
+def test_initial_optimistic_witness_avoids_free_flow_and_duplicate_solve(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    a,b,c=xy(0),xy(100),xy(200)
+    net=compile_network(osm([a,b,c],[((1,2,3),{'maxspeed':'36'})]))
+    starts=(src(net,a,'taxi'),src(net,c,'walking'))
+    flags=(True,False)
+    rows=Evidence((arc,Observation('vector',2.,2.,2.)) for arc in range(len(net.car.arc_edge)))
+    views=(TrafficCostView(net.car,rows,'optimistic'),None)
+    candidate=solve(net,starts,cost_views=views)
+    oracle=solve(net,starts,cost_views=(TrafficCostView(net.car,rows,'checked'),None),reuse=False)
+    assert candidate.seconds==pytest.approx(oracle.seconds,abs=1e-7)
+    monkeypatch.setattr(Matcher,'bulk',lambda self,run,cancel=None:rows.copy())
+    monkeypatch.setattr(scheduler,'solve',lambda *a,**kw:pytest.fail('initial optimistic witness solved again'))
+    out=evaluate(net,starts,None,flags,FakeClient(),initial_optimistic=(candidate,views),tolerance=0.,max_requests=0)
+    assert out.reason=='local_within_tolerance'
+    assert out.nominal.seconds==pytest.approx(oracle.seconds,abs=1e-7)
+    assert out.nominal_views[0].complete(out.nominal.routes[0].arcs)
