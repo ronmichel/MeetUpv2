@@ -46,7 +46,7 @@ class TrafficSession:
         if left<=0:raise FetchDeferred('time_limit')
         return client.fetch(self.run,kind,key,timeout=min(8.,left),cache_only=cache_only)
 
-    def acquire(self,client,keys,*,cache_only=False,max_requests=20,cancel=None,remaining=None):
+    def acquire(self,client,keys,*,cache_only=False,max_requests=inf,cancel=None,remaining=None):
         changed=False;seconds=0.
         for kind,k in keys:
             if cancel:cancel()
@@ -95,7 +95,7 @@ def revalidate_witness(network,sources,target,flags,traffic,session,client,snaps
 
 
 @traced('traffic_eval',lambda r:dict(lower=r.lower.seconds if r.lower else None,nominal=r.nominal.seconds if r.nominal else None,upper=r.upper.seconds if r.upper else None,observed_arcs=len(r.observations),reason=r.reason,incomplete=r.incomplete,requests=r.requests))
-def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cache_only=False,cancel=None,max_requests=20,session=None,coverage=None,on_validated=None,optimization_remaining=None,open_index=None,incumbents=(),prove=True):
+def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cache_only=False,cancel=None,max_requests=inf,session=None,coverage=None,on_validated=None,optimization_remaining=None,open_index=None,incumbents=(),prove=True):
     if len(flags)!=len(sources):raise ValueError('traffic/source dimension')
     session=session or TrafficSession(client.begin());run=session.run
     remaining=optimization_remaining or (lambda:inf)
