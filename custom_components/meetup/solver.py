@@ -1192,7 +1192,7 @@ def continuous_relaxation(network,sources,target,result,*,cost_views=None,cancel
         if possible:break
     if not possible:return result
     independent=tuple(replace(s,group=None) for s in sources)
-    return solve(network,independent,target,cost_views=cost_views,cancel=cancel,coverage=coverage,_proof_boarding=True)
+    return solve(network,independent,target,cost_views=cost_views,cancel=cancel,coverage=coverage,_proof_boarding=True,incumbents=(result,))
 
 
 class _CarReverse:

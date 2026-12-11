@@ -450,6 +450,8 @@ def test_continuous_taxi_junction_limit_is_lower_only():
     finite=solve(n,starts,goal);assert finite
     lower=continuous_relaxation(n,starts,goal,finite)
     assert lower and lower.seconds<finite.seconds-10.
+    reference=solve(n,starts,goal,_proof_boarding=True,reuse=False)
+    assert reference and lower.seconds==pytest.approx(reference.seconds,abs=1e-7)
     assert solve(n,starts,goal).seconds==pytest.approx(finite.seconds)
     keys=frozenset(point_tile(x) for x in p)
     coverage=Coverage(frozenset((y+i,x+j) for y,x in keys for i in (-1,0,1) for j in (-1,0,1)))
