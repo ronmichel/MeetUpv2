@@ -1,0 +1,50 @@
+name: Profile targeted synthetic routing regressions
+on:
+  push:
+    branches: ['benchmark/pr54-synthetic-regression-profile']
+permissions:
+  contents: read
+jobs:
+  profile:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {scale: local, modes: 'taxi,stationary'}
+          - {scale: local, modes: 'taxi,taxi'}
+          - {scale: city, modes: 'taxi,taxi'}
+          - {scale: city, modes: 'walking,car,taxi'}
+          - {scale: city, modes: 'walking,taxi,taxi,taxi'}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pytest aiohttp
+      - env:
+          SCALE: ${{ matrix.scale }}
+          MODES: ${{ matrix.modes }}
+        run: |
+          git fetch --depth=1 origin 6b2e4462e778963d1108f7dc1536101b5985964b ce5021cfa5f2d5405530d5b406175afd6c11ff06
+          git worktree add --detach "$RUNNER_TEMP/base" 6b2e4462e778963d1108f7dc1536101b5985964b
+          git worktree add --detach "$RUNNER_TEMP/before" ce5021cfa5f2d5405530d5b406175afd6c11ff06
+          PYTHONPATH=scripts python -u - <<'PY'
+          import os,pickle,tempfile,json
+          from pathlib import Path
+          from cleanup_compare import run
+          from cleanup_ablation import synthetic_fixture
+          modes=tuple(os.environ['MODES'].split(','))
+          goal='fixed' if 'stationary' in modes else 'free'
+          data=synthetic_fixture(os.environ['SCALE'],goal,len(modes))
+          data['position_phases']=dict(cold=data['starts'],unchanged=data['starts'],moved=data['moved'],restored=data['starts'])
+          data['audit_routes']=True
+          if goal=='fixed' and len(modes)!=3:data['zone_indices']=(len(modes)-1,)
+          with tempfile.TemporaryDirectory() as tmp:
+              fixture=Path(tmp)/'fixture.pkl';fixture.write_bytes(pickle.dumps(data))
+              roots=[('main',Path(os.environ['RUNNER_TEMP'])/'base'),('before',Path(os.environ['RUNNER_TEMP'])/'before'),('after',Path.cwd())]
+              for i in range(3):
+                  for label,root in roots if i%2==0 else roots[::-1]:
+                      rows=run(root,fixture,modes,True)
+                      print('PROFILE_RESULT',json.dumps(dict(label=label,repeat=i,rows=rows)),flush=True)
+          PY
