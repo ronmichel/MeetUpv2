@@ -542,7 +542,7 @@ def _simple_free(network,sources,views,proof_index,cancel,reuse,*,field_cache=No
         seeds={};roots=defaultdict(list);heap=[];initial={}
         def seed(n,t,k,arc,f):
             if t<initial.get(n,(inf,))[0]:initial[n]=(t,k,arc,f)
-        pessimistic=src.mode=='car' and view is not None and view.enabled and view.kind=='upper'
+        pessimistic=src.mode=='car' and view is not None and view.enabled and view.kind in ('upper','checked')
         def verified_node(n):
             return not pessimistic or any(isfinite(costs[a]) for a in car.outgoing(n)) or any(isfinite(costs[a]) for a in row(car.node_in_offsets,car.node_in_arcs,n))
         for k,root in enumerate(src.roots):
@@ -694,7 +694,7 @@ def _simple_free_eligible(network,sources,views):
         if v is None or not v.enabled:continue
         # The verified graph may have wholly absent arcs. Any partially
         # closed/unknown arc is still handled by the general split solver.
-        if v.kind!='upper' and any(not isfinite(t) for t in v.costs):return False
+        if v.kind not in ('upper','checked') and any(not isfinite(t) for t in v.costs):return False
         if any(not isfinite(v.costs[a]) or any(not isfinite(rate) for _,_,rate in rows) for a,rows in v.pieces.items()):return False
     allowed=getattr(c,'_simple_free',None)
     if allowed is None:
@@ -777,7 +777,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         empty=(None,)*len(sources)
         return Result(target.point,tuple(routes),0,0,None,empty,empty)
     if not fixed and not _proof_boarding and _weights is None and _overlay is None and geometric and use_grid and _simple_free_eligible(network,sources,views):
-        upper=any(v is not None and v.enabled and v.kind=='upper' for v in views)
+        upper=any(v is not None and v.enabled and v.kind in ('upper','checked') for v in views)
         result=_simple_free(network,sources,views,proof_index,cancel,reuse and not upper,upper=max_seconds)
         if result is not None or incumbent is not None or _failed_car is None:return result if result is not None and result.seconds<=limit+EPS else incumbent
     weights=_weights or (1,)*len(sources)
@@ -837,7 +837,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         vmax=network.car.max_speed
         def local_cap(src,view,cap):
             if src.mode=='walking':return cap
-            if view is not None and view.kind=='upper' and view.enabled:
+            if view is not None and view.kind in ('upper','checked') and view.enabled:
                 # The pessimistic graph has only observed finite driving
                 # intervals. Unknown arcs cannot carry an upper witness.
                 speeds=(network.car.arc_len[a]/rate for a in view.states
@@ -1011,7 +1011,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         labels[i].add_line(key,Line(t if forward else t+cost,cost if forward else -cost,ref,p,q,length,forward,kind,arc))
 
     def stop(i,n,t,ref):
-        if not fixed and views[i] is not None and views[i].kind=='upper' and not any(overlay.stop(a) and isfinite(overlay.arc_cost(a,views[i])) for a in (*overlay.car_in(n),*overlay.car_out(n))):return
+        if not fixed and views[i] is not None and views[i].kind in ('upper','checked') and not any(overlay.stop(a) and isfinite(overlay.arc_cost(a,views[i])) for a in (*overlay.car_in(n),*overlay.car_out(n))):return
         if sources[i].mode=='taxi':
             w=overlay.other('car',n)
             if w>=0:

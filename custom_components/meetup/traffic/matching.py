@@ -54,21 +54,26 @@ def interval_cost(base,pieces,l,r):
 class TrafficCostView:
     """Dense full-arc costs plus sparse exact interval overrides."""
     def __init__(self,car,observations=None,kind='nominal',*,enabled=True):
-        if kind not in ('lower','nominal','upper'):raise ValueError('invalid traffic view')
+        if kind not in ('lower','nominal','upper','checked'):raise ValueError('invalid traffic view')
         self.kind=kind;self.enabled=enabled;self.pieces={};self.states={};self.known=set();self.has_closures=False
-        self.costs=array('d',[inf])*len(car.arc_base_time) if enabled and kind=='upper' else array('d',car.arc_base_time)
+        restricted=kind in ('upper','checked')
+        self.costs=array('d',[inf])*len(car.arc_base_time) if enabled and restricted else array('d',car.arc_base_time)
         self.covered=getattr(observations,'covered',b'')
         if not enabled:return
-        if kind=='upper':
+        if restricted:
             for a,covered in enumerate(self.covered):
                 if covered:self.costs[a]=car.arc_base_time[a]
-        pos={'lower':0,'nominal':1,'upper':2}[kind]
+        pos={'lower':0,'nominal':1,'upper':2,'checked':1}[kind]
         for a,o in (observations or {}).items():
             base=car.arc_base_time[a];rate=(o.lo,o.nominal,o.hi)[pos]
+            self.states[a]=o.state
+            if kind=='checked':
+                if not o.examined or o.ambiguous_closure:
+                    self.costs[a]=inf;continue
+                self.known.add(a)
+            elif o.known and (isfinite(o.hi) or o.state=='closed'):self.known.add(a)
             if o.state=='closed':rate=inf
             self.costs[a]=base*rate
-            self.states[a]=o.state
-            if o.known and (isfinite(o.hi) or o.state=='closed'):self.known.add(a)
             if len(o.pieces)==1 and o.pieces[0][:2]==(0.,1.):
                 self.costs[a]=base*o.pieces[0][pos+2]
             elif o.pieces:self.pieces[a]=tuple((l,r,base*(lo,nom,hi)[pos]) for l,r,lo,nom,hi in o.pieces)

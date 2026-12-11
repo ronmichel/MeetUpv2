@@ -1807,3 +1807,33 @@ def test_raster_checked_even_without_attributable_report(monkeypatch):
     for k in m.tiles(0):run.snapshot['raster',k]=(256,b'')
     o=m.observe(0,run)
     assert o.examined and not o.known and o.state=='raster_unknown'
+
+
+def test_checked_view_excludes_unexamined_and_ambiguous_closures():
+    n=compile_network(osm([xy(0),xy(100),xy(200)],[((1,2,3),{})]))
+    c=n.car
+    o=Evidence({0:Observation('unknown',1.,2.,inf),1:Observation('ambiguous',1.,2.,inf,coverage_checked=True),
+                2:Observation('ambiguous',ambiguous_closure=True,coverage_checked=True)},
+               bytes([0,0,0,1]))
+    checked=TrafficCostView(c,o,'checked')
+    assert checked.cost(0)==inf and not checked.complete([0])
+    assert checked.cost(1)==pytest.approx(2*c.arc_base_time[1]) and checked.complete([1])
+    assert checked.cost(2)==inf and not checked.complete([2])
+    assert checked.cost(3)==c.arc_base_time[3] and checked.complete([3])
+    nominal=TrafficCostView(c,o,'nominal')
+    assert nominal.cost(0)==pytest.approx(2*c.arc_base_time[0])
+    assert not nominal.complete([1])
+    assert TrafficCostView(c,o,'checked',enabled=False).costs==c.arc_base_time
+
+
+def test_checked_view_does_not_use_unknown_road_to_fixed_destination():
+    n=compile_network(osm([xy(0),xy(100)],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
+    s=[src(n,xy(0),'car')];t=prepare_target(n,ConnectorGuard(n),xy(100),1.)
+    static=solve(n,s,t)
+    assert static is not None
+    checked=TrafficCostView(n.car,{},'checked')
+    # An unexamined road cannot carry the physical car witness.
+    from custom_components.meetup.solver import reprice_witness
+    assert reprice_witness(n,s,t,static,(checked,)) is None
+    checked=TrafficCostView(n.car,{0:Observation('unmonitored',1.,1.,1.)},'checked')
+    assert reprice_witness(n,s,t,static,(checked,)).seconds==pytest.approx(static.seconds)
