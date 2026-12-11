@@ -1703,3 +1703,25 @@ def test_reprice_upper_when_noncritical_participant_changes_cost(monkeypatch):
     assert r.nominal and r.upper and r.lower and r.nominal.routes[0].arcs
     assert r.upper.routes[0].seconds>r.nominal.routes[0].seconds
     assert r.upper.seconds==pytest.approx(r.nominal.seconds,abs=1e-6)
+
+
+def test_nominal_reprices_all_saved_bounds_when_shortest_is_closed(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    from custom_components.meetup.solver import reprice_witness
+    points=[xy(0),xy(1000),xy(0,1000),xy(1000,1000)]
+    n=compile_network(osm(points,[((1,2),{'maxspeed':'36','foot':'no'}),((1,3,4,2),{'maxspeed':'36','foot':'no'})]))
+    sources=tuple(src(n,p,'car') for p in points[:2])
+    fast=solve(n,sources);assert fast is not None
+    def observation(m,a,run):return Observation('closed') if n.car.edge_way[n.car.arc_edge[a]]==100 else Observation('unmonitored',1.,1.,1.)
+    obs={a:observation(None,a,None) for a in range(len(n.car.arc_edge))};v=TrafficCostView(n.car,obs,'nominal');views=(v,v)
+    backup=solve(n,sources,cost_views=views,reuse=False);assert backup is not None and backup.seconds>fast.seconds
+    assert reprice_witness(n,sources,None,fast,views) is None
+    mock_observations(monkeypatch,observation)
+    original=scheduler.solve;calls=[]
+    def checked(*args,**kw):
+        if kw['cost_views'][0].kind=='nominal':calls.append(kw['incumbents'])
+        return original(*args,**kw)
+    monkeypatch.setattr(scheduler,'solve',checked)
+    result=evaluate(n,sources,None,(True,True),FakeClient(),cache_only=True,prove=False,incumbents=(fast,backup))
+    assert len(calls)==1 and fast in calls[0] and backup in calls[0]
+    assert result.nominal and result.nominal.seconds==pytest.approx(backup.seconds,abs=1e-6)

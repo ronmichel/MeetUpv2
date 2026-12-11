@@ -720,9 +720,9 @@ class _SearchRun:
 
     def _evaluate_traffic(self,ss,tt,base,prove,on_validated):
         e=self.engine
-        incumbent=min((w.result for w in self.routes.values() if w.sources==ss and w.target==tt),key=lambda r:r.seconds,default=None)
+        incumbents=tuple(w.result for w in self.routes.values() if w.sources==ss and w.target==tt)
         return evaluate(e.network,ss,tt,self.enabled,e.client,static=base,tolerance=self.tolerance,session=self.session,
-            cache_only=self.traffic_only,cancel=self.timed_cancel,coverage=self.coverage,open_index=e.open_index,incumbent=incumbent,
+            cache_only=self.traffic_only,cancel=self.timed_cancel,coverage=self.coverage,open_index=e.open_index,incumbents=incumbents,
             on_validated=on_validated,optimization_remaining=lambda:self.expansion_deadline-monotonic(),prove=prove)
 
     def _traffic_model(self,baseline,terminal,candidates,*,prove=True,initial=None):
@@ -759,6 +759,7 @@ class _SearchRun:
                 self.sources,self.target,self.recovered_traffic=ss,tt,slots(ss)
             else:
                 traffic=initial if snapshot==frozenset(session.run.snapshot) else evaluate_model(*origin,baseline)
+        elif snapshot!=frozenset(session.run.snapshot):traffic=evaluate_model(*origin,baseline)
         self.traffic=traffic;self.result=traffic.nominal;self.views=traffic.nominal_views
         self.failed_traffic=((e.key,self.sources,self.target,frozenset(session.run.snapshot)),traffic) if self.result is None else None
 
