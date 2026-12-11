@@ -185,7 +185,16 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
                     for a,b,r in zip(old,costs,result.routes if result else (None,)*len(costs)):
                         if a is None:continue
                         changed={k for k in a.states.keys()|b.states.keys() if a.costs[k]!=b.costs[k] or a.pieces.get(k)!=b.pieces.get(k)}
-                        if any(b.costs[k]<a.costs[k] or a.pieces.get(k)!=b.pieces.get(k) or r is not None and (not isfinite(b.costs[k]) or k in r.arcs) for k in changed):break
+                        # New cuts cannot improve an exact continuous optimum
+                        # when every pointwise rate increases and no legal stop is lost.
+                        continuous=role=='nominal' and result is not None and result.group_lower is None and (not any(s.mode=='taxi' for s in sources) or not _boarding_exceptions(network))
+                        for k in changed:
+                            pieces=b.pieces.get(k,())
+                            if b.costs[k]<a.costs[k] or r is not None and not isfinite(b.costs[k]):break
+                            if a.pieces.get(k)!=b.pieces.get(k) and not (continuous and k not in a.pieces and all(isfinite(t) and t>=a.costs[k] for _,_,t in pieces)):break
+                            if r is not None and k in r.arcs and (b.costs[k]!=a.costs[k] or any(t!=a.costs[k] for _,_,t in pieces)):break
+                        else:continue
+                        break
                     else:
                         witnesses[role]=(costs,result,limit,reference);return result
         # A legal nominal route is mandatory; only additional proof work

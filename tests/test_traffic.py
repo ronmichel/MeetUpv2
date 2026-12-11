@@ -1728,7 +1728,8 @@ def test_nominal_reprices_all_saved_bounds_when_shortest_is_closed(monkeypatch):
 
 
 @pytest.mark.parametrize('mode',['car','taxi'])
-def test_nominal_optimum_reused_after_coverage_increases_off_route(monkeypatch,mode):
+@pytest.mark.parametrize('interval',[(0.,1.),(.2,.8)])
+def test_nominal_optimum_reused_after_coverage_increases_off_route(monkeypatch,mode,interval):
     from custom_components.meetup.traffic import scheduler
     from custom_components.meetup.traffic.matching import Evidence
     a,b,c,d=xy(0),xy(100),xy(0,100),xy(100,100)
@@ -1739,7 +1740,7 @@ def test_nominal_optimum_reused_after_coverage_increases_off_route(monkeypatch,m
         obs=Evidence();obs.covered=bytes([bool(run.snapshot)])*len(net.car.arc_edge)
         if run.snapshot:
             for i in range(len(net.car.arc_edge)):
-                if net.car.edge_way[net.car.arc_edge[i]]==101:obs[i]=Observation('vector',1.,1.,1.,((0.,1.,2.,2.,2.),))
+                if net.car.edge_way[net.car.arc_edge[i]]==101:obs[i]=Observation('vector',1.,1.,1.,((*interval,2.,2.,2.),))
         return obs
     monkeypatch.setattr(Matcher,'bulk',bulk)
     def counted(*args,**kwargs):
