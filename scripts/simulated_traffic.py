@@ -50,10 +50,11 @@ class SimulatedTraffic:
         # Traffic is an independent service. Full-way OSM loading and
         # matching halos can require a traffic tile outside the route graph.
         # Read the same pinned PBF tile without expanding the routing graph.
-        pbf=getattr(self.engine.provider,'pbf',None)
+        provider=getattr(self.engine,'provider',None)
+        pbf=getattr(provider,'pbf',None)
         start=monotonic()
-        if row is None and pbf is None:
-            _,row,_=self.engine.provider.get_many(((y,x),),cache_only=True,
+        if row is None and pbf is None and provider is not None:
+            _,row,_=provider.get_many(((y,x),),cache_only=True,
                                                   deadline=start+kwargs.get('timeout',8.))[0]
         if row is None:
             # The synthetic service is defined on all complete way segments
