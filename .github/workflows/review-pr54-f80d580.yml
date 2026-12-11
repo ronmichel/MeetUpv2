@@ -1,0 +1,27 @@
+name: Review bundle PR54 f80d580
+on:
+  push:
+    branches: ['review/pr54-f80d580']
+permissions:
+  contents: read
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: 'f80d580a8841ef3031e183fa6a5f7b140f0aa8c0'
+      - name: Generate review bundle from pinned PR head
+        env:
+          RELEASE_TAG: PR54-f80d580
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "f80d580a8841ef3031e183fa6a5f7b140f0aa8c0"
+          python3 scripts/review_bundle.py
+          ls -lh dist/*.txt
+          sha256sum dist/*.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MeetUpv2-PR54-f80d580-review-bundle
+          path: dist/*.txt
+          if-no-files-found: error
