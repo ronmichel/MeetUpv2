@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from bisect import bisect_right
 from math import inf,ceil,isfinite,radians,cos,floor,sqrt,sin
 from itertools import combinations,chain
-from functools import cache,lru_cache
-from .tile_grid import CAR_CAP,R,N,SAFETY,distance,interpolate,strictly_covered,point_tile,tile_bbox,vector
+from functools import lru_cache
+from .tile_grid import CAR_CAP,R,N,SAFETY,distance,interpolate,strictly_covered,point_tile,latitude_edges,vector
 from .flightlog import traced
 
 
@@ -64,10 +64,6 @@ def _geographic_frontier(sources,target,coverage,free_radii,per_source,car_cap):
     return values
 
 
-@cache
-def _latitude_edges():return tuple(-tile_bbox((y,0))[2] for y in range(N))
-
-
 @dataclass(frozen=True)
 class OpenIndex:
     walk:tuple
@@ -75,7 +71,7 @@ class OpenIndex:
     @classmethod
     def build(cls,network,coverage,previous=None):
         # Away from tile seams one lookup covers all four margin corners.
-        edges=_latitude_edges();keys=coverage.keys
+        edges=latitude_edges(13);keys=coverage.keys
         margin=2e-6+1e-10;xm=margin*N/360
         def covered(lat,lon):
             y=max(0,bisect_right(edges,-lat)-1);xx=((lon+180)%360)/360*N;x=min(N-1,floor(xx))

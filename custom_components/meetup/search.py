@@ -837,7 +837,7 @@ class _SearchRun:
         if self.session:data.update(traffic_evidence_tiles=len(self.session.run.snapshot),traffic_evidence=hash(tuple((k,self.session.run.get(*k)) for k in sorted(self.session.run.snapshot))))
         distances=[None]*len(self.positions)
         for i,parking,route in zip(self.mobile,self.result.parkings,self.result.routes):
-            if parking is not None:distances[i]=sum(step[3] for step in route.steps if step[0]=='walk')
+            if parking is not None:distances[i]=route.walk_meters
         data.update(common,near_groups=list(e.near_groups),graph_evidence=e.key.hex(),
                     grouped_route_approximation=self.result.group_lower is not None,grouped_route_gap_seconds=max(0.,self.result.seconds-self.result.group_lower) if self.result.group_lower is not None else 0.,
                     held_previous_point=held,traffic_verified_alternative_gap_seconds=getattr(self.traffic,'alternative_gap',0.),

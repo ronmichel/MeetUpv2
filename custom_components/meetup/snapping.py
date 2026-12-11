@@ -229,9 +229,8 @@ def _start_evidence(network,root,matcher,run,probe=None):
 
 
 def distant_car_walk(route,baseline,radius):
-    walked=sum(d for mode,_,_,d,_ in route.steps if mode=='walk')
-    return walked>radius and (not route.arcs or baseline is not None and
-        walked>radius+sum(d for mode,_,_,d,_ in baseline.steps if mode=='walk'))
+    walked=route.walk_meters
+    return walked>radius and (not route.arcs or baseline is not None and walked>radius+baseline.walk_meters)
 
 
 def traffic_entry_domain(network,src,target,session,client,cancel=None,*,cache_only=False,open_index=None):

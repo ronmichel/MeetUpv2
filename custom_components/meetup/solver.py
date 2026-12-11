@@ -31,6 +31,8 @@ class Route:
     @property
     def meters(self):return sum(s[3] for s in self.steps if s[0]!='gps')
     @property
+    def walk_meters(self):return sum(s[3] for s in self.steps if s[0]=='walk')
+    @property
     def arcs(self):return tuple(s[4] for s in self.steps if s[4] is not None)
     @property
     def geojson(self):

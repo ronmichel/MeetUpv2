@@ -78,6 +78,9 @@ def tile_bbox(key,zoom=13):
     def lat(v):return degrees(atan(sinh(pi*(1-2*v/n))))
     return lat(y+1),x*360/n-180,lat(y),(x+1)*360/n-180
 
+@lru_cache(maxsize=7)
+def latitude_edges(zoom=13):return tuple(-tile_bbox((y,0),zoom)[2] for y in range(1<<zoom))
+
 def neighbors(key):
     y,x=key
     return tuple((y+a,(x+b)%N) for a in (-1,0,1) for b in (-1,0,1) if (a or b) and 0<=y+a<N)
