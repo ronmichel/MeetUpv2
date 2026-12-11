@@ -837,13 +837,13 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         vmax=network.car.max_speed
         def local_cap(src,view,cap):
             if src.mode=='walking':return cap
-            if view is not None and view.kind in ('upper','checked') and view.enabled:
+            if view is not None and view.kind in ('upper','checked') and view.enabled and not view.covered:
                 # The pessimistic graph has only observed finite driving
                 # intervals. Unknown arcs cannot carry an upper witness.
                 speeds=(network.car.arc_len[a]/rate for a in view.states
                         for rate in (view.costs[a],*(x[2] for x in view.pieces.get(a,())))
                         if 0<rate<inf)
-                return min(cap,max(src.walking_mps,vmax if view.covered else 0.,max(speeds,default=0.))*(1+1e-9))
+                return min(cap,max(src.walking_mps,max(speeds,default=0.))*(1+1e-9))
             return min(cap,max(src.walking_mps,vmax)*(1+1e-9))
         caps=tuple(local_cap(src,v,cap) for src,v,cap in zip(sources,views,caps))
     potentials={}
@@ -1012,10 +1012,10 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
 
     def stop(i,n,t,ref):
         view=views[i]
-        if not fixed and view is not None and view.kind in ('upper','checked'):
-            # A Car already at a checked stop may remain there even if its
-            # road is closed. This never grants a ride on a closed arc.
-            at_start=view.kind=='checked' and sources[i].mode=='car' and ref.state==-1
+        # Every non-root call already has a finite stoppable incoming or
+        # outgoing ride piece (search/drive). Only initial roots need a check.
+        if not fixed and ref.state==-1 and view is not None and view.kind in ('upper','checked'):
+            at_start=view.kind=='checked' and sources[i].mode=='car'
             if not any(overlay.stop(a) and (isfinite(overlay.arc_cost(a,view)) or at_start and view.complete((overlay.arc(a)[0],)))
                        for a in (*overlay.car_in(n),*overlay.car_out(n))):return
         if sources[i].mode=='taxi':
