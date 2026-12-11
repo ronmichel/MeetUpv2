@@ -54,7 +54,7 @@ def interval_cost(base,pieces,l,r):
 class TrafficCostView:
     """Dense full-arc costs plus sparse exact interval overrides."""
     def __init__(self,car,observations=None,kind='nominal',*,enabled=True):
-        if kind not in ('lower','nominal','upper','checked'):raise ValueError('invalid traffic view')
+        if kind not in ('lower','nominal','upper','checked','optimistic'):raise ValueError('invalid traffic view')
         self.kind=kind;self.enabled=enabled;self.pieces={};self.states={};self.known=set();self.has_closures=False
         restricted=kind in ('upper','checked')
         self.costs=array('d',[inf])*len(car.arc_base_time) if enabled and restricted else array('d',car.arc_base_time)
@@ -63,8 +63,9 @@ class TrafficCostView:
         if restricted:
             for a,covered in enumerate(self.covered):
                 if covered:self.costs[a]=car.arc_base_time[a]
-        pos={'lower':0,'nominal':1,'upper':2,'checked':1}[kind]
+        default_pos={'lower':0,'nominal':1,'upper':2,'checked':1,'optimistic':1}[kind]
         for a,o in (observations or {}).items():
+            pos=0 if kind=='optimistic' and (not o.examined or o.ambiguous_closure) else default_pos
             base=car.arc_base_time[a];rate=(o.lo,o.nominal,o.hi)[pos]
             self.states[a]=o.state
             if kind=='checked':

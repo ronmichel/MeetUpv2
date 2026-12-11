@@ -1837,3 +1837,36 @@ def test_checked_view_does_not_use_unknown_road_to_fixed_destination():
     assert reprice_witness(n,s,t,static,(checked,)) is None
     checked=TrafficCostView(n.car,{0:Observation('unmonitored',1.,1.,1.)},'checked')
     assert reprice_witness(n,s,t,static,(checked,)).seconds==pytest.approx(static.seconds)
+
+
+
+@pytest.mark.parametrize('observation',[
+    Observation('unknown',1.,2.,inf),
+    Observation('partial_vector',1.,2.,inf,((.2,.7,1.5,3.,inf),)),
+    Observation('unmonitored',1.,1.,1.),
+    Observation('vector',1.,2.,3.,((.2,.7,2.,4.,5.),)),
+    Observation('raster_unknown',coverage_checked=True),
+    Observation('ambiguous',1.,2.,inf,ambiguous_closure=True,coverage_checked=True),
+    Observation('closed',inf,inf,inf),
+])
+def test_optimistic_checked_cost_order(observation):
+    n=compile_network(osm([xy(0),xy(100)],[((1,2),{'oneway':'yes'})]))
+    c=n.car;obs=Evidence({0:observation})
+    lower,optimistic,checked=(TrafficCostView(c,obs,k) for k in ('lower','optimistic','checked'))
+    nominal=TrafficCostView(c,obs,'nominal')
+    for l,r in [(0.,1.),(0.,.1),(.1,.5),(.2,.7),(.7,1.)]:
+        assert lower.cost(0,l,r)<=optimistic.cost(0,l,r)<=checked.cost(0,l,r)
+        if observation.examined and not observation.ambiguous_closure:
+            assert optimistic.cost(0,l,r)==checked.cost(0,l,r)==nominal.cost(0,l,r)
+        else:
+            assert optimistic.cost(0,l,r)==lower.cost(0,l,r)
+            assert checked.cost(0,l,r)==inf
+
+
+def test_optimistic_unknown_is_free_but_not_checked():
+    n=compile_network(osm([xy(0),xy(100)],[((1,2),{'oneway':'yes'})]))
+    c=n.car
+    assert TrafficCostView(c,{},'optimistic').cost(0)==c.arc_base_time[0]
+    assert TrafficCostView(c,{},'checked').cost(0)==inf
+    obs=Evidence(covered=b'\x01')
+    assert TrafficCostView(c,obs,'checked').cost(0)==TrafficCostView(c,obs,'optimistic').cost(0)==c.arc_base_time[0]
