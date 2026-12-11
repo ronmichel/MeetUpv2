@@ -460,6 +460,20 @@ def _group_route(network,leader,member,route,view):
     return None
 
 
+def warm_witness(network,previous,sources,views):
+    """Adapt only legal same-road prefixes; the caller reprices traffic."""
+    if previous is None:return None
+    old_sources,result=previous
+    if result is None or len(old_sources)!=len(sources) or any((a.mode,a.walking_mps)!=(b.mode,b.walking_mps) for a,b in zip(old_sources,sources)):return None
+    rows=[]
+    for a,b,route,view in zip(old_sources,sources,result.routes,views):
+        if a.mode=='taxi' and a.roots!=b.roots and any(root.graph=='car' for root in a.roots):return None
+        row=_group_route(network,a,b,route,view)
+        if row is None:return None
+        rows.append(row)
+    return replace(result,routes=tuple(rows),forward=(),group_lower=None)
+
+
 def _boarding_exceptions(network):
     """Limit of boarding just before a vertex on a shared stoppable arc."""
     cached=getattr(network,'_boarding_exceptions',None)
@@ -1033,18 +1047,8 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
     warm_static=not fixed and reuse and not any(v is not None for v in views) and not isfinite(limit) and not _proof_boarding and _weights is None and _overlay is None and geometric and use_grid
     previous=getattr(network,'_free_witness',None) if warm_static and prior_result is None else None
     if previous is not None:
-        old_sources,old_result=previous
-        if len(old_sources)==len(sources) and all((a.mode,a.walking_mps)==(b.mode,b.walking_mps) for a,b in zip(old_sources,sources)):
-            # Use only legal real route extensions on the same initial
-            # road, never carry a proof or a guessed time across GPS moves.
-            rows=[]
-            for a,b,route in zip(old_sources,sources,old_result.routes):
-                if a.mode=='taxi' and a.roots!=b.roots and any(root.graph=='car' for root in a.roots):
-                    rows.append(None)
-                else:rows.append(_group_route(network,a,b,route,None))
-            if all(row is not None for row in rows):
-                prior_result=replace(old_result,routes=tuple(rows),forward=(),group_lower=None)
-                U=prior_result.seconds
+        prior_result=warm_witness(network,previous,sources,views)
+        if prior_result is not None:U=prior_result.seconds
     for i,src in enumerate(sources):
         for a in src.roots:
             n=overlay.node(a);connector=('gps' if src.mode=='car' else 'walk',src.point,a.point,a.meters,None)
