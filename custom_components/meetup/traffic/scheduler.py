@@ -96,7 +96,7 @@ def revalidate_witness(network,sources,target,flags,traffic,session,client,snaps
 
 
 @traced('traffic_eval',lambda r:dict(lower=r.lower.seconds if r.lower else None,nominal=r.nominal.seconds if r.nominal else None,upper=r.upper.seconds if r.upper else None,observed_arcs=len(r.observations),reason=r.reason,incomplete=r.incomplete,requests=r.requests))
-def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cache_only=False,cancel=None,max_requests=inf,session=None,coverage=None,on_validated=None,optimization_remaining=None,open_index=None,incumbents=(),prove=True):
+def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cache_only=False,cancel=None,max_requests=inf,session=None,coverage=None,on_validated=None,optimization_remaining=None,open_index=None,incumbents=(),prove=True,initial_optimistic=None):
     if len(flags)!=len(sources):raise ValueError('traffic/source dimension')
     session=session or TrafficSession(client.begin());run=session.run
     remaining=optimization_remaining or (lambda:inf)
@@ -195,9 +195,14 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
     def result(reason,nominal):
         return TrafficResult(nominal,lower,upper,observations.copy(),checked,nominal is None and candidate is not None,reason,run.requests,island=island if candidate is None else None,optimistic_views=optimistic,candidate=candidate)
     # The initial physical optimum is the first acquisition witness, never a preview.
-    if static is not None and static.group_lower is None:memo['static']=static
-    elif 'static' not in memo:memo['static']=solve(network,sources,target,cost_views=tuple(None for _ in flags),cancel=cancel,coverage=coverage)
-    static=candidate=memo['static']
+    if initial_optimistic is not None:
+        candidate,initial_views=initial_optimistic
+        static=None
+        memo['optimistic']=(initial_views,None,inf,candidate)
+    else:
+        if static is not None and static.group_lower is None:memo['static']=static
+        elif 'static' not in memo:memo['static']=solve(network,sources,target,cost_views=tuple(None for _ in flags),cancel=cancel,coverage=coverage)
+        static=candidate=memo['static']
     if strategy!='vector':seen.update(arcs_of(candidate))
     refresh()
     first=True;published=None;requested=candidate
@@ -249,7 +254,9 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
             # A fixed Car park must belong to the optimistic parking domain.
             candidates=(candidate,) if strict else (candidate,best,*incumbents)
             best=min((r for r in (price(c,checked,overlay) for c in candidates) if r is not None),key=rank,default=None)
-            if best is None or best.seconds>candidate.seconds+1e-8:
+            if best is None or best.seconds>candidate.seconds+1e-8 and (cache_only or session.failure or run.requests>=max_requests or not needs(candidate)):
+                # A checked incumbent already supplies the estimate and upper
+                # bound. First acquire missing evidence on the better path.
                 kwargs={'parking_reference':candidate.parkings,'_overlay':overlay} if strict else {'incumbents':(best,)}
                 checked_best=route(checked,'checked',**kwargs)
                 if checked_best is not None and (best is None or rank(checked_best)<rank(best)):best=checked_best
