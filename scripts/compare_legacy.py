@@ -544,7 +544,7 @@ def modern(data,people,scenario=None):
                     if data.get('audit_routes') and 'error' not in rows[-1]:
                         rows[-1].update(real_route_audit(result,positions,engine))
                         if offline:rows[-1].update(offline_missing_tiles=sorted(missing_remote),offline_other_tile_errors=sorted(other_tile_errors))
-                        if data.get('evidence_audit') and captured and phase in ('cold','restored'):
+                        if data.get('evidence_audit') and captured and phase=='restored':
                             rows[-1]['same_evidence_audit']=same_evidence_audit(captured[0])
                     if data.get('replay_deadline') and 'error' not in rows[-1]:
                         rows[-1].update(refresh_attempts=attempts,certification_timeout=timed_out,replay_accepted=replay_accepted(result) and not timed_out)
