@@ -77,7 +77,13 @@ def compare_phase(pairs,phase,identical_product):
     majority=len(pairs)//2+1
     if sum(bool(b.get('certified') and not n.get('certified')) for b,n in zip(base,new))>=majority:reasons.append('lost_certificate')
     if sum(b.get('uncertainty_status')=='estimated' and n.get('uncertainty_status')!='estimated' for b,n in zip(base,new))>=majority:reasons.append('lost_optimal_uncertainty')
+    def work(rows):
+        phases=sorted({k for r in rows for k in r.get('phases',{})})
+        solvers=sorted({k for r in rows for k in r.get('solver_work',{})})
+        return dict(phases={k:statistics.median(r.get('phases',{}).get(k,0.) for r in rows) for k in phases},
+                    solver_work={k:[statistics.median(r.get('solver_work',{}).get(k,(0,0))[i] for r in rows) for i in range(2)] for k in solvers})
     return dict(**stats,base_quality=list(map(quality,base)),new_quality=list(map(quality,new)),
+                base_work=work(base),new_work=work(new),
                 failures=reasons,warnings=warnings,repeat=len(pairs),identical_product=identical_product)
 
 
