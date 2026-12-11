@@ -135,6 +135,17 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
     def same_costs(a,b):
         return all(x is y or x is not None and y is not None and x.costs==y.costs and x.pieces==y.pieces and (x.kind!='checked' or x.known==y.known and x.covered==y.covered) for x,y in zip(a,b))
     def rank(r):return r.seconds,sum(r.individual_seconds)
+    def exact_upper(r):
+        # The checked witness already proves the same upper price if
+        # every driven arc has identical finite nominal and upper rates.
+        # Zero-drive and non-stoppable arrivals still need explicit pricing.
+        for f,src,path in zip(flags,sources,r.routes):
+            if not f:continue
+            if not path.arcs or not network.car.arc_flags[path.arcs[-1]]&STOP:return False
+            for a in path.arcs:
+                o=observations.get(a)
+                if o is not None and (not o.known or o.nominal!=o.hi or any(n!=h for _,_,_,n,h in o.pieces)):return False
+        return True
     def route(costs,role,**kwargs):
         # Checked coverage can grow: a previous failure is not a proof.
         previous=memo.get(role)
@@ -275,13 +286,12 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
                 # Preserve the existing conservative interval certificate. A
                 # successfully checked but ambiguous speed need not be exact.
                 lv=optimistic if all(o.lo==o.nominal and all(l==n for _,_,l,n,_ in o.pieces) for o in observations.values()) else views('lower')
-                uv=views('upper')
                 if candidate is static and continuous_static or same_costs(lv,optimistic):
                     lower=candidate
                 elif prove:lower=route(lv,'lower')
                 if lower is not None and taxi and not continuous_static and _boarding_exceptions(network):
                     lower=continuous_relaxation(network,sources,target,lower,cost_views=lv,cancel=check,coverage=coverage) if prove else None
-                upper=price(best,uv,overlay)
+                upper=best if exact_upper(best) else price(best,views('upper'),overlay)
                 same_parking=not strict or lower is not None and lower.parked_nodes==candidate.parked_nodes and lower.parkings==candidate.parkings
                 if upper is not None and lower is not None and same_parking and -1e-8<=upper.seconds-lower.seconds<=tolerance+1e-8:
                     reason='local_within_tolerance';break
