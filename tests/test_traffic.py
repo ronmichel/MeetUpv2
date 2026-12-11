@@ -1895,3 +1895,23 @@ def test_checked_witness_is_revalidated_without_free_flow_fallback(monkeypatch,o
         assert out.nominal.seconds==pytest.approx(seconds)
         assert not out.incomplete and out.nominal_views[0].kind=='checked'
         assert out.lower is None and out.upper is None
+
+
+@pytest.mark.parametrize('observation,available',[(Observation('closed'),True),(Observation('unknown'),False)])
+def test_checked_car_can_wait_on_examined_closed_start(observation,available):
+    from custom_components.meetup.solver import reprice_witness
+    a,b=xy(0),xy(100)
+    net=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
+    sources=(src(net,a,'car'),src(net,b,'walking'))
+    static=solve(net,sources)
+    view=TrafficCostView(net.car,{0:observation},'checked')
+    assert view.cost(0)==inf
+    result=solve(net,sources,cost_views=(view,None))
+    if available:
+        assert result is not None and not result.routes[0].arcs
+        assert result.routes[0].seconds==0.
+        assert result.routes[1].seconds==pytest.approx(100/1.4)
+        assert reprice_witness(net,sources,None,result,(view,None)) is not None
+    else:
+        assert result is None
+    assert reprice_witness(net,sources,None,static,(view,None)) is None

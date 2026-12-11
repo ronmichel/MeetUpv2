@@ -414,7 +414,7 @@ def reprice_witness(network,sources,target,result,views,overlay=None):
                 else:seconds+=view.costs[a]*d/c.arc_len[a]
         if not isfinite(seconds):return None
         if route.arcs and not c.arc_flags[route.arcs[-1]]&STOP and not any(c.arc_flags[a]&STOP and isfinite(view.cost(a)) for a in c.turns(route.arcs[-1])):return None
-        if not route.arcs and (stops:=route_evidence(network,target,src,route)) and not any(c.arc_flags[a]&STOP and isfinite(view.cost(a)) for a in stops):return None
+        if not route.arcs and (stops:=route_evidence(network,target,src,route)) and not any(c.arc_flags[a]&STOP and (isfinite(view.cost(a)) or view.kind=='checked' and src.mode=='car' and view.complete((a,))) for a in stops):return None
         routes.append(replace(route,seconds=seconds))
     return replace(result,routes=tuple(routes),forward=(),group_lower=None)
 
@@ -694,6 +694,7 @@ def _simple_free_eligible(network,sources,views):
         if v is None or not v.enabled:continue
         # The verified graph may have wholly absent arcs. Any partially
         # closed/unknown arc is still handled by the general split solver.
+        if v.kind=='checked' and any(not isfinite(v.costs[a]) for a in v.known):return False
         if v.kind not in ('upper','checked') and any(not isfinite(t) for t in v.costs):return False
         if any(not isfinite(v.costs[a]) or any(not isfinite(rate) for _,_,rate in rows) for a,rows in v.pieces.items()):return False
     allowed=getattr(c,'_simple_free',None)
@@ -1011,7 +1012,13 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
         labels[i].add_line(key,Line(t if forward else t+cost,cost if forward else -cost,ref,p,q,length,forward,kind,arc))
 
     def stop(i,n,t,ref):
-        if not fixed and views[i] is not None and views[i].kind in ('upper','checked') and not any(overlay.stop(a) and isfinite(overlay.arc_cost(a,views[i])) for a in (*overlay.car_in(n),*overlay.car_out(n))):return
+        view=views[i]
+        if not fixed and view is not None and view.kind in ('upper','checked'):
+            # A Car already at a checked stop may remain there even if its
+            # road is closed. This never grants a ride on a closed arc.
+            at_start=view.kind=='checked' and sources[i].mode=='car' and ref.state==-1
+            if not any(overlay.stop(a) and (isfinite(overlay.arc_cost(a,view)) or at_start and view.complete((overlay.arc(a)[0],)))
+                       for a in (*overlay.car_in(n),*overlay.car_out(n))):return
         if sources[i].mode=='taxi':
             w=overlay.other('car',n)
             if w>=0:
