@@ -750,6 +750,7 @@ class _SearchRun:
         # Missing traffic coverage is not physical disconnection.
         if traffic.nominal is None and traffic.candidate is not None:
             self.traffic=traffic;self.result=None;self.views=traffic.nominal_views
+            self.failed_traffic=((e.key,*origin,frozenset(session.run.snapshot)),traffic)
             return
         if not self.blocked and self.car_recovery>0:
             for j,(src,f,i) in enumerate(zip(self.sources,self.enabled,self.mobile)):
@@ -1009,7 +1010,7 @@ class _SearchRun:
                     if self.result is None:
                         if self.restore_saved() or self.blocked:break
                         self.routes.clear();self.connected=False
-                        if self.traffic.candidate is not None:
+                        if self.traffic.candidate is not None and (self.traffic.reason not in ('no_tile_progress','unobserved_or_ambiguous_path') or self.traffic_only or not can_expand):
                             self.pending=True;break
                     if self.blocked:break
                     if self.result:
