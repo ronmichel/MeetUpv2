@@ -721,6 +721,17 @@ class _SearchRun:
 
     def _evaluate_traffic(self,ss,tt,base,prove,on_validated):
         e=self.engine
+        if not self.session.prefetched and not self.traffic_only and getattr(e.client,'strategy','vector')!='raster':
+            matcher=Matcher.shared(e.network,e.client)
+            for i,src,enabled in zip(self.mobile,ss,self.enabled):
+                acc=self.positions[i].accuracy
+                if not enabled or src.mode!='car' or src.position_assumption_uncertain or acc is None or not isfinite(acc) or acc<=0:continue
+                # A perturbed nearest snap can lie on any edge within twice
+                # the GPS displacement plus the original snap distance.
+                reach=max(a.meters for a in src.roots)+2*acc+.02
+                for edge,_,_,_ in e.network.car_index.radius(src.point,reach,self.timed_cancel):
+                    for arc in e.network.car.arcs(edge):
+                        self.session.preferred.update(matcher.tiles(arc));break
         incumbents=tuple(w.result for w in self.routes.values() if w.sources==ss and w.target==tt)
         return evaluate(e.network,ss,tt,self.enabled,e.client,static=base,tolerance=self.tolerance,session=self.session,
             cache_only=self.traffic_only,cancel=self.timed_cancel,coverage=self.coverage,open_index=e.open_index,incumbents=incumbents,
