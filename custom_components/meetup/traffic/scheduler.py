@@ -1,6 +1,6 @@
 """Shared lazy lower/nominal/upper witness scheduler for Car and Taxi."""
 from dataclasses import dataclass,field,replace
-from math import inf,isfinite
+from math import inf
 from time import monotonic
 from .matching import Evidence,Matcher,TrafficCostView,raster_candidate
 from ..overpass import FetchDeferred
