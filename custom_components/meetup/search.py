@@ -265,9 +265,9 @@ class SearchEngine:
         return tuple(changed),new_target
 
     @traced('static_routing',lambda row:route_summary(row[2]))
-    def _route_positions(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.,*,last_loaded=False,can_expand=False,allow_recovery=True,incumbent=None,query=None):
+    def _route_positions(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.,*,last_loaded=False,can_expand=False,allow_recovery=True,incumbent=None):
         key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous,self.near_groups,tolerance,last_loaded,can_expand,allow_recovery,self.network.max_speed_mps)
-        if query is None and self.static_memo and self.static_memo[0]==key:
+        if self.static_memo and self.static_memo[0]==key:
             event('static_cache_hit');return self.static_memo[1]
         sources=[]
         for j,i in enumerate(mobile):
@@ -305,15 +305,14 @@ class SearchEngine:
             target=self.target_memo[1]
             if active():event('snap_target',slot=anchor,**snap_summary(target))
         solve_key=(sources,target,tolerance,self.network.max_speed_mps)
-        if query is None and self.static_memo and self.static_memo[3]==solve_key:
+        if self.static_memo and self.static_memo[3]==solve_key:
             self.static_memo=(key,self.static_memo[1],None,solve_key,None)
             event('static_cache_hit');return self.static_memo[1]
         row,diagnosis=self._route_model(sources,target,coverage,cancel,radius,positions=tuple(positions[i] for i in mobile),
             recovery=recovery,target_recovery=target_recovery,previous=previous,tolerance=tolerance,
-            can_expand=can_expand,allow_recovery=allow_recovery,incumbent=incumbent,local=True,query=query)
+            can_expand=can_expand,allow_recovery=allow_recovery,incumbent=incumbent,local=True)
         island,failed,tried=diagnosis
-        if query is None or row[2] is None:
-            self.static_memo=(key,row,island,solve_key if row[:2]==(sources,target) and row[2] is not None else None,(failed,tried,coverage.keys,radius))
+        self.static_memo=(key,row,island,solve_key if row[:2]==(sources,target) and row[2] is not None else None,(failed,tried,coverage.keys,radius))
         return row
 
     def _entry_domains(self,sources,target,views,failed,seed_point,cancel):
@@ -372,9 +371,7 @@ class SearchEngine:
                 island=self._isolated_walk(sources,target,coverage,cancel,radius);failed.clear()
             if island is None and not after_failure:
                 if query is not None:result,cost_views,island=query(sources,target,cost_views)
-                # A feasible traffic route also proves physical connectivity.
-                # Only a failed local traffic attempt needs the static diagnosis.
-                if query is None or local and result is None and cost_views is None:
+                if query is None:
                     result=solve(self.network,sources,target,cost_views=cost_views,cancel=cancel,coverage=coverage,
                         group_tolerance=tolerance,proof_index=self.open_index if cost_views is None else None,
                         _failed_car=failed if target or any(s.mode=='car' for s in sources) else None,
@@ -901,13 +898,8 @@ class _SearchRun:
         self.retained=False;self.traffic_missing=False;self.fallback_snap=False
         self.failed_traffic=None;self.traffic_expansions=0;self.force_recovery=False
         if self.session and self.on_progress is not None:self.session.on_evidence=self.refresh
-        # Strict fixed Car parking still needs the free-flow walking reference.
-        def query(ss,tt,views):
-            tr=self._evaluate_traffic(ss,tt,None,False,lambda tr:self.checkpoint(tr,ss,tt,()))
-            if tr.nominal is not None:self.traffic=tr;self.views=tr.nominal_views
-            else:self.failed_traffic=((e.key,ss,tt,frozenset(self.session.run.snapshot)),tr)
-            return tr.nominal,None,None
-        direct=query if self.session and (self.anchor is None or 'car' not in modes) else None
+        # Traffic acquisition starts from an exact free-flow witness.
+        static_tolerance=0. if self.session else self.tolerance
         while True:
             try:
                 cancel()
@@ -922,7 +914,7 @@ class _SearchRun:
                 self.traffic=None;self.views=None;self.recovered_traffic=()
                 memory_ok=len(e.records)<self.connection_tiles and sum(len(r.elements) for r in e.records.values())<self.connection_elements
                 can_expand=not self.force_recovery and not self.blocked and self.max_extensions>0 and memory_ok and any(self.coverage.area+tile_area(k)<=self.connection_area+1e-8 for k in self.coverage.frontier())
-                try:self.sources,self.target,self.result=e._route_positions(self.positions,self.mobile,self.anchor,self.radius,self.car_recovery,self.target_recovery,self.coverage,cancel,self.previous,self.tolerance,last_loaded=self.fallback_snap,can_expand=can_expand,allow_recovery=not self.blocked,incumbent=prior,query=direct)
+                try:self.sources,self.target,self.result=e._route_positions(self.positions,self.mobile,self.anchor,self.radius,self.car_recovery,self.target_recovery,self.coverage,cancel,self.previous,static_tolerance,last_loaded=self.fallback_snap,can_expand=can_expand,allow_recovery=not self.blocked,incumbent=prior)
                 except SnapError as exc:self.result=None;snap_failed=True;failed_slot=getattr(exc,'slot',None);failed_radius=getattr(exc,'radius',None);snap_reason=str(exc);self.reason=_prefer(self.reason,snap_reason)
                 if self.blocked and self.result is None:break
                 if self.result is not None:self.retained=False
@@ -976,7 +968,7 @@ class _SearchRun:
                 if terminal and deferred:
                     self.force_recovery=True;continue
                 if terminal and snap_failed and not self.connected:
-                    try:self.sources,self.target,self.result=e._route_positions(self.positions,self.mobile,self.anchor,self.radius,self.car_recovery,self.target_recovery,self.coverage,cancel,self.previous,self.tolerance,last_loaded=True)
+                    try:self.sources,self.target,self.result=e._route_positions(self.positions,self.mobile,self.anchor,self.radius,self.car_recovery,self.target_recovery,self.coverage,cancel,self.previous,static_tolerance,last_loaded=True)
                     except SnapError:pass
                     if not self.accept_fallback() and self.sources and not self.fallback_snap and budget and memory_ok and monotonic()<deadline:
                         # A distant loaded snap can require a corridor beyond the exhausted local snap frontier.

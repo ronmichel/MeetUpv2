@@ -478,7 +478,7 @@ def test_traffic_quota_keeps_followup_after_map_exhaustion(tmp_path,monkeypatch)
 
 
 @pytest.mark.parametrize('mode',['car','taxi'])
-def test_connected_traffic_model_does_not_run_static_solve(tmp_path,monkeypatch,mode):
+def test_connected_traffic_model_starts_with_exact_static_solve(tmp_path,monkeypatch,mode):
     import time
     from custom_components.meetup import search
     from custom_components.meetup.tile_grid import point_tile,tile_bbox,destination
@@ -491,12 +491,21 @@ def test_connected_traffic_model_does_not_run_static_solve(tmp_path,monkeypatch,
     engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path),FakeClient())
     engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{'maxspeed':'36'})])),time.time(),'test')
     original=search.solve
-    def no_static(*args,**kwargs):
-        assert kwargs.get('cost_views') is not None,'redundant static solve'
+    static_calls=[]
+    def counted(*args,**kwargs):
+        if kwargs.get('cost_views') is None:
+            assert kwargs.get('group_tolerance',0.)==0.
+            static_calls.append(1)
         return original(*args,**kwargs)
-    monkeypatch.setattr(search,'solve',no_static)
+    monkeypatch.setattr(search,'solve',counted)
+    fetch=engine.client.fetch
+    def checked_fetch(*args,**kwargs):
+        assert static_calls==[1]
+        return fetch(*args,**kwargs)
+    monkeypatch.setattr(engine.client,'fetch',checked_fetch)
     out=engine.calculate((Position(a,mode,1.4,0.),Position(b,mode,1.4,0.)),(True,True),radius=10.,max_extensions=0)
     assert out['route_available'] and out['travel_seconds']==pytest.approx(25.,abs=.1)
+    assert static_calls==[1]
 
 
 @pytest.mark.parametrize('closed',[False,True])
@@ -525,7 +534,7 @@ def test_incomplete_faster_route_beats_complete_detour(tmp_path,monkeypatch,clos
 
 
 @pytest.mark.parametrize('interrupted',[False,True])
-def test_first_nominal_witness_survives_initial_fetch_without_starting_optimization(tmp_path,monkeypatch,interrupted):
+def test_initial_traffic_fetch_precedes_preview_and_optimization(tmp_path,monkeypatch,interrupted):
     import time
     from custom_components.meetup import search
     from custom_components.meetup.tile_grid import point_tile,tile_bbox,destination
@@ -542,16 +551,18 @@ def test_first_nominal_witness_survives_initial_fetch_without_starting_optimizat
     monkeypatch.setattr(search._SearchRun,'checkpoint',checked)
     class Client(FakeClient):
         def fetch(self,*args,**kwargs):
-            assert checkpoints[0]==(0,float('inf'),280.)
+            assert not checkpoints
             clock[0]=160.
             if interrupted:raise search._SearchTimeout()
             return super().fetch(*args,**kwargs)
     engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path),Client())
     engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{'maxspeed':'36'})])),time.time(),'test')
     out=engine.calculate((Position(a,'taxi',1.4,0.),Position(b,'stationary',1.4,0.)),(True,False),radius=10.,max_extensions=0)
-    assert out['route_available']
-    if interrupted:assert out['traffic_data_incomplete'] and not out['within_tolerance']
-    else:assert any(count and deadline==205. for count,deadline,_ in checkpoints)
+    if interrupted:
+        assert not out['route_available'] and not checkpoints
+    else:
+        assert out['route_available']
+        assert any(count and deadline==205. for count,deadline,_ in checkpoints)
 
 
 @pytest.mark.parametrize('outside_ok',[False,True])
