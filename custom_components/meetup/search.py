@@ -712,7 +712,7 @@ class _SearchRun:
             if r is not None:e.records[k]=r
         e.activate(self.timed_cancel,profile=self.profile,max_speed_mps=self.car_cap)
 
-    def _traffic_model(self,baseline,terminal,candidates):
+    def _traffic_model(self,baseline,terminal,candidates,*,prove=True):
         e=self.engine;cancel=self.timed_cancel;origin=self.sources,self.target;session=self.session
         key=(e.key,*origin,frozenset(session.run.snapshot))
         def slots(ss):return tuple(i for i,src,old,f in zip(self.mobile,ss,origin[0],self.enabled) if f and src!=old)
@@ -723,7 +723,7 @@ class _SearchRun:
             return evaluate(e.network,ss,tt,self.enabled,e.client,static=base,tolerance=self.tolerance,session=session,
                 cache_only=self.traffic_only,cancel=cancel,coverage=self.coverage,open_index=e.open_index,incumbent=incumbent,
                 on_validated=lambda tr:self.checkpoint(tr,ss,tt,slots(ss)) if usable(tr,ss) else None,
-                optimization_remaining=lambda:self.expansion_deadline-monotonic())
+                optimization_remaining=lambda:self.expansion_deadline-monotonic(),prove=prove)
         traffic=self.failed_traffic[1] if self.failed_traffic and self.failed_traffic[0]==key else evaluate_model(*origin,baseline)
         initial=traffic;snapshot=frozenset(session.run.snapshot);entries={}
         if not self.blocked and self.car_recovery>0:
@@ -964,14 +964,18 @@ class _SearchRun:
                         self.fallback_snap=True;self.reason=None;continue
                 if terminal and self.result is None and self.sources and not self.connected:self.recover_last()
                 if self.session is not None and self.result and (not mandatory or terminal or not self.routes or self.traffic_missing):
-                    self._traffic_model(self.result,terminal,candidates)
+                    baseline=self.result
+                    for prove in (self.target is not None,True):
+                        self._traffic_model(baseline,terminal,candidates,prove=prove)
+                        if self.result is None or self.blocked:break
+                        self.checkpoint(self.traffic,self.sources,self.target,self.recovered_traffic)
+                        self.update_domains()
+                        certified,outside_ok,mandatory=self._certify_traffic(candidates,mandatory)
+                        if prove or certified or not outside_ok or mandatory or not self._proof_usable() or self.traffic.incomplete or self.traffic.reason in TRAFFIC_ERRORS or self.traffic.reason=='time_limit':break
                     if self.result is None:
                         if self.restore_saved() or self.blocked:break
                         self.routes.clear();self.connected=False
-                    if self.result:self.checkpoint(self.traffic,self.sources,self.target,self.recovered_traffic)
                     if self.blocked:break
-                    self.update_domains()
-                    certified,outside_ok,mandatory=self._certify_traffic(candidates,mandatory)
                     if self.result:
                         if certified and self.traffic.reason not in TRAFFIC_ERRORS and self.traffic.reason!='time_limit' and self._proof_usable():mark_route(self.result,optimal=True,tiles=len(e.records))
                         self.traffic_missing=False;self.traffic_expansions=0;self.failed_traffic=None;self.remember_current()

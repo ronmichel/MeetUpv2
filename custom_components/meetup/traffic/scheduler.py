@@ -4,7 +4,7 @@ from math import inf,isfinite
 from time import monotonic
 from .matching import Evidence,Matcher,TrafficCostView,raster_candidate
 from ..overpass import FetchDeferred
-from ..solver import solve,continuous_relaxation,make_overlay,route_evidence,reprice_witness,moved_witness
+from ..solver import solve,continuous_relaxation,make_overlay,route_evidence,reprice_witness,moved_witness,_boarding_exceptions
 from ..csr_graph import ROADS,STOP
 from ..flightlog import active,record,traced
 
@@ -91,7 +91,7 @@ def revalidate_witness(network,sources,target,flags,traffic,session,client,snaps
 
 
 @traced('traffic_eval',lambda r:dict(lower=r.lower.seconds if r.lower else None,nominal=r.nominal.seconds if r.nominal else None,upper=r.upper.seconds if r.upper else None,observed_arcs=len(r.observations),reason=r.reason,incomplete=r.incomplete,requests=r.requests))
-def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cache_only=False,cancel=None,max_requests=20,session=None,coverage=None,on_validated=None,optimization_remaining=None,open_index=None,incumbent=None):
+def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cache_only=False,cancel=None,max_requests=20,session=None,coverage=None,on_validated=None,optimization_remaining=None,open_index=None,incumbent=None,prove=True):
     if len(flags)!=len(sources):raise ValueError('traffic/source dimension')
     session=session or TrafficSession(client.begin());run=session.run
     fetch_seconds=0.
@@ -147,6 +147,15 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
         if (strict_fixed or v.kind!='upper') and v.has_closures:return False
         return all(v.costs[a]==network.car.arc_base_time[a] and
                    all(rate==v.costs[a] for _,_,rate in v.pieces.get(a,())) for a in static_arcs)
+    def priced_upper(nom,lo,uv):
+        # A known route to the same legal stop is a pessimistic witness.
+        # Do not replace an exact upper solve if the price may prevent a certificate.
+        if nom.group_lower is not None or any(f and (not r.arcs or not network.car.arc_flags[r.arcs[-1]]&STOP or not v.complete(r.arcs)) for f,v,r in zip(flags,uv,nom.routes)):return None
+        limit=nom.seconds+(0. if prove else tolerance)
+        if lo is not None and not any(s.mode=='taxi' for s in sources):
+            limit=max(limit,(lo.group_lower if lo.group_lower is not None else lo.seconds)+tolerance)
+        priced=reprice_witness(network,sources,target,nom,uv)
+        return priced if priced is not None and priced.seconds<=limit+1e-8 else None
     # A new refresh pins fresh tile payloads. Reuse an exact solve only
     # after rematching its entire previously observed arc set.
     memo_key=(tuple(sources),target,tuple(flags),tolerance,matcher.strategy,matcher.zoom)
@@ -239,7 +248,7 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
         if nom is None and (same or not can_fetch()):return None,None,None,nv
         up=None
         try:
-            if lo is None and not monotone:lo=route(lv,role='lower')
+            if lo is None and not monotone and (prove or can_fetch()):lo=route(lv,role='lower')
             if can_fetch() and lo is not None:
                 pending_fetch=needs(lo)
                 if pending_fetch:return lo,nom,None,nv
@@ -250,13 +259,17 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
                 # unknown in the pessimistic view. Verify that same destination.
                 reference=tuple(replace(p,nodes=(n,)) if p is not None else None for p,n in zip(nom.parkings,nom.parked_nodes))
                 verified=reference and verified_route(network,nom,nv,uv) and all(not f or s.mode!='car' or r.arcs for f,s,r in zip(flags,sources,nom.routes))
-                up=replace(nom,parkings=reference,forward=()) if verified else route(uv,parking_reference=reference) if reference else None
+                if verified:up=replace(nom,parkings=reference,forward=())
+                elif reference and (priced:=priced_upper(nom,lo,uv)) is not None:up=replace(priced,parkings=reference)
+                elif reference and prove:up=route(uv,parking_reference=reference)
             else:
                 # A fully verified nominal optimum is also an upper optimum if
                 # every used arc has identical pessimistic cost.
                 if not zero_stop(nom) and (verified_route(network,nom,nv,uv) or same_costs(nv,uv)):up=nom
                 elif lo is not None and same_costs(lv,uv) and not zero_stop(lo):up=lo
                 elif static_usable(uv):up=static
+                elif (priced:=priced_upper(nom,lo,uv)) is not None:up=priced
+                elif not prove:up=None
                 elif target is None:
                     # A verified route beyond nominal optimum + tolerance cannot
                     # close the gap: the optimistic optimum is <= nominal.
@@ -264,6 +277,9 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
                     # certificate of global unreachability.
                     up=route(uv,max_seconds=nom.seconds+tolerance,group_tolerance=tolerance)
                 else:up=route(uv,group_tolerance=tolerance)
+            if not prove:
+                return lo if not any(s.mode=='taxi' for s in sources) or not _boarding_exceptions(network) else None,nom,up,nv
+            if up is None and not can_fetch() and any(s.mode=='taxi' for s in sources) and _boarding_exceptions(network):return None,nom,None,nv
             # A proof-only route is an optimistic traffic witness (and may
             # request evidence), but must never become nominal or upper.
             if lo is None and monotone and up is not None and up.seconds<=static.seconds+tolerance+1e-8 and (not strict_fixed or nom.parked_nodes==static.parked_nodes and nom.parkings==static.parkings):
@@ -317,7 +333,7 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
         if active():record('traffic_iteration',observed_arcs=len(observations),lower=lower.seconds if lower else None,nominal=nominal.seconds if nominal else None,upper=upper.seconds if upper else None,requests=run.requests)
         if reason=='time_limit':break
         if not pending_fetch:
-            if lower is None:reason=session.failure or ('traffic_no_route' if nominal is None else 'optimality_unproven');break
+            if lower is None and not needs(nominal,upper):reason=session.failure or ('traffic_no_route' if nominal is None else 'optimality_unproven');break
             new_arcs={a for a in arcs_of(lower,nominal) if observations.get(a) is None} if strategy!='vector' else ()
             if new_arcs:observe(new_arcs);continue
             if upper is not None and upper.seconds-lower.seconds<=tolerance+1e-8:reason='local_within_tolerance';break
@@ -330,6 +346,8 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
         elif session.failure and not can_fetch():reason=session.failure;break
     if reason in ('optimality_unproven','unobserved_or_ambiguous_path','traffic_no_route') and session.tile_failures.intersection(needs(lower,nominal or static,upper,failed=True)):
         reason='no_tile_progress'
+    # A finite Taxi lower is not a continuous proof if acquisition stopped early.
+    if not prove and any(s.mode=='taxi' for s in sources) and _boarding_exceptions(network) and 'complete' not in witnesses:lower=None
     # Mandatory nominal validation always uses the current pinned evidence.
     if cancel:cancel()
     incomplete=bool(nominal and any(f and not view.complete(evidence(src,r)) for f,src,view,r in zip(flags,sources,nominal_views,nominal.routes)))

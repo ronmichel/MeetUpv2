@@ -204,10 +204,11 @@ def test_proof_without_traffic_lower_keeps_geographic_frontier(monkeypatch):
     sources=(src(network,a,'walking'),src(network,b,'walking'))
     coverage=Coverage(frozenset((key,)));index=bounds.OpenIndex.build(network,coverage)
     result=solve(network,sources)
-    def forbidden(*args,**kwargs):raise AssertionError('unnecessary graph proof')
-    monkeypatch.setattr(bounds,'open_interior_lower',forbidden);monkeypatch.setattr(bounds,'closed_walk_lower',forbidden)
-    data=bounds.proof(network,index,sources,None,result,coverage,(10.,10.),10.,continuous=False)
-    assert data['snap_covered'] and data['frontier_scores'] and not data['graph_outside_complete']
+    reference=bounds.proof(network,index,sources,None,result,coverage,(10.,10.),0.)
+    data=bounds.proof(network,index,sources,None,result,coverage,(10.,10.),0.,continuous=False)
+    assert data['snap_covered'] and data['frontier_scores'] and data['graph_outside_complete']
+    assert data['outside_lower_seconds']==reference['outside_lower_seconds']
+    assert data['continuous_loaded_lower_seconds'] is None
 
 
 def test_component_rejection_matches_solver_on_random_mixed_graphs():

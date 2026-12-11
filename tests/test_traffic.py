@@ -1669,3 +1669,37 @@ def test_traffic_moved_witness_is_repriced(close):
     actual=solve(n,moved,cost_views=views,reuse=False,incumbents=(witness,))
     assert (actual is None)==(reference is None)
     if reference is not None:assert actual.seconds==pytest.approx(reference.seconds,abs=1e-6)
+
+
+@pytest.mark.parametrize('budget,error,reason',[(0,None,'refresh_limit'),(20,'no_tile_progress','no_tile_progress')])
+def test_nominal_only_skips_upper_and_continuous_but_reports_missing_evidence(monkeypatch,budget,error,reason):
+    from custom_components.meetup.traffic import scheduler
+    a,b=xy(0),xy(1000)
+    n=compile_network(osm([a,b],[((1,2),{'maxspeed':'36'})]))
+    sources=(src(n,a,'taxi',1.),src(n,b,'taxi',1.))
+    original=scheduler.solve
+    def counted(*args,**kwargs):
+        assert not any(v is not None and v.kind=='upper' for v in kwargs.get('cost_views',()))
+        return original(*args,**kwargs)
+    def forbidden(*args,**kwargs):raise AssertionError('unnecessary continuous solve')
+    monkeypatch.setattr(scheduler,'solve',counted);monkeypatch.setattr(scheduler,'continuous_relaxation',forbidden)
+    r=evaluate(n,sources,None,(True,True),FakeClient(error=error),prove=False,max_requests=budget)
+    assert r.nominal and r.incomplete and r.upper is None and r.reason==reason
+
+
+def test_reprice_upper_when_noncritical_participant_changes_cost(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    a,b=xy(0),xy(1000)
+    n=compile_network(osm([a,b],[((1,2),{'maxspeed':'36'})]))
+    sources=(src(n,a,'taxi'),src(n,a,'walking'))
+    goal=prepare_target(n,ConnectorGuard(n),b,1.,taxi=True)
+    mock_observations(monkeypatch,lambda *args:Observation('ambiguous',1.,1.,1.1))
+    original=scheduler.solve
+    def counted(*args,**kw):
+        assert not any(v is not None and v.kind=='upper' for v in kw.get('cost_views',()))
+        return original(*args,**kw)
+    monkeypatch.setattr(scheduler,'solve',counted)
+    r=evaluate(n,sources,goal,(True,False),FakeClient(),cache_only=True,tolerance=.01)
+    assert r.nominal and r.upper and r.lower and r.nominal.routes[0].arcs
+    assert r.upper.routes[0].seconds>r.nominal.routes[0].seconds
+    assert r.upper.seconds==pytest.approx(r.nominal.seconds,abs=1e-6)
