@@ -384,7 +384,7 @@ class SearchEngine:
                 for i,(before,after) in enumerate(zip(origin[0],sources)):
                     if before!=after:tried[i].update(a.edge for a in after.roots)
                 sources,target=origin;entry_trial=False;island=None
-            after_failure=False;known=None
+            after_failure=False
             visited.add((sources,target))
             if allow_recovery and entry_pending:
                 changed,new_target=self._advance_slots(sources,target,'entry',coverage,cancel,radius,failed,None,tried,previous=previous,entries=entries)

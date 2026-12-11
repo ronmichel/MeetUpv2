@@ -157,7 +157,11 @@ def test_dense_traffic_field_repairs_increases_decreases_and_root_costs(seed):
         view=TrafficCostView(n.car,{a:Observation('vector',1.,1.,1.,((.13,.91,r,r,r),)) for a in changes
                                   if (r:=rng.choice((1.,1.5,2.,4.)))!=1.})
         cached=_simple_free(n,sources,(view,)*3,None,None,True)
-        scratch=[];fresh=_simple_free(n,sources,(view,)*3,None,None,True,field_cache=scratch)
+        warm=n._free_fields;n._free_fields=[]
+        try:
+            fresh=_simple_free(n,sources,(view,)*3,None,None,True)
+            scratch=n._free_fields
+        finally:n._free_fields=warm
         reference=solve(n,sources,cost_views=(view,)*3,geometric=False,use_grid=False,reuse=False)
         assert cached and fresh and reference
         assert cached.seconds==pytest.approx(fresh.seconds,abs=1e-6)

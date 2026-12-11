@@ -121,7 +121,7 @@ def test_strict_car_target_field_does_not_visit_remote_walk_network():
     o=make_overlay(n,[s],t,[None])
     field=TargetSnap(o,t)
     assert field.select(s).nodes
-    assert field.settled<10
+    assert len(field.done)<10
     assert solve(n,[s],t).seconds==pytest.approx(fixed_car_batch(n,[s],t)[0])
 
 

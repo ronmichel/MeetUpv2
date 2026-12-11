@@ -86,9 +86,6 @@ class TargetSnap:
             n=overlay.node(a)
             if a.meters<self.direct.get(n,inf):self.direct[n]=a.meters
 
-    @property
-    def settled(self):return len(self.done)
-
     def advance(self):
         while self.heap:
             if self.cancel and len(self.done)%128==0:self.cancel()
@@ -264,7 +261,7 @@ def walking_field(network,target,cancel=None):
     field=next((x for x in fields if x.target==target),None)
     if field is None:
         field=TargetSnap(TransferOverlay(network,target.attachments,cancel=cancel),target,cancel)
-    if field in fields:fields.remove(field)
+    else:fields.remove(field)
     fields.append(field)
     capacity=max(1,min(9,240000//max(1,len(network.walk.osm_id))))
     del fields[:-capacity];network._walking_target_fields=fields
