@@ -1725,3 +1725,27 @@ def test_nominal_reprices_all_saved_bounds_when_shortest_is_closed(monkeypatch):
     result=evaluate(n,sources,None,(True,True),FakeClient(),cache_only=True,prove=False,incumbents=(fast,backup))
     assert len(calls)==1 and fast in calls[0] and backup in calls[0]
     assert result.nominal and result.nominal.seconds==pytest.approx(backup.seconds,abs=1e-6)
+
+
+@pytest.mark.parametrize('mode',['car','taxi'])
+def test_nominal_optimum_reused_after_coverage_increases_off_route(monkeypatch,mode):
+    from custom_components.meetup.traffic import scheduler
+    from custom_components.meetup.traffic.matching import Evidence
+    a,b,c,d=xy(0),xy(100),xy(0,100),xy(100,100)
+    net=compile_network(osm([a,b,c,d],[((1,2),{'maxspeed':'36'}),((1,3,4,2),{'maxspeed':'36'})]))
+    starts=tuple(src(net,p,mode) for p in (a,b))
+    client=FakeClient();original=scheduler.solve;calls=[]
+    def bulk(self,run,cancel=None):
+        obs=Evidence();obs.covered=bytes([bool(run.snapshot)])*len(net.car.arc_edge)
+        if run.snapshot:
+            for i in range(len(net.car.arc_edge)):
+                if net.car.edge_way[net.car.arc_edge[i]]==101:obs[i]=Observation('vector',2.,2.,2.)
+        return obs
+    monkeypatch.setattr(Matcher,'bulk',bulk)
+    def counted(*args,**kwargs):
+        calls.append(kwargs['cost_views'][0].kind);return original(*args,**kwargs)
+    monkeypatch.setattr(scheduler,'solve',counted)
+    out=evaluate(net,starts,None,(True,True),client,prove=False)
+    assert client.run.snapshot and out.nominal and not out.incomplete
+    assert calls.count('nominal')==1
+    assert out.nominal.seconds==pytest.approx(original(net,starts).seconds)

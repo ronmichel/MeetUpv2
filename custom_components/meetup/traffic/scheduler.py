@@ -181,12 +181,13 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
                     role=='nominal' and result.seconds-result.group_lower<=kwargs.get('group_tolerance',0.)+1e-8)
             if valid:
                 if same:return result
-                if reference is None and not strict_fixed and all(a is None or a.covered==b.covered for a,b in zip(old,costs)):
+                if reference is None and not strict_fixed and (role!='upper' or all(a is None or a.covered==b.covered for a,b in zip(old,costs))):
                     for a,b,r in zip(old,costs,result.routes if result else (None,)*len(costs)):
                         if a is None:continue
                         changed={k for k in a.states.keys()|b.states.keys() if a.costs[k]!=b.costs[k] or a.pieces.get(k)!=b.pieces.get(k)}
                         if any(b.costs[k]<a.costs[k] or a.pieces.get(k)!=b.pieces.get(k) or r is not None and (not isfinite(b.costs[k]) or k in r.arcs) for k in changed):break
-                    else:return result
+                    else:
+                        witnesses[role]=(costs,result,limit,reference);return result
         # A legal nominal route is mandatory; only additional proof work
         # may be interrupted by the refresh budget.
         if role=='nominal' and active():record('nominal_resolve_reason',reason='cost_or_domain_changed' if prior else 'initial_nominal',strict_fixed=strict_fixed)
