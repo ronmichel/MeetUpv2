@@ -473,8 +473,6 @@ def test_walk_horizon_seals_open_component_and_bounds_other_first_exit():
     p=[xy(0),xy(100),xy(1000)]
     n=compile_network(osm(p,[((1,2,3),{})]))
     starts=(src(n,p[0],'walking',1.),src(n,p[2],'car',1.))
-    keys=frozenset(point_tile(x) for x in p)
-    coverage=Coverage(frozenset((y+i,x+j) for y,x in keys for i in (-1,0,1) for j in (-1,0,1)))
     index=OpenIndex((n.walk.osm_id.index(3),),(n.car.osm_id.index(3),))
     domains=[]
     closed_walk_lower(n,index,starts,(0.,0.),horizon=200./starts[0].walking_mps,domains=domains)
