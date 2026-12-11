@@ -242,10 +242,10 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
             repriced=price(static,optimistic,overlay) if static is not None and static.group_lower is None else None
             unchanged=repriced is not None and all(abs(a-b)<=1e-8 for a,b in zip(repriced.individual_seconds,static.individual_seconds))
             if island is not None:candidate=None
-            elif unchanged and strict and (same:=unchanged_parking(repriced,overlay,optimistic)) is not None:
-                candidate=same
             elif unchanged and ov is not None and (continuous_static or not ov.pieces and not ov.has_closures):
                 candidate=static
+            elif unchanged and strict and (same:=unchanged_parking(repriced,overlay,optimistic)) is not None:
+                candidate=same
             else:
                 candidate=route(optimistic,'optimistic',incumbents=(() if strict else (candidate,best,*incumbents)),**({'_overlay':overlay} if strict else {}))
             # No valid optimistic connection: only now may recovery inspect closures.
