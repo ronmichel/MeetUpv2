@@ -101,6 +101,10 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
     remaining=optimization_remaining or (lambda:inf)
     matcher=Matcher.shared(network,client);strategy=matcher.strategy
     strict=target is not None and not target.meeting_only and any(s.mode=='car' for s in sources)
+    taxi=any(s.mode=='taxi' for s in sources)
+    # With uniform free-flow costs, arbitrary on-edge transfers have an
+    # endpoint optimum except for the proof-only boarding limits.
+    continuous_static=not strict and (not taxi or not _boarding_exceptions(network))
     key=(tuple(sources),target,tuple(flags),matcher.strategy,matcher.zoom,coverage)
     oldkey,memo=getattr(network,'_checked_traffic_memo',(None,{}))
     if oldkey!=key:memo={};network._checked_traffic_memo=(key,memo)
@@ -192,18 +196,19 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
             # following solve is interrupted. Fixed parking must be reselected.
             lower=upper=None
             previous_best=best;best=None
-            overlay=make_overlay(network,sources,target,(*optimistic,*checked),cancel=cancel) if strict or any(s.mode=='taxi' for s in sources) else None
+            overlay=make_overlay(network,sources,target,(*optimistic,*checked),cancel=cancel) if strict or taxi else None
             best=price(previous_best,checked,overlay) if not strict else None
             ov=next((v for v in optimistic if v is not None),None)
             if target is None and open_index is not None and ov is not None and ov.has_closures:
                 o=make_overlay(network,sources,target,optimistic,cancel=check)
                 island=o.isolated(sources,optimistic,open_index,cancel=check)
             else:island=None
-            # A feasible free-flow optimum with unchanged cost remains optimal if
-            # no new transfer cuts/parking domains have been introduced.
+            # Traffic cannot improve the continuous free-flow optimum. New
+            # interval cuts or closures elsewhere do not invalidate that bound.
+            # Strict parking and exceptional boarding still require the old guard.
             repriced=price(static,optimistic,overlay) if static is not None and static.group_lower is None else None
             if island is not None:candidate=None
-            elif repriced is not None and all(abs(a-b)<=1e-8 for a,b in zip(repriced.individual_seconds,static.individual_seconds)) and ov is not None and not ov.pieces and not ov.has_closures:
+            elif repriced is not None and all(abs(a-b)<=1e-8 for a,b in zip(repriced.individual_seconds,static.individual_seconds)) and ov is not None and (continuous_static or not ov.pieces and not ov.has_closures):
                 candidate=static
             else:
                 candidate=route(optimistic,'optimistic',incumbents=(() if strict else (candidate,best,*incumbents)),**({'_overlay':overlay} if strict else {}))
@@ -233,10 +238,10 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
                 # successfully checked but ambiguous speed need not be exact.
                 lv=optimistic if all(o.lo==o.nominal and all(l==n for _,_,l,n,_ in o.pieces) for o in observations.values()) else views('lower')
                 uv=views('upper')
-                if same_costs(lv,optimistic):
+                if candidate is static and continuous_static or same_costs(lv,optimistic):
                     lower=candidate
                 elif prove:lower=route(lv,'lower')
-                if lower is not None and any(s.mode=='taxi' for s in sources) and _boarding_exceptions(network):
+                if lower is not None and taxi and not continuous_static and _boarding_exceptions(network):
                     lower=continuous_relaxation(network,sources,target,lower,cost_views=lv,cancel=check,coverage=coverage) if prove else None
                 upper=price(best,uv,overlay)
                 same_parking=not strict or lower is not None and lower.parked_nodes==candidate.parked_nodes and lower.parkings==candidate.parkings
