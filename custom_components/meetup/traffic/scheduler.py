@@ -204,7 +204,7 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
         if callback:callback()
         overlay=None
         if role=='nominal' and target is None and open_index is not None and any(v is not None and v.has_closures for v in costs):
-            overlay=make_overlay(network,sources,target,costs)
+            overlay=make_overlay(network,sources,target,costs,cancel=callback)
             island=overlay.isolated(sources,costs,open_index,cancel=callback)
             if island is not None:
                 if active():record('isolated_component',slot=island[0],size=len(island[1]),sealed=True)

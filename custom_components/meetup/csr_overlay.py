@@ -6,25 +6,32 @@ from .tile_grid import interpolate
 
 
 class TransferOverlay:
-    def __init__(self,network,attachments=(),pieces=None):
+    def __init__(self,network,attachments=(),pieces=None,*,cancel=None):
+        if cancel:cancel()
         self.network=network
         w,c=network.walk,network.car
         cuts={'walk':defaultdict(set),'car':defaultdict(set)}
-        for a in attachments:cuts[a.graph][a.edge].add(a.fraction)
-        for a,intervals in (pieces or {}).items():
+        for i,a in enumerate(attachments):
+            if cancel and i and i%128==0:cancel()
+            cuts[a.graph][a.edge].add(a.fraction)
+        for i,(a,intervals) in enumerate((pieces or {}).items()):
+            if cancel and i and i%128==0:cancel()
             e=c.arc_edge[a]
             for l,r,_ in intervals:
                 cuts['car'][e].update((l,r) if c.arc_flags[a]&FWD else (1-r,1-l))
         # Cross-map only affected edges, no whole-graph copies.
-        for e,fs in tuple(cuts['walk'].items()):
+        for i,(e,fs) in enumerate(tuple(cuts['walk'].items())):
+            if cancel and i and i%128==0:cancel()
             for j in network.walk_to_car_edges.get(e,()):cuts['car'][j].update(fs if network.car_to_walk_same_dir[j] else (1-f for f in fs))
-        for e,fs in tuple(cuts['car'].items()):
+        for i,(e,fs) in enumerate(tuple(cuts['car'].items())):
+            if cancel and i and i%128==0:cancel()
             j=network.car_to_walk_edge[e]
             if j>=0:cuts['walk'][j].update(fs if network.car_to_walk_same_dir[e] else (1-f for f in fs))
         self.virtual={'walk':[],'car':[]};self.splits={'walk':{},'car':{}};self.locations={};self.cross={};self.w_out=defaultdict(list);self.w_rev=defaultdict(list)
         self.c_virtual_out=defaultdict(list);self.c_virtual_in=defaultdict(list);self.c_pieces=[];self.arc_pieces={};self.piece_next={};self.piece_prev={}
         for kind,g in (('walk',w),('car',c)):
-            for e,fs in sorted(cuts[kind].items()):
+            for i,(e,fs) in enumerate(sorted(cuts[kind].items())):
+                if cancel and i and i%128==0:cancel()
                 # Preserve every representable distinct fraction, including
                 # tiny closures. Epsilon merging could reopen a blocked arc.
                 fs=sorted({0.,1.}|{f for f in fs if 0<f<1});u,v=g.endpoints(e);ns=[u]
@@ -48,7 +55,8 @@ class TransferOverlay:
                             self.c_pieces.append((a,u,v,l,r,dl,dr));self.c_virtual_out[u].append(j);self.c_virtual_in[v].append(j)
                         self.arc_pieces[a]=tuple(ids)
                         self.piece_next.update(zip(ids,ids[1:]));self.piece_prev.update(zip(ids[1:],ids))
-        for e,fs in self.splits['car'].items():
+        for i,(e,fs) in enumerate(self.splits['car'].items()):
+            if cancel and i and i%128==0:cancel()
             j=network.car_to_walk_edge[e]
             if j<0:continue
             for f,n in fs:

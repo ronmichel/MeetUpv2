@@ -25,7 +25,6 @@ class Source:
     walking_mps:float
     roots:tuple
     free_radius:float=0.
-    competitor_components:tuple=()
     recovered:bool=False
     group:int|None=None
     position_assumption_uncertain:bool=False
@@ -247,7 +246,7 @@ def traffic_entry_domain(network,src,target,session,client,cancel=None,*,cache_o
         nonlocal view,size
         if size!=len(session.run.snapshot):
             view=TrafficCostView(c,matcher.bulk(session.run,cancel));size=len(session.run.snapshot)
-        o=TransferOverlay(network,(target.attachments if target else ())+(a,),view.pieces)
+        o=TransferOverlay(network,(target.attachments if target else ())+(a,),view.pieces,cancel=cancel)
         seen=o.directed_reach({('root',o.node(a))},'car',view,open_index=open_index,limit=256,cancel=cancel)
         if seen is None:return set()
         goals={o.node(b) for b in target.parking_cuts} if target else set()

@@ -336,7 +336,7 @@ class SearchEngine:
                 preferred=set();hit=n.car_index.nearest(seed_point or sources[0].point,pi*R,anchor,cancel)
             if hit is None:return domains
             extra=(Attachment('car',*hit,0.),)
-        o=make_overlay(n,sources,target,views,extra=extra)
+        o=make_overlay(n,sources,target,views,extra=extra,cancel=cancel)
         goals={('stop',o.node(a)) for a in (target.parking_cuts if target else extra)}
         if target and not target.meeting_only:goals.update(('egress',o.node(a)) for a in target.walk)
         cache={}
@@ -393,7 +393,7 @@ class SearchEngine:
                 entry_pending=False
             if not loaded:break
             if island is None and cost_views is not None and target is None:
-                island=make_overlay(self.network,sources,target,cost_views).isolated(sources,cost_views,self.open_index,cancel=cancel,after_failure=True)
+                island=make_overlay(self.network,sources,target,cost_views,cancel=cancel).isolated(sources,cost_views,self.open_index,cancel=cancel,after_failure=True)
             if not allow_recovery or can_expand and island is not None and not island[2]:break
             if island and island[2] and island[0]<len(sources) and sources[island[0]].mode=='car':
                 i,nodes,_=island;failed.setdefault(i,set());tried[i].update(self.network.car.arc_edge[a] for k,v in nodes if k=='car' for a in self.network.car.outgoing(v))

@@ -167,7 +167,7 @@ def closed_walk_lower(network,index,sources,coverage,free,cancel=None,limit=1200
     if not walkers:return 0.
     domains=[] if domains is None else domains
     g=network.walk;opened=set(index.walk);caps=speed_caps(sources,network.max_speed_mps);lower=0.
-    overlay=TransferOverlay(network,tuple(a for s in walkers for a in s.roots))
+    overlay=TransferOverlay(network,tuple(a for s in walkers for a in s.roots),cancel=cancel)
     def point(n):return overlay.point('walk',n)
     for src in walkers:
         times={};heap=[];best=horizon;closed=True;settled=0;lo=[inf]*3;hi=[-inf]*3

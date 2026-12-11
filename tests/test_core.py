@@ -70,7 +70,6 @@ def test_strict_car_nearest_component_and_uncharged():
     s=src(n,a,'car',10)
     assert n.car.edge_way[s.roots[0].edge]==100
     assert s.roots[0].seconds==0 and not s.recovered
-    assert not s.competitor_components
     # Two cars on the same small component can meet without any recovery.
     other=src(n,b,'car',10)
     assert n.car.edge_way[other.roots[0].edge]==100
@@ -781,3 +780,15 @@ def test_isolation_reverse_open_frontier_is_inconclusive(mode):
     assert o.isolated(sources,views,OpenIndex((),()),limit=16) is not None
     opened=OpenIndex((list(n.walk.osm_id).index(1),),(list(n.car.osm_id).index(1),))
     assert o.isolated(sources,views,opened,limit=16) is None
+
+
+def test_overlay_cancellation_during_construction():
+    n=compile_network(osm([xy(10*i) for i in range(260)],[(tuple(range(1,261)),{})]))
+    pieces={a:((.2,.8,1.),) for a in range(len(n.car.arc_edge))}
+    calls=[]
+    def cancel():
+        calls.append(None)
+        if len(calls)==2:raise TimeoutError('cancel overlay')
+    with pytest.raises(TimeoutError,match='cancel overlay'):
+        TransferOverlay(n,pieces=pieces,cancel=cancel)
+    assert len(calls)==2
