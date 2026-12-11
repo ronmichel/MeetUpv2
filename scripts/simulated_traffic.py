@@ -47,7 +47,12 @@ class SimulatedTraffic:
         z,x,y=key
         if kind!='vector' or z!=13:raise FetchDeferred('traffic_strategy')
         row=self.engine.records.get((y,x))
-        # Missing OSM tile means no simulated evidence yet, not a made-up closure.
+        # Traffic is an independent service. Full-way OSM loading and
+        # matching halos can require a traffic tile outside the route graph.
+        # Read the same pinned PBF tile without expanding the routing graph.
+        if row is None:
+            _,row,_=self.engine.provider.get_many(((y,x),),cache_only=True,
+                                                  deadline=monotonic()+kwargs.get('timeout',8.))[0]
         if row is None:raise FetchDeferred('no_tile_progress')
         start=monotonic();payload=random_features(row.elements,(y,x),self.seed)
         run.requests+=1;run.snapshot[kind,key]=payload
