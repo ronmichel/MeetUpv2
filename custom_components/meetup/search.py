@@ -371,7 +371,7 @@ class SearchEngine:
             if not (after_failure and (known or island is not None)):
                 island=self._isolated_walk(sources,target,coverage,cancel,radius);failed.clear()
             if island is None and not after_failure:
-                if query is not None:result,cost_views,island=query(sources,target,cost_views)
+                if query is not None:result,cost_views,island=query(sources,target)
                 # A feasible traffic route also proves physical connectivity.
                 # Only a failed local traffic attempt needs the static diagnosis.
                 if query is None or local and result is None and cost_views is None:
@@ -384,7 +384,7 @@ class SearchEngine:
                 for i,(before,after) in enumerate(zip(origin[0],sources)):
                     if before!=after:tried[i].update(a.edge for a in after.roots)
                 sources,target=origin;entry_trial=False;island=None
-            after_failure=False;known=None
+            after_failure=False
             visited.add((sources,target))
             if allow_recovery and entry_pending:
                 changed,new_target=self._advance_slots(sources,target,'entry',coverage,cancel,radius,failed,None,tried,previous=previous,entries=entries)
@@ -750,7 +750,7 @@ class _SearchRun:
         closed=any(v is not None and v.has_closures for v in traffic.nominal_views)
         loaded=not self.blocked and initial.nominal is None and closed and (terminal or self.traffic_missing and self.traffic_expansions>=1 and not (candidates and candidates[0][0]<=1))
         if entries or loaded:
-            def query(ss,tt,views):
+            def query(ss,tt):
                 nonlocal traffic
                 traffic=evaluate_model(ss,tt,None)
                 return (traffic.nominal if initial.nominal is None or usable(traffic,ss) else None),traffic.nominal_views,traffic.island
@@ -837,7 +837,7 @@ class _SearchRun:
         if self.session:data.update(traffic_evidence_tiles=len(self.session.run.snapshot),traffic_evidence=hash(tuple((k,self.session.run.get(*k)) for k in sorted(self.session.run.snapshot))))
         distances=[None]*len(self.positions)
         for i,parking,route in zip(self.mobile,self.result.parkings,self.result.routes):
-            if parking is not None:distances[i]=sum(step[3] for step in route.steps if step[0]=='walk')
+            if parking is not None:distances[i]=route.walk_meters
         data.update(common,near_groups=list(e.near_groups),graph_evidence=e.key.hex(),
                     grouped_route_approximation=self.result.group_lower is not None,grouped_route_gap_seconds=max(0.,self.result.seconds-self.result.group_lower) if self.result.group_lower is not None else 0.,
                     held_previous_point=held,traffic_verified_alternative_gap_seconds=getattr(self.traffic,'alternative_gap',0.),
@@ -902,7 +902,7 @@ class _SearchRun:
         self.failed_traffic=None;self.traffic_expansions=0;self.force_recovery=False
         if self.session and self.on_progress is not None:self.session.on_evidence=self.refresh
         # Strict fixed Car parking still needs the free-flow walking reference.
-        def query(ss,tt,views):
+        def query(ss,tt):
             tr=self._evaluate_traffic(ss,tt,None,False,lambda tr:self.checkpoint(tr,ss,tt,()))
             if tr.nominal is not None:self.traffic=tr;self.views=tr.nominal_views
             else:self.failed_traffic=((e.key,ss,tt,frozenset(self.session.run.snapshot)),tr)
@@ -949,7 +949,7 @@ class _SearchRun:
                         if self.blocked:break
                 if self.result:
                     if self.traffic is None:mark_route(self.result,static=True,tiles=len(e.records))
-                    if self.session is not None:self.meta=dict(_FALLBACK_META,**snap_metadata(e.network,e.open_index,self.sources,self.target,self.result,self.coverage,tuple(self.domains[i] for i in self.mobile)))
+                    if self.session is not None:self.meta=dict(_FALLBACK_META,**snap_metadata(e.network,self.sources,self.target,self.result,self.coverage,tuple(self.domains[i] for i in self.mobile)))
                     else:
                         self.meta=_FALLBACK_META.copy();self.remember_current()
                         if self.blocked:break

@@ -4,9 +4,8 @@ from collections import OrderedDict,defaultdict
 from dataclasses import dataclass
 from math import inf,isfinite,ceil,cos,radians,degrees,hypot,floor,asinh,tan,pi
 from bisect import bisect_right
-from functools import lru_cache
 from ..csr_graph import ROADS,row
-from ..tile_grid import R,point_tile,tile_bbox,interpolate,distance,project
+from ..tile_grid import R,point_tile,tile_bbox,interpolate,distance,project,latitude_edges
 
 # Carried evidence certifies the five-minute holdover model, not fresh measurements.
 KNOWN={'vector','vector_fallback','vector_carried','unmonitored','raster_green'}
@@ -120,11 +119,6 @@ def _overlap(a,b,c,d,limit=12.,*,length=None,with_span=False):
         fa,fb=(low*along-origin)/den,(high*along-origin)/den
         return low,high,max(0.,fa),min(1.,fb)
     return low,high
-
-
-@lru_cache(maxsize=7)
-def _latitude_edges(zoom):
-    return tuple(-tile_bbox((y,0),zoom)[2] for y in range(1<<zoom))
 
 
 class _SegmentIndex:
@@ -282,7 +276,7 @@ class Matcher:
         # same conservative clearance test also supplies free-flow coverage.
         nodes=[None]*len(c.lat);covered=bytearray(len(c.arc_u)) if loaded else b''
         if loaded:
-            edges=_latitude_edges(self.zoom);N=1<<self.zoom
+            edges=latitude_edges(self.zoom);N=1<<self.zoom
             boxes={k:tile_bbox((k[2],k[1]),self.zoom) for k in loaded}
             south=-90. if any(k[2]==N-1 for k in loaded) else min(b[0] for b in boxes.values())
             north=90. if any(k[2]==0 for k in loaded) else max(b[2] for b in boxes.values())

@@ -143,7 +143,7 @@ def extend_roots(src,roots,*,uncertain=True):
     return replace(src,roots=roots,recovered=True,position_assumption_uncertain=src.position_assumption_uncertain or uncertain,group=None if uncertain else src.group)
 
 
-def walking_component(network,attachment,coverage,*,limit=None,cancel=None,directed=False,reverse=False,seen=None):
+def walking_component(network,attachment,coverage,*,cancel=None,directed=False,reverse=False,seen=None):
     """Sealed physical component, or sealed directed snap reachability."""
     g=network.walk;seen=set() if seen is None else seen;a,b=g.endpoints(attachment.edge);f=attachment.fraction;flags=g.edge_flags[attachment.edge]
     stack=[n for n,allowed in ((a,f<=0 or flags&(FWD if reverse else BWD)),(b,f>=1 or flags&(BWD if reverse else FWD))) if allowed] if directed else [a,b]
@@ -152,7 +152,7 @@ def walking_component(network,attachment,coverage,*,limit=None,cancel=None,direc
         u=stack.pop()
         if u in seen:continue
         seen.add(u)
-        if (limit is not None and len(seen)>limit) or coverage is not None and not strictly_covered(g.point(u),coverage.keys):return False,seen
+        if coverage is not None and not strictly_covered(g.point(u),coverage.keys):return False,seen
         if directed:stack.extend(v for v,_,_ in g.outgoing(u,reverse))
         else:
             for e in row(g.incidence_offsets,g.incidence_edges,u):
@@ -180,7 +180,7 @@ def recovery_walk_roots(network,guard,attachment,p,radius,coverage,cancel=None,*
 
 
 @traced('last_walk')
-def last_walk(network,p,roots,cancel=None,*,reverse=False,guard=None,coverage=None,excluded=None):
+def last_walk(network,p,roots,cancel=None,*,reverse=False,coverage=None,excluded=None):
     """Nearest new directed entry on an already connected physical network.
 
     A sealed component may be left only as an explicit paid snap hypothesis.
@@ -229,9 +229,8 @@ def _start_evidence(network,root,matcher,run,probe=None):
 
 
 def distant_car_walk(route,baseline,radius):
-    walked=sum(d for mode,_,_,d,_ in route.steps if mode=='walk')
-    return walked>radius and (not route.arcs or baseline is not None and
-        walked>radius+sum(d for mode,_,_,d,_ in baseline.steps if mode=='walk'))
+    walked=route.walk_meters
+    return walked>radius and (not route.arcs or baseline is not None and walked>radius+baseline.walk_meters)
 
 
 def traffic_entry_domain(network,src,target,session,client,cancel=None,*,cache_only=False,open_index=None):

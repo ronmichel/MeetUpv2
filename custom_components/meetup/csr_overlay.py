@@ -126,7 +126,7 @@ class TransferOverlay:
         if a in self.piece_next:yield self.piece_next[a];return
         orig=a if a<len(self.network.car.arc_edge) else self.c_pieces[a-len(self.network.car.arc_edge)][0]
         for b in self.network.car.turns(orig):yield self.arc_pieces[b][0] if b in self.arc_pieces else b
-    def directed_reach(self,seeds,mode,view=None,*,reverse=False,egress=False,open_index=None,limit=inf,cancel=None,until=()):
+    def directed_reach(self,seeds,mode,view=None,*,reverse=False,open_index=None,limit=inf,cancel=None,until=()):
         """Unweighted reach on the split solver graph; None means inconclusive."""
         seen=set(seeds);stack=list(seen)
         opened={k:set(getattr(open_index,k)) for k in ('walk','car')} if open_index is not None else {'walk':set(),'car':set()}
@@ -165,7 +165,7 @@ class TransferOverlay:
                     for a in self.car_in(v):
                         if self.stop(a) or outgoing.intersection(self.turns(a)):drive(a)
                 elif kind=='root':board(v)
-                elif mode=='taxi' or egress:
+                elif mode=='taxi':
                     w=self.other('car',v)
                     if w>=0:add('egress',w)
             else:

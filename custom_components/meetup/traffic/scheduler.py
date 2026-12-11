@@ -75,11 +75,15 @@ def verified_route(network,result,nominal,pessimistic):
         for v,u,r in zip(nominal,pessimistic,result.routes))
 
 
+def _used_arcs(network,target,sources,flags,*results):
+    return {a for result in results if result for f,src,r in zip(flags,sources,result.routes) if f for a in route_evidence(network,target,src,r)}
+
+
 def revalidate_witness(network,sources,target,flags,traffic,session,client,snapshot,cancel=None):
     """Reprice a feasible witness on the current graph and pinned evidence."""
     if traffic is None or traffic.nominal is None or not snapshot<=session.run.snapshot.keys():return None
     matcher=Matcher.shared(network,client);observations=Evidence()
-    used=set().union(*(route_evidence(network,target,s,r) for f,s,r in zip(flags,sources,traffic.nominal.routes) if f))
+    used=_used_arcs(network,target,sources,flags,traffic.nominal)
     for a in used:
         if cancel:cancel()
         observations[a]=matcher.observe(a,session.run)
@@ -111,24 +115,20 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
     strict_fixed=target is not None and not target.meeting_only and any(s.mode=='car' for s in sources)
     static_arcs={a for f,r in zip(flags,static.routes if static is not None else ()) if f for a in r.arcs}
     def evidence(src,route):return route_evidence(network,target,src,route)
-    def arcs_of(*results):
-        return {a for result in results if result for f,src,r in zip(flags,sources,result.routes) if f for a in evidence(src,r)}
-    def observe(arcs):
+    def arcs_of(*results):return _used_arcs(network,target,sources,flags,*results)
+    def observe(arcs,*,log=True):
         arcs=[a for a in arcs if observations.get(a) is None]
         if not arcs:return
         for a in arcs:
             if cancel:cancel()
             observations[a]=matcher.observe(a,run)
-        if active():observation_delta(dict.fromkeys(arcs))
+        if log and active():observation_delta(dict.fromkeys(arcs))
     def refresh():
         nonlocal observations
         before=observations if active() else None
         old=tuple(observations) if strategy!='vector' else ()
         observations=matcher.bulk(run,cancel)
-        for a in old:
-            if observations.get(a) is None:
-                if cancel:cancel()
-                observations[a]=matcher.observe(a,run)
+        observe(old,log=False)
         if before is not None:observation_delta({a:before.get(a) for a in observations})
     def observation_delta(before):
         changed=[a for a,o in before.items() if o!=observations[a] and (observations[a].state!='unmonitored' or o is not None and o.state!='unmonitored')]
@@ -214,11 +214,13 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
         witnesses[role]=(costs,result,kwargs.get('max_seconds',inf),reference)
         return result
     saved=None
+    def unverified(result,vs):
+        return bool(result and any(f and not v.complete(evidence(src,r)) for f,src,v,r in zip(flags,sources,vs,result.routes)))
     def checkpoint(nom,nv):
         nonlocal saved
         if nom is None:return
         if saved is not None and saved[0] is nom and saved[1]==len(run.snapshot):return
-        incomplete=any(f and not v.complete(evidence(src,r)) for f,src,v,r in zip(flags,sources,nv,nom.routes))
+        incomplete=unverified(nom,nv)
         saved=(nom,len(run.snapshot),incomplete)
         matcher.record_history(arcs_of(nom,static),observations,run)
         if on_validated:on_validated(TrafficResult(nom,None,None,observations.copy(),nv,incomplete,'time_limit',run.requests))
@@ -360,7 +362,7 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
     if not prove and any(s.mode=='taxi' for s in sources) and _boarding_exceptions(network) and 'complete' not in witnesses:lower=None
     # Mandatory nominal validation always uses the current pinned evidence.
     if cancel:cancel()
-    incomplete=bool(nominal and any(f and not view.complete(evidence(src,r)) for f,src,view,r in zip(flags,sources,nominal_views,nominal.routes)))
+    incomplete=unverified(nominal,nominal_views)
     # A verified alternative within the requested gap is preferable to a
     # slightly shorter nominal route whose traffic is still unknown.
     # Require identical nominal/upper costs on its entire real witness.

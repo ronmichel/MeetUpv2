@@ -121,7 +121,7 @@ def test_strict_car_target_field_does_not_visit_remote_walk_network():
     o=make_overlay(n,[s],t,[None])
     field=TargetSnap(o,t)
     assert field.select(s).nodes
-    assert field.settled<10
+    assert len(field.done)<10
     assert solve(n,[s],t).seconds==pytest.approx(fixed_car_batch(n,[s],t)[0])
 
 
@@ -595,3 +595,15 @@ def test_open_interior_lower_only_counts_root_edges():
     assert open_interior_lower(n,index,(s,),None,(0.,),False)==float('inf')
     index=OpenIndex(tuple(n.walk.endpoints(s.roots[0].edge)),())
     assert open_interior_lower(n,index,(s,),None,(0.,),False)<float('inf')
+
+
+def test_exact_meeting_car_batch_uses_target_only_overlay(monkeypatch):
+    from custom_components.meetup import solver
+    from custom_components.meetup.uncertainty import exact_target
+    n=compile_network(osm([xy(0),xy(100),xy(200)],[((1,2,3),{'maxspeed':'36'})]))
+    target=exact_target(n,ConnectorGuard(n),xy(150))
+    starts=tuple(src(n,xy(x),'car') for x in (10,30,70,120,190))
+    expected=tuple(solve(n,[s],target,reuse=False).seconds for s in starts)
+    def unexpected(*args,**kwargs):raise AssertionError('unnecessary GPS split overlay')
+    monkeypatch.setattr(solver,'make_overlay',unexpected)
+    assert fixed_car_batch(n,starts,target)==pytest.approx(expected,abs=1e-6)

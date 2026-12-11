@@ -186,16 +186,16 @@ class MeetingCoordinator(DataUpdateCoordinator):
         engine=self._engine
         manual=getattr(self,'_manual_generation',None)==generation
         self._manual_generation=None
-        def calculate(snapshot,cache_only,traffic_cache_only=False):
+        def calculate(snapshot,cache_only):
             with self._engine_lock:
                 limits=(float(self.settings.get('log_first_route_seconds',15)),float(self.settings.get('log_optimal_route_seconds',45)))
                 if not hasattr(self,'_flight_state'):self._flight_state={}
-                def inputs():return capture_inputs(engine,self.settings,source_ids,snapshot,cache_only,traffic_cache_only)
-                identity=(snapshot,source_ids,cache_only,traffic_cache_only,tuple((k,v) for k,v in sorted(self.settings.items()) if k in _SETTINGS or k=='traffic_strategy'))
+                def inputs():return capture_inputs(engine,self.settings,source_ids,snapshot,cache_only,False)
+                identity=(snapshot,source_ids,cache_only,False,tuple((k,v) for k,v in sorted(self.settings.items()) if k in _SETTINGS or k=='traffic_strategy'))
                 return run_recorded(lambda:Path(self.hass.config.path('meetup/logs')),engine.calculate,*snapshot,limits=limits,inputs=inputs,
                     secret=self.settings.get('tomtom_key',''),state=self._flight_state,identity=identity,manual=manual,
                     same_inputs=lambda a,b:a[1:]==b[1:] and not self.changed(a[0],b[0]),
-                    details=lambda:dict(pbf_status=pbf_status(engine,bool(self.settings.get('pbf_path'))),cached_tiles_at_end=sum(1 for _ in engine.provider.disk.root.glob('*.json.gz'))),max_driving_speed=float(self.settings.get('max_driving_speed',160)),radius=float(self.settings.get('max_snap',100)),car_recovery=float(self.settings.get('car_gps_recovery_m',500)),target_recovery=float(self.settings.get('target_recovery_m',500)),max_area=float(self.settings.get('max_area',600)),tolerance=float(self.settings.get('optimization_tolerance',10)),cache_only=cache_only,cancel=check,source_ids=source_ids,traffic_cache_only=traffic_cache_only,on_progress=lambda data:loop.call_soon_threadsafe(deliver,snapshot,data))
+                    details=lambda:dict(pbf_status=pbf_status(engine,bool(self.settings.get('pbf_path'))),cached_tiles_at_end=sum(1 for _ in engine.provider.disk.root.glob('*.json.gz'))),max_driving_speed=float(self.settings.get('max_driving_speed',160)),radius=float(self.settings.get('max_snap',100)),car_recovery=float(self.settings.get('car_gps_recovery_m',500)),target_recovery=float(self.settings.get('target_recovery_m',500)),max_area=float(self.settings.get('max_area',600)),tolerance=float(self.settings.get('optimization_tolerance',10)),cache_only=cache_only,cancel=check,source_ids=source_ids,traffic_cache_only=False,on_progress=lambda data:loop.call_soon_threadsafe(deliver,snapshot,data))
         try:
             stationary=self._last_input is not None and not self.changed(self._last_input,snap)
             pause=not self.settings.get('traffic_refresh_stationary',False)
@@ -219,12 +219,12 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         snap=latest;completed=False;current=False
                     self._last_calculated=monotonic()
                 if current and not self.data.get('gps_snapshot_superseded'):return schedule(self.data,[p.stationary for p in snap[0]],self.data)
-            result=await self.hass.async_add_executor_job(calculate,snap,False,False);check();latest=self.snapshot()
+            result=await self.hass.async_add_executor_job(calculate,snap,False);check();latest=self.snapshot()
             if generation!=self._generation:raise SearchSuperseded
             if self.changed(snap,latest):
                 if latest is None:return self.waiting()
                 prior_reason=None if result.get('route_available') else result.get('map_reason')
-                snap=latest;result=await self.hass.async_add_executor_job(calculate,snap,True,False);check()
+                snap=latest;result=await self.hass.async_add_executor_job(calculate,snap,True);check()
                 if not result.get('route_available') and prior_reason is not None and result.get('map_reason') in (None,'osm_unavailable'):
                     result['map_reason']=prior_reason
                     if prior_reason in ('request_budget','download_budget'):result['status']='waiting_for_osm_budget'

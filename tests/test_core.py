@@ -393,11 +393,11 @@ def test_closed_walk_domain_bounds_continuous_meeting_and_open_fallback():
     # Include adjacent cells to keep the fixture well away from seams.
     coverage=Coverage(frozenset((y+i,x+j) for y,x in keys for i in (-1,0,1) for j in (-1,0,1)))
     index=OpenIndex.build(n,coverage);free=(0.,0.)
-    lower=closed_walk_lower(n,index,starts,coverage,free)
+    lower=closed_walk_lower(n,index,starts,free)
     assert lower>physical_lower(starts,free_radii=free)
     result=solve(n,starts)
     assert result is not None and lower<=result.seconds+1e-7
-    assert closed_walk_lower(n,replace(index,walk=(0,)),starts,coverage,free)==0.
+    assert closed_walk_lower(n,replace(index,walk=(0,)),starts,free)==0.
 
 
 @pytest.mark.parametrize('mode',['walking','car'])
@@ -473,15 +473,13 @@ def test_walk_horizon_seals_open_component_and_bounds_other_first_exit():
     p=[xy(0),xy(100),xy(1000)]
     n=compile_network(osm(p,[((1,2,3),{})]))
     starts=(src(n,p[0],'walking',1.),src(n,p[2],'car',1.))
-    keys=frozenset(point_tile(x) for x in p)
-    coverage=Coverage(frozenset((y+i,x+j) for y,x in keys for i in (-1,0,1) for j in (-1,0,1)))
     index=OpenIndex((n.walk.osm_id.index(3),),(n.car.osm_id.index(3),))
     domains=[]
-    closed_walk_lower(n,index,starts,coverage,(0.,0.),horizon=200./starts[0].walking_mps,domains=domains)
+    closed_walk_lower(n,index,starts,(0.,0.),horizon=200./starts[0].walking_mps,domains=domains)
     assert domains
     assert 790.<domain_distance(p[2],domains)<=800.+1e-6
     domains.clear()
-    closed_walk_lower(n,index,starts,coverage,(0.,0.),horizon=1100.,domains=domains)
+    closed_walk_lower(n,index,starts,(0.,0.),horizon=1100.,domains=domains)
     assert not domains
 
 

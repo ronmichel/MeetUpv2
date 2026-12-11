@@ -558,7 +558,7 @@ def test_sealed_foot_component_can_offer_paid_alternative():
     a,b,c,d=(destination(center,90.,m) for m in (0.,20.,200.,250.))
     n=compile_network(osm([a,b,c,d],[((1,2),{}),((3,4),{})]));g=ConnectorGuard(n)
     src=make_source(n,g,a,'walking',1.4,10.)
-    root=last_walk(n,a,src.roots,guard=g,coverage=search.Coverage(frozenset((point_tile(a),point_tile(b),point_tile(c),point_tile(d)))))
+    root=last_walk(n,a,src.roots,coverage=search.Coverage(frozenset((point_tile(a),point_tile(b),point_tile(c),point_tile(d)))))
     assert root is not None and n.walk.edge_way[root.edge]==101
     recovered=extend_roots(src,(root,))
     assert recovered.position_assumption_uncertain and recovered.roots[-1].seconds==pytest.approx(root.meters/1.4)

@@ -1314,7 +1314,8 @@ def test_recovery_does_not_move_unknown_start_or_short_local_egress(accuracy,mon
     assert traffic_entry_domain(n,sources[0],target,session,client) is None
     client=FakeClient((Feature((a,b),'residential',None,None,True),))
     session=TrafficSession(client.begin())
-    traffic=SimpleNamespace(nominal=SimpleNamespace(routes=(SimpleNamespace(arcs=(),steps=(('walk',a,b,20.,None),)),)),observations={})
+    from custom_components.meetup.solver import Route
+    traffic=SimpleNamespace(nominal=SimpleNamespace(routes=(Route(20.,(('walk',a,b,20.,None),)),)),observations={})
     from custom_components.meetup import search
     from custom_components.meetup.proximity import Position
     engine=search.SearchEngine(None,None,client);engine.network=n

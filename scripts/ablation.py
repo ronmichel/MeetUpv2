@@ -90,7 +90,7 @@ def disable(root,group):
         edit('solver.py',"if not fixed and src.mode!='walking' else None for src in sources]","if False else None for src in sources]")
         edit('solver.py',"if not fixed and src.mode!='walking' else None for src in sources]","if False else None for src in sources]")
     elif group=='walk-domain':
-        edit('bounds.py','if not fixed:domain=closed_walk_lower(network,index,sources,coverage,free,cancel,horizon=U,domains=domains)','if not fixed:domain=0.')
+        edit('bounds.py','if not fixed:domain=closed_walk_lower(network,index,sources,free,cancel,horizon=U,domains=domains)','if not fixed:domain=0.')
     elif group=='reverse':
         # Compare actual fixed routing to the reverse batches on the same
         # paid roots, restrictions, and traffic; no changed snap policy.
