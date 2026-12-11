@@ -1642,3 +1642,47 @@ def test_account_error_still_stops_traffic_batch():
     assert session.failure=='auth_disabled' and session.attempted=={keys[0]}
     session.reset_tile_failures()
     assert session.failure=='auth_disabled' and session.attempted=={keys[0]}
+
+
+@pytest.mark.parametrize('kind',['lower','nominal','upper'])
+@pytest.mark.parametrize('obs',[
+    Observation('closed'),
+    Observation('vector',2.,2.,2.),
+    Observation('unknown',1.,1.,inf),
+    Observation('partial_vector',1.,1.,1.,((.4,.6,1.,inf,inf),)),
+    Observation('ambiguous',1.,1.,1.,((.4,.6,1.,1.,inf),)),
+])
+def test_closure_flag_matches_observed_cost_domain(kind,obs):
+    n=compile_network(osm([xy(0),xy(100)],[((1,2),{})]))
+    v=TrafficCostView(n.car,{0:obs},kind)
+    from math import isfinite
+    assert v.has_closures == (any(not isfinite(v.costs[a]) for a in v.states) or
+                              any(not isfinite(rate) for rows in v.pieces.values() for _,_,rate in rows))
+    assert not TrafficCostView(n.car,{},kind).has_closures
+
+
+@pytest.mark.parametrize('close',[False,True])
+def test_moved_nominal_warm_witness_is_repriced_and_never_a_proof(monkeypatch,close):
+    from custom_components.meetup.traffic import scheduler
+    from custom_components.meetup.solver import reprice_witness
+    from custom_components.meetup.tile_grid import interpolate
+    points=[xy(0),xy(1000),xy(1000,1000),xy(0,1000)]
+    raw=osm(points,[((1,2,3,4,1),{'maxspeed':'36'}),((1,3),{'maxspeed':'30'})])
+    n=compile_network(raw);starts=(src(n,points[0],'car'),src(n,points[2],'car'))
+    obs={a:Observation('vector',2.,2.,2.) for a in range(len(n.car.arc_edge))}
+    mock_observations(monkeypatch,lambda self,a,run:obs[a])
+    client=FakeClient();first=evaluate(n,starts,None,(True,True),client,cache_only=True)
+    assert first.nominal
+    moved=(src(n,interpolate(points[0],points[1],.035),'car'),starts[1])
+    # Make the old route stale, then compare the warmed solve with a fresh exact one.
+    if close:
+        for a in first.nominal.routes[0].arcs or first.nominal.routes[1].arcs:obs[a]=Observation('closed')
+    else:
+        obs={a:Observation('vector',3.,3.,3.) for a in obs}
+    view=TrafficCostView(n.car,obs)
+    reference=solve(n,moved,cost_views=(view,view),reuse=False)
+    actual=evaluate(n,moved,None,(True,True),client,cache_only=True)
+    assert (actual.nominal is None)==(reference is None)
+    if reference is not None:
+        assert actual.nominal.seconds==pytest.approx(reference.seconds,abs=1e-6)
+        assert reprice_witness(n,moved,None,actual.nominal,(view,view)) is not None
