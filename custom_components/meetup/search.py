@@ -570,6 +570,7 @@ class _SearchRun:
     def acquire(self,keys,deadline=None):
         loaded,error=self.engine._acquire(keys,cache_only=self.cache_only,cancel=self.timed_cancel,deadline=self.connection_deadline if deadline is None else deadline)
         self.unavailable_tiles.update(k for k in keys if k not in self.engine.records)
+        if loaded and (session:=getattr(self,'session',None)) is not None:session.reset_tile_failures()
         self.reason=_prefer(self.reason,error);self.blocked=self.blocked or error in _HARD_ERRORS
         return loaded,error
 
