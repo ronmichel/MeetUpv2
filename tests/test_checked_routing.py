@@ -180,3 +180,50 @@ def test_unchanged_continuous_optimum_needs_no_second_solve(monkeypatch,modes,ra
     assert out.reason=='local_within_tolerance'
     assert out.nominal.seconds==pytest.approx(oracle.seconds,abs=1e-7)
     assert all(not f or out.nominal_views[i].complete(r.arcs) for i,(f,r) in enumerate(zip(flags,out.nominal.routes)))
+
+
+@pytest.mark.parametrize('modes',[('car','car'),('walking','car'),('car','car','car')])
+def test_gps_perturbations_have_checked_source_edges(tmp_path,monkeypatch,modes):
+    """The city benchmark's exact GPS positions, traffic tiles and grid."""
+    import time
+    from custom_components.meetup import search
+    from custom_components.meetup.tile_grid import point_tile
+    from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
+    from custom_components.meetup.prepared import PreparedDisk
+    from custom_components.meetup.proximity import Position
+    from custom_components.meetup.traffic.mvt import Feature
+    side=41
+    points=[xy(j*125,i*125) for i in range(side) for j in range(side)]
+    ways=[((i*side+j+1,b),{'maxspeed':str(50 if (i+j)%7==0 else 30)})
+          for i in range(side) for j in range(side)
+          for b in ([i*side+j+2] if j+1<side else [])+([i*side+j+side+1] if i+1<side else [])]
+    raw=osm(points,ways);tiles={};features={}
+    for way in raw[len(points):]:
+        a,b=way['nodes'];y,x=point_tile(points[a-1]);v,u=point_tile(points[b-1])
+        for iy in range(min(y,v),max(y,v)+1):
+            for ix in range(min(x,u),max(x,u)+1):
+                bucket=tiles.setdefault((iy,ix),{})
+                for item in (raw[a-1],raw[b-1],way):bucket[item['type'],item['id']]=item
+        if a%97==0:
+            p,q=points[a-1],points[b-1]
+            for iy,ix in {(y,x),(v,u)}:
+                features.setdefault((13,ix,iy),[]).extend((Feature((p,q),'residential',.5,15.,False),Feature((q,p),'residential',.5,15.,False)))
+    client=FakeClient()
+    def fetch(run,kind,k,**kwargs):
+        if (kind,k) not in run.snapshot:
+            run.requests+=1;run.snapshot[kind,k]=tuple(features.get(k,()))
+        return run.snapshot[kind,k]
+    client.fetch=fetch
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path),client)
+    engine.records={k:TileRecord(k,tuple(v.values()),time.time(),'test') for k,v in tiles.items()}
+    coords=[points[i*side+j] for i,j in ((8,8),(8,32),(32,32))]
+    if len(modes)==2:coords=[coords[0],coords[2]]
+    # Avoid conflating a correctness test with CI machine timing variance.
+    original=search.estimate
+    monkeypatch.setattr(search,'estimate',lambda *a,**kw:original(*a,**kw,time_budget=5.))
+    out=engine.calculate(tuple(Position(p,m,1.4,12.) for p,m in zip(coords,modes)),
+                         tuple(m=='car' for m in modes),radius=100.,max_area=600.,max_extensions=0)
+    assert out['route_available'] and not out['traffic_data_incomplete']
+    assert out['uncertainty_status']=='estimated',out
+    assert out['optimal_time_uncertainty_seconds'] is not None
+    assert out['uncertainty_scenarios']>=33
