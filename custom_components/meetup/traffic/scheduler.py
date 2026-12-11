@@ -144,14 +144,12 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
                arcs=[dict(arc=a,way=network.car.edge_way[network.car.arc_edge[a]],state=observations[a].state,rate=observations[a].nominal,closed=a in closed) for a in (closed+list(affected.intersection(changed)-set(closed)))[:64]])
     def zero_stop(result):
         return bool(result and target is None and any(f and not r.arcs and evidence(src,r) for f,src,r in zip(flags,sources,result.routes)))
-    def finite_domain(v):
-        return all(isfinite(v.costs[a]) for a in v.states) and all(isfinite(rate) for rows in v.pieces.values() for _,_,rate in rows)
     def static_usable(vs):
         if static is None:return False
         v=next((v for v in vs if v is not None),None)
         if v is None:return True
         if v.kind=='upper' and (zero_stop(static) or any(f and r.arcs and not network.car.arc_flags[r.arcs[-1]]&STOP for f,r in zip(flags,static.routes))):return False
-        if (strict_fixed or v.kind!='upper') and not finite_domain(v):return False
+        if (strict_fixed or v.kind!='upper') and v.has_closures:return False
         return all(v.costs[a]==network.car.arc_base_time[a] and
                    all(rate==v.costs[a] for _,_,rate in v.pieces.get(a,())) for a in static_arcs)
     # A new refresh pins fresh tile payloads. Reuse an exact solve only
@@ -190,7 +188,7 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
         callback=cancel if role=='nominal' else check
         if callback:callback()
         overlay=None
-        if role=='nominal' and target is None and open_index is not None and any(v is not None and not finite_domain(v) for v in costs):
+        if role=='nominal' and target is None and open_index is not None and any(v is not None and v.has_closures for v in costs):
             overlay=make_overlay(network,sources,target,costs)
             island=overlay.isolated(sources,costs,open_index,cancel=callback)
             if island is not None:
@@ -228,7 +226,7 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
             # When costs only increase, a static lower remains valid. Strict
             # Car parking selection additionally requires an unchanged domain.
             static_exact=static is not None and static.group_lower is None
-            monotone=static_exact and (not strict_fixed or all(v is None or finite_domain(v) for v in nv))
+            monotone=static_exact and (not strict_fixed or all(v is None or not v.has_closures for v in nv))
             nom=static if static_usable(nv) else route(nv,group_tolerance=0. if same and not monotone else tolerance)
             lo=nom if same and nom is not None and nom.group_lower is None else static if not same and static_exact and static_usable(lv) else None
             if strategy=='vector':break
