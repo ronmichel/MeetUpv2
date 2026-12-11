@@ -158,8 +158,10 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
         # Compare physical identities, not virtual IDs renumbered by traffic.
         if taxi or any(p is not None and n is None for p,n in zip(result.parkings,result.parked_nodes)):return None
         base=len(network.car.osm_id)
-        old=make_overlay(network,sources,target,(),cancel=cancel)
-        mapping={n:overlay.locations[k] for k,n in old.locations.items() if k[0]=='car' and k in overlay.locations}
+        mapping={}
+        if any(n>=base for p in result.parkings if p is not None for n in p.nodes):
+            old=make_overlay(network,sources,target,(),cancel=cancel)
+            mapping={n:overlay.locations[k] for k,n in old.locations.items() if k[0]=='car' and k in overlay.locations}
         def mapped(n):return n if n<base else mapping.get(n,-1)
         approach=getattr(overlay,'_target_snap',None)
         if approach is None or approach.target!=target:approach=overlay._target_snap=TargetSnap(overlay,target,cancel)
