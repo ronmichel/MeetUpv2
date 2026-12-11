@@ -140,7 +140,7 @@ class TransferOverlay:
                 if u in opened['car'] or n in opened['car']:return None
                 if reverse:
                     for a in self.reverse_turns(v):drive(a)
-                    if mode=='car' or self.stop(v):add('root',u)
+                    if ('root',u) in until and (mode=='car' or self.stop(v)):add('root',u)
                     if mode=='taxi' and self.stop(v):
                         w=self.other('car',u)
                         if w>=0:add('access',w)
@@ -152,8 +152,7 @@ class TransferOverlay:
             elif kind in ('root','stop'):
                 if v in opened['car']:return None
                 if reverse:
-                    if kind=='root':continue
-                    add('root',v)
+                    if ('root',v) in until:add('root',v)
                     outgoing={a for a in self.car_out(v) if self.stop(a) and isfinite(self.arc_cost(a,view))}
                     for a in self.car_in(v):
                         if self.stop(a) or outgoing.intersection(self.turns(a)):drive(a)
