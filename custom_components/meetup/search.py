@@ -552,7 +552,7 @@ class _SearchRun:
         self.tolerance=tolerance;self.cache_only=cache_only;self.external_cancel=cancel;self.max_extensions=max_extensions
         self.car_cap=car_cap;self.traffic_only=traffic_only;self.on_progress=on_progress
         started=monotonic()
-        self.expansion_deadline=inf
+        self.expansion_deadline=inf if cache_only else started+45.
         self.connection_deadline=started+180
         self.seeds={point_tile(p.point) for p in positions}
         self.max_area=max(max_area,sum(map(tile_area,self.seeds)));self.connection_area=max(4096.,self.max_area)
@@ -561,7 +561,7 @@ class _SearchRun:
         self.routes={};self.progress=None;self.connected=False
 
     def hard_deadline(self):
-        return min(self.expansion_deadline,self.connection_deadline+45) if self.connected and not self.cache_only else self.connection_deadline
+        return self.expansion_deadline if self.connected and not self.cache_only else self.connection_deadline
 
     def timed_cancel(self):
         if self.external_cancel:self.external_cancel()
@@ -616,7 +616,6 @@ class _SearchRun:
         quality=self.rank(w)[:2];best=self.routes.get(quality)
         if not self.connected:
             mark_route(result,tiles=len(e.records))
-            if not self.cache_only and self.expansion_deadline==inf:self.expansion_deadline=monotonic()+45
         self.connected=True
         if best is None or self.rank(w)<=self.rank(best):self.routes[quality]=w
         self.publish_preview(snapshot)
