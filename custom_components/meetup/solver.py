@@ -1256,12 +1256,6 @@ def fixed_car_batch(network,sources,target,view=None,cancel=None):
     if not sources:return ()
     speed=sources[0].walking_mps
     if any(s.mode!='car' or s.walking_mps!=speed for s in sources):raise ValueError('incompatible Car batch')
-    overlay=make_overlay(network,sources,target,(view,)*len(sources),cancel=cancel)
-    approach=TargetSnap(overlay,target,cancel)
-    groups={}
-    for i,src in enumerate(sources):
-        parking=approach.select(src,view)
-        groups.setdefault(parking.nodes,[]).append((i,src))
     cache=getattr(network,'_car_reverse_fields',[])
     network._car_reverse_fields=cache
     out=[inf]*len(sources)
@@ -1270,6 +1264,13 @@ def fixed_car_batch(network,sources,target,view=None,cancel=None):
             (v is view or v is not None and view is not None and v.costs==view.costs and v.pieces==view.pieces)}
     stable=next((entry.overlay for entry in fields.values()),None)
     if stable is None:stable=TransferOverlay(network,target.attachments,view.pieces if view else None,cancel=cancel)
+    overlay=stable if target.meeting_only else make_overlay(network,sources,target,(view,)*len(sources),cancel=cancel)
+    approach=TargetSnap(overlay,target,cancel)
+    groups={}
+    for i,src in enumerate(sources):
+        parking=approach.select(src,view)
+        groups.setdefault(parking.nodes,[]).append((i,src))
+    fallback=None if target.meeting_only else (overlay,approach)
     mapped={n:stable.locations[k] for k,n in overlay.locations.items() if k[0]=='car' and n>=base and k in stable.locations}
     for nodes,group in groups.items():
         # Target and traffic cuts have stable physical identities even if
@@ -1286,7 +1287,10 @@ def fixed_car_batch(network,sources,target,view=None,cancel=None):
         times=field.query(tuple(src for _,src in group),cancel)
         for (i,src),best in zip(group,times):
             if not isfinite(best):
-                result=solve(network,[src],target,cost_views=[view],cancel=cancel,use_potential=False,_prepared=(overlay,approach))
+                if fallback is None:
+                    full=make_overlay(network,sources,target,(view,)*len(sources),cancel=cancel)
+                    fallback=full,TargetSnap(full,target,cancel)
+                result=solve(network,[src],target,cost_views=[view],cancel=cancel,use_potential=False,_prepared=fallback)
                 best=result.seconds if result else inf
             out[i]=best
     return tuple(out)
