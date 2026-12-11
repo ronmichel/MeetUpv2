@@ -83,11 +83,13 @@ def revalidate_witness(network,sources,target,flags,traffic,session,client,snaps
     for a in used:
         if cancel:cancel()
         observations[a]=matcher.observe(a,session.run)
-    view=TrafficCostView(network.car,observations,'nominal');views=tuple(view if f else None for f in flags)
-    nominal=reprice_witness(network,sources,target,traffic.nominal,views)
+    checked=any(v is not None and v.kind=='checked' for v in traffic.nominal_views)
+    view=TrafficCostView(network.car,observations,'checked' if checked else 'nominal');views=tuple(view if f else None for f in flags)
+    overlay=make_overlay(network,sources,target,views,cancel=cancel) if checked and any(s.mode=='taxi' for s in sources) else None
+    nominal=reprice_witness(network,sources,target,traffic.nominal,views,overlay)
     if nominal is None:return None
     return replace(traffic,nominal=nominal,lower=None,upper=None,observations=observations,nominal_views=views,
-                   incomplete=not view.complete(used),requests=session.run.requests,alternative_gap=0.,island=None)
+                   incomplete=not checked and not view.complete(used),requests=session.run.requests,alternative_gap=0.,island=None)
 
 
 @traced('traffic_eval',lambda r:dict(lower=r.lower.seconds if r.lower else None,nominal=r.nominal.seconds if r.nominal else None,upper=r.upper.seconds if r.upper else None,observed_arcs=len(r.observations),reason=r.reason,incomplete=r.incomplete,requests=r.requests))

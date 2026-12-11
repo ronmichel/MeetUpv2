@@ -1870,3 +1870,28 @@ def test_optimistic_unknown_is_free_but_not_checked():
     assert TrafficCostView(c,{},'checked').cost(0)==inf
     obs=Evidence(covered=b'\x01')
     assert TrafficCostView(c,obs,'checked').cost(0)==TrafficCostView(c,obs,'optimistic').cost(0)==c.arc_base_time[0]
+
+
+@pytest.mark.parametrize('observation,seconds',[
+    (Observation('unknown'),None),
+    (Observation('ambiguous',ambiguous_closure=True,coverage_checked=True),None),
+    (Observation('closed'),None),
+    (Observation('unmonitored',1.,1.,1.),10.),
+    (Observation('vector',2.,2.,2.),20.),
+])
+def test_checked_witness_is_revalidated_without_free_flow_fallback(monkeypatch,observation,seconds):
+    from custom_components.meetup.traffic.scheduler import TrafficResult,TrafficSession,revalidate_witness
+    a,b=xy(0),xy(100)
+    net=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
+    starts=(src(net,a,'car'),);goal=prepare_target(net,ConnectorGuard(net),b,1.)
+    obs=Evidence({0:Observation('unmonitored',1.,1.,1.)});view=TrafficCostView(net.car,obs,'checked')
+    r=solve(net,starts,goal,cost_views=(view,))
+    tr=TrafficResult(r,r,r,obs,(view,),False,'local_within_tolerance',0)
+    client=FakeClient();session=TrafficSession(client.begin())
+    monkeypatch.setattr(Matcher,'observe',lambda *args:observation)
+    out=revalidate_witness(net,starts,goal,(True,),tr,session,client,frozenset())
+    if seconds is None:assert out is None
+    else:
+        assert out.nominal.seconds==pytest.approx(seconds)
+        assert not out.incomplete and out.nominal_views[0].kind=='checked'
+        assert out.lower is None and out.upper is None
