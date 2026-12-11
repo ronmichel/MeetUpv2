@@ -469,3 +469,113 @@ def test_stationary_expired_map_does_not_pause_traffic(monkeypatch):
     c.hass=SimpleNamespace(async_add_executor_job=executor);c._engine=SimpleNamespace(calculate=calculate)
     asyncio.run(c._async_update_data())
     assert calls==[False]
+
+
+def test_traffic_first_ablation(pytestconfig):
+    """Paired routing-core experiment; no production changes."""
+    import json
+    from statistics import median
+    import pytest
+    if pytestconfig.getoption('capture')!='no':
+        pytest.skip('explicit timing experiment: run with -s')
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.connector import ConnectorGuard
+    from custom_components.meetup.solver import solve
+    from custom_components.meetup.snapping import make_source
+    from custom_components.meetup.zone_approach import prepare_target
+    from custom_components.meetup.tile_grid import destination,point_tile
+    from custom_components.meetup.traffic import scheduler
+    from custom_components.meetup.traffic.matching import Matcher
+    from custom_components.meetup.traffic.mvt import Feature
+    from test_core import osm
+    from test_traffic import FakeClient
+
+    # Compile two versions of the same scheduler, changing ONLY its initial
+    # acquisition witness. The direct optimistic solution is never treated
+    # as a free-flow lower bound or as a publishable checked route.
+    code=Path(scheduler.__file__).read_text()
+    code=code[code.index('def evaluate('):]
+    begin=code.index('    # The initial physical optimum')
+    end=code.index('    first=True;',begin)
+    direct=code[:begin]+"""    static=None
+    refresh()
+    candidate=route(views('optimistic'),'optimistic')
+    if strategy!='vector':
+        seen.update(arcs_of(candidate));refresh()
+"""+code[end:]
+
+    def fixture(side):
+        points=[xy(j*125,i*125) for i in range(side) for j in range(side)]
+        ways=[((i*side+j+1,b),{'maxspeed':str(50 if (i+j)%7==0 else 30)})
+              for i in range(side) for j in range(side)
+              for b in ([i*side+j+2] if j+1<side else [])+([i*side+j+side+1] if i+1<side else [])]
+        payloads={}
+        for (a,b),tags in ways:
+            if a%97:continue
+            p,q=points[a-1],points[b-1]
+            for y,x in {point_tile(p),point_tile(q)}:
+                payloads.setdefault((13,x,y),[]).extend((Feature((p,q),'residential',.5,15.,False),Feature((q,p),'residential',.5,15.,False)))
+        lo=side//5;hi=side-1-lo
+        starts=[points[i*side+j] for i,j in ((lo,lo),(lo,hi),(hi,hi),(hi,lo))]
+        return osm(points,ways),starts,{k:tuple(v) for k,v in payloads.items()}
+
+    def run(raw,points,payloads,modes,cache,variant,repeat):
+        network=compile_network(raw);guard=ConnectorGuard(network)
+        if cache!='cold':
+            points=[destination(points[0],65.,12.),*points[1:]]
+        fixed=modes[-1]=='stationary'
+        coords=points[:len(modes)] if len(modes)!=2 else (points[0],points[2])
+        sources=tuple(make_source(network,guard,p,m,1.4,100.,500.) for p,m in zip(coords,modes) if m!='stationary')
+        target=prepare_target(network,guard,coords[-1],100.,taxi='taxi' in modes) if fixed else None
+        flags=tuple(s.mode!='walking' for s in sources)
+        client=FakeClient();matcher=Matcher.shared(network,client)
+        keys=sorted({k for a in range(len(network.car.arc_edge)) for k in matcher.tiles(a)})
+        loaded=keys if cache=='full' else keys[::2] if cache=='partial' else ()
+        if cache!='cold':
+            client.run.snapshot.update({('vector',k):payloads.get(k,()) for k in loaded})
+            matcher.bulk(client.run)
+        def fetch(run,kind,k,**kwargs):
+            if (kind,k) not in run.snapshot:
+                run.requests+=1;run.snapshot[kind,k]=payloads.get(k,())
+            return run.snapshot[kind,k]
+        client.fetch=fetch
+        calls=[];previews=[]
+        def measured(*args,**kwargs):
+            start=perf_counter();r=solve(*args,**kwargs)
+            calls.append(dict(kind=next((v.kind for v in kwargs.get('cost_views',()) if v is not None),'static'),
+                              seconds=perf_counter()-start,states=r.settled_phase1+r.settled_phase2 if r else None))
+            return r
+        env=dict(vars(scheduler),solve=measured)
+        exec(compile(direct if variant=='direct' else code,'<traffic-first-ablation>','exec'),env)
+        def publish(tr):
+            assert tr.nominal and not tr.incomplete
+            assert all(not f or v.complete(r.arcs) for f,v,r in zip(flags,tr.nominal_views,tr.nominal.routes))
+            previews.append(perf_counter()-start)
+        start=perf_counter()
+        out=env['evaluate'](network,sources,target,flags,client,tolerance=10.,max_requests=20,on_validated=publish)
+        elapsed=perf_counter()-start
+        if out.nominal:
+            assert not out.incomplete
+            assert all(not f or v.complete(r.arcs) for f,v,r in zip(flags,out.nominal_views,out.nominal.routes))
+        return dict(seconds=elapsed,first=previews[0] if previews else None,calls=calls,requests=client.run.requests,
+                    initial_tiles=len(loaded),final_tiles=len(client.run.snapshot),eta=out.nominal.seconds if out.nominal else None,
+                    lower=out.lower.seconds if out.lower else None,upper=out.upper.seconds if out.upper else None,reason=out.reason)
+
+    for side,modes in ((11,('car','car')),(11,('taxi','taxi')),(41,('car','car')),
+                       (41,('walking','taxi','taxi','taxi')),(41,('car','stationary')),
+                       (81,('walking','taxi','taxi','taxi'))):
+        raw,points,payloads=fixture(side)
+        for cache in ('cold','partial','full'):
+            pairs=[]
+            for i in range(3):
+                pair={}
+                for variant in ('static','direct') if i%2==0 else ('direct','static'):
+                    pair[variant]=run(raw,points,payloads,modes,cache,variant,i)
+                pairs.append(pair)
+            def stats(variant):
+                rows=[p[variant] for p in pairs]
+                return dict(seconds=median(r['seconds'] for r in rows),
+                            first=median(r['first'] for r in rows) if all(r['first'] is not None for r in rows) else None,
+                            calls=median(len(r['calls']) for r in rows),states=median(sum(c['states'] or 0 for c in r['calls']) for r in rows),
+                            requests=median(r['requests'] for r in rows),eta=[r['eta'] for r in rows],reason=[r['reason'] for r in rows])
+            print('TRAFFIC_FIRST '+json.dumps(dict(side=side,modes=modes,cache=cache,static=stats('static'),direct=stats('direct'),pairs=pairs)),flush=True)
