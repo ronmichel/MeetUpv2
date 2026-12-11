@@ -23,6 +23,7 @@ class TrafficResult:
     reason:str
     requests:int
     alternative_gap:float=0.
+    island:tuple|None=None
 
 
 @dataclass
@@ -84,7 +85,7 @@ def revalidate_witness(network,sources,target,flags,traffic,session,client,snaps
     nominal=reprice_witness(network,sources,target,traffic.nominal,views)
     if nominal is None:return None
     return replace(traffic,nominal=nominal,lower=None,upper=None,observations=observations,nominal_views=views,
-                   incomplete=not view.complete(used),requests=session.run.requests,alternative_gap=0.)
+                   incomplete=not view.complete(used),requests=session.run.requests,alternative_gap=0.,island=None)
 
 
 @traced('traffic_eval',lambda r:dict(lower=r.lower.seconds if r.lower else None,nominal=r.nominal.seconds if r.nominal else None,upper=r.upper.seconds if r.upper else None,observed_arcs=len(r.observations),reason=r.reason,incomplete=r.incomplete,requests=r.requests))
@@ -154,11 +155,13 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
     previous=old_memo[0] if strategy!='vector' and old_memo is not None and key[-2:]==memo_key[-2:] else ()
     if key!=memo_key:
         witnesses={};network._traffic_memo=(memo_key,witnesses)
-    uv=None
+    uv=None;island=None
     def route(costs,role=None,**kwargs):
+        nonlocal island
         # Monotone costs preserve failure, or an exact optimum whose witness
         # and stopping domain are unchanged. Strict parking is a separate objective.
         role=role or next((v.kind for v in costs if v is not None),None)
+        if role=='nominal':island=None
         reference=kwargs.get('parking_reference')
         prior=witnesses.get(role)
         if prior and prior[3]==reference:
@@ -206,8 +209,8 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
     def evidence_key():
         return (tuple(sorted(run.snapshot.items())),dict(getattr(run,'history',{}))) if strategy=='vector' else observations
     def solve_views():
-        nonlocal reason,pending_fetch,uv
-        pending_fetch={};memo=witnesses.get('complete')
+        nonlocal reason,pending_fetch,uv,island
+        island=None;pending_fetch={};memo=witnesses.get('complete')
         if memo is not None and memo[0]==evidence_key() and (strategy=='vector' or all(observations.get(a) is not None for a in arcs_of(memo[1][1]))):
             uv=memo[2];record('traffic_solve_cache_hit');checkpoint(memo[1][1],memo[1][3]);return memo[1]
         witnesses.pop('complete',None)
@@ -348,4 +351,4 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
         missing=sum(run.get('vector',k) is None and run.get('raster',k) is None for k in required)
         now=monotonic();expired=sum(getattr(t,'expires',inf)<=now for t in run.snapshot.values())
         record('traffic_cache_end',pinned=len(run.snapshot),expired_but_pinned=expired,required=len(required),missing=missing,fetch_seconds=fetch_seconds,requests=run.requests)
-    return TrafficResult(nominal,lower,upper,observations,nominal_views,incomplete,reason,run.requests,alternative_gap)
+    return TrafficResult(nominal,lower,upper,observations,nominal_views,incomplete,reason,run.requests,alternative_gap,island if nominal is None else None)
