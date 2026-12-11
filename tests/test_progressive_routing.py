@@ -478,3 +478,25 @@ def test_traffic_quota_keeps_followup_after_map_exhaustion(tmp_path,monkeypatch)
     out=engine.calculate((Position(a,'car',1.4,0.),Position(b,'stationary',1.4,0.)),(True,False),radius=10.,max_extensions=0)
     assert out['route_available'] and out['traffic_reason']=='refresh_limit'
     assert out['search_pending'] and not out['map_deferred']
+
+
+@pytest.mark.parametrize('mode',['car','taxi'])
+def test_connected_traffic_model_does_not_run_static_solve(tmp_path,monkeypatch,mode):
+    import time
+    from custom_components.meetup import search
+    from custom_components.meetup.tile_grid import point_tile,tile_bbox,destination
+    from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
+    from custom_components.meetup.prepared import PreparedDisk
+    from custom_components.meetup.proximity import Position
+    from test_traffic import FakeClient
+    from test_core import xy,osm
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);a=((s+n)/2,(w+e)/2);b=destination(a,90.,500.)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path),FakeClient())
+    engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{'maxspeed':'36'})])),time.time(),'test')
+    original=search.solve
+    def no_static(*args,**kwargs):
+        assert kwargs.get('cost_views') is not None,'redundant static solve'
+        return original(*args,**kwargs)
+    monkeypatch.setattr(search,'solve',no_static)
+    out=engine.calculate((Position(a,mode,1.4,0.),Position(b,mode,1.4,0.)),(True,True),radius=10.,max_extensions=0)
+    assert out['route_available'] and out['travel_seconds']==pytest.approx(25.,abs=.1)

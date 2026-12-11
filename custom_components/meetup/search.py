@@ -265,9 +265,9 @@ class SearchEngine:
         return tuple(changed),new_target
 
     @traced('static_routing',lambda row:route_summary(row[2]))
-    def _route_positions(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.,*,last_loaded=False,can_expand=False,allow_recovery=True,incumbent=None):
+    def _route_positions(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.,*,last_loaded=False,can_expand=False,allow_recovery=True,incumbent=None,query=None):
         key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous,self.near_groups,tolerance,last_loaded,can_expand,allow_recovery,self.network.max_speed_mps)
-        if self.static_memo and self.static_memo[0]==key:
+        if query is None and self.static_memo and self.static_memo[0]==key:
             event('static_cache_hit');return self.static_memo[1]
         sources=[]
         for j,i in enumerate(mobile):
@@ -305,14 +305,15 @@ class SearchEngine:
             target=self.target_memo[1]
             if active():event('snap_target',slot=anchor,**snap_summary(target))
         solve_key=(sources,target,tolerance,self.network.max_speed_mps)
-        if self.static_memo and self.static_memo[3]==solve_key:
+        if query is None and self.static_memo and self.static_memo[3]==solve_key:
             self.static_memo=(key,self.static_memo[1],None,solve_key,None)
             event('static_cache_hit');return self.static_memo[1]
         row,diagnosis=self._route_model(sources,target,coverage,cancel,radius,positions=tuple(positions[i] for i in mobile),
             recovery=recovery,target_recovery=target_recovery,previous=previous,tolerance=tolerance,
-            can_expand=can_expand,allow_recovery=allow_recovery,incumbent=incumbent,local=True)
+            can_expand=can_expand,allow_recovery=allow_recovery,incumbent=incumbent,local=True,query=query)
         island,failed,tried=diagnosis
-        self.static_memo=(key,row,island,solve_key if row[:2]==(sources,target) and row[2] is not None else None,(failed,tried,coverage.keys,radius))
+        if query is None or row[2] is None:
+            self.static_memo=(key,row,island,solve_key if row[:2]==(sources,target) and row[2] is not None else None,(failed,tried,coverage.keys,radius))
         return row
 
     def _entry_domains(self,sources,target,views,failed,seed_point,cancel):
@@ -370,12 +371,14 @@ class SearchEngine:
             if not (after_failure and (known or island is not None)):
                 island=self._isolated_walk(sources,target,coverage,cancel,radius);failed.clear()
             if island is None and not after_failure:
-                if query is None:
+                if query is not None:result,cost_views,island=query(sources,target,cost_views)
+                # A feasible traffic route also proves physical connectivity.
+                # Only a failed local traffic attempt needs the static diagnosis.
+                if query is None or local and result is None and cost_views is None:
                     result=solve(self.network,sources,target,cost_views=cost_views,cancel=cancel,coverage=coverage,
                         group_tolerance=tolerance,proof_index=self.open_index if cost_views is None else None,
                         _failed_car=failed if target or any(s.mode=='car' for s in sources) else None,
                         incumbents=(incumbent[2],) if incumbent is not None and incumbent[:2]==(sources,target) else ())
-                else:result,cost_views,island=query(sources,target,cost_views)
                 if result is not None:break
             if entry_trial:
                 for i,(before,after) in enumerate(zip(origin[0],sources)):
@@ -712,25 +715,28 @@ class _SearchRun:
             if r is not None:e.records[k]=r
         e.activate(self.timed_cancel,profile=self.profile,max_speed_mps=self.car_cap)
 
-    def _traffic_model(self,baseline,terminal,candidates,*,prove=True):
+    def _evaluate_traffic(self,ss,tt,base,prove,on_validated):
+        e=self.engine
+        incumbent=min((w.result for w in self.routes.values() if w.sources==ss and w.target==tt),key=lambda r:r.seconds,default=None)
+        return evaluate(e.network,ss,tt,self.enabled,e.client,static=base,tolerance=self.tolerance,session=self.session,
+            cache_only=self.traffic_only,cancel=self.timed_cancel,coverage=self.coverage,open_index=e.open_index,incumbent=incumbent,
+            on_validated=on_validated,optimization_remaining=lambda:self.expansion_deadline-monotonic(),prove=prove)
+
+    def _traffic_model(self,baseline,terminal,candidates,*,prove=True,initial=None):
         e=self.engine;cancel=self.timed_cancel;origin=self.sources,self.target;session=self.session
         key=(e.key,*origin,frozenset(session.run.snapshot))
         def slots(ss):return tuple(i for i,src,old,f in zip(self.mobile,ss,origin[0],self.enabled) if f and src!=old)
         def usable(tr,ss):
             return tr.nominal is not None and not _distant_car_walk(tr.nominal,ss,self.enabled,self.radius,baseline)
         def evaluate_model(ss,tt,base):
-            incumbent=min((w.result for w in self.routes.values() if w.sources==ss and w.target==tt),key=lambda r:r.seconds,default=None)
-            return evaluate(e.network,ss,tt,self.enabled,e.client,static=base,tolerance=self.tolerance,session=session,
-                cache_only=self.traffic_only,cancel=cancel,coverage=self.coverage,open_index=e.open_index,incumbent=incumbent,
-                on_validated=lambda tr:self.checkpoint(tr,ss,tt,slots(ss)) if usable(tr,ss) else None,
-                optimization_remaining=lambda:self.expansion_deadline-monotonic(),prove=prove)
-        traffic=self.failed_traffic[1] if self.failed_traffic and self.failed_traffic[0]==key else evaluate_model(*origin,baseline)
+            return self._evaluate_traffic(ss,tt,base,prove,lambda tr:self.checkpoint(tr,ss,tt,slots(ss)) if usable(tr,ss) else None)
+        traffic=initial or (self.failed_traffic[1] if self.failed_traffic and self.failed_traffic[0]==key else evaluate_model(*origin,baseline))
         initial=traffic;snapshot=frozenset(session.run.snapshot);entries={}
         if not self.blocked and self.car_recovery>0:
             for j,(src,f,i) in enumerate(zip(self.sources,self.enabled,self.mobile)):
                 if not f or src.mode!='car':continue
                 route=traffic.nominal.routes[j] if traffic.nominal else None
-                distant=route is None or distant_car_walk(route,baseline.routes[j],self.radius)
+                distant=route is None or distant_car_walk(route,baseline.routes[j] if baseline else None,self.radius)
                 if not distant and (route.arcs or self.target is not None or monotonic()>=self.expansion_deadline):continue
                 acc=self.positions[i].accuracy or 0.;r=min(max(0.,acc),self.car_recovery)
                 if not r and not distant:continue
@@ -744,7 +750,7 @@ class _SearchRun:
                 traffic=evaluate_model(ss,tt,None)
                 return (traffic.nominal if initial.nominal is None or usable(traffic,ss) else None),traffic.nominal_views,traffic.island
             (ss,tt,result),_=e._route_model(*origin,self.coverage,cancel,self.radius,after_failure=True,
-                cost_views=traffic.nominal_views,seed_point=baseline.point,deadline=self.connection_deadline,
+                cost_views=traffic.nominal_views,seed_point=baseline.point if baseline else initial.nominal.point if initial.nominal else e.previous_point or self.sources[0].point,deadline=self.connection_deadline,
                 previous=self.previous,entries=entries,loaded=loaded,query=query,island=initial.island)
             if result is not None:
                 self.sources,self.target,self.recovered_traffic=ss,tt,slots(ss)
@@ -889,6 +895,13 @@ class _SearchRun:
         self.retained=False;self.traffic_missing=False;self.fallback_snap=False
         self.failed_traffic=None;self.traffic_expansions=0;self.force_recovery=False
         if self.session and self.on_progress is not None:self.session.on_evidence=self.refresh
+        # Strict fixed Car parking still needs the free-flow walking reference.
+        def query(ss,tt,views):
+            tr=self._evaluate_traffic(ss,tt,None,tt is not None,lambda tr:self.checkpoint(tr,ss,tt,()))
+            if tr.nominal is not None:self.traffic=tr;self.views=tr.nominal_views
+            else:self.failed_traffic=((e.key,ss,tt,frozenset(self.session.run.snapshot)),tr)
+            return tr.nominal,None,None
+        direct=query if self.session and (self.anchor is None or 'car' not in modes) else None
         while True:
             try:
                 cancel()
@@ -900,9 +913,10 @@ class _SearchRun:
                 if self.routes or self.progress is not None:self.refresh()
                 if prior is not None and not _witness_current(old,e.network,prior[2],records,e._compiled_records):prior=None
                 self.sources=();self.target=None;self.meta={};snap_failed=False;failed_slot=None;failed_radius=None
+                self.traffic=None;self.views=None;self.recovered_traffic=()
                 memory_ok=len(e.records)<self.connection_tiles and sum(len(r.elements) for r in e.records.values())<self.connection_elements
                 can_expand=not self.force_recovery and not self.blocked and self.max_extensions>0 and memory_ok and any(self.coverage.area+tile_area(k)<=self.connection_area+1e-8 for k in self.coverage.frontier())
-                try:self.sources,self.target,self.result=e._route_positions(self.positions,self.mobile,self.anchor,self.radius,self.car_recovery,self.target_recovery,self.coverage,cancel,self.previous,self.tolerance,last_loaded=self.fallback_snap,can_expand=can_expand,allow_recovery=not self.blocked,incumbent=prior)
+                try:self.sources,self.target,self.result=e._route_positions(self.positions,self.mobile,self.anchor,self.radius,self.car_recovery,self.target_recovery,self.coverage,cancel,self.previous,self.tolerance,last_loaded=self.fallback_snap,can_expand=can_expand,allow_recovery=not self.blocked,incumbent=prior,query=direct)
                 except SnapError as exc:self.result=None;snap_failed=True;failed_slot=getattr(exc,'slot',None);failed_radius=getattr(exc,'radius',None);snap_reason=str(exc);self.reason=_prefer(self.reason,snap_reason)
                 if self.blocked and self.result is None:break
                 if self.result is not None:self.retained=False
@@ -928,7 +942,7 @@ class _SearchRun:
                             self.traffic_expansions+=int(self.traffic_missing);continue
                         if self.blocked:break
                 if self.result:
-                    mark_route(self.result,static=True,tiles=len(e.records))
+                    if self.traffic is None:mark_route(self.result,static=True,tiles=len(e.records))
                     if self.session is not None:self.meta=dict(_FALLBACK_META,**snap_metadata(e.network,e.open_index,self.sources,self.target,self.result,self.coverage,tuple(self.domains[i] for i in self.mobile)))
                     else:
                         self.meta=_FALLBACK_META.copy();self.remember_current()
@@ -953,7 +967,6 @@ class _SearchRun:
                 budget=budget or bool(self.max_extensions>0 and candidates and candidates[0][0]<2)
                 eligible=any(connecting or p<2 or area+tile_area(k)<=self.max_area+1e-8 for p,_,k in candidates)
                 terminal=not eligible or not budget or self.blocked or not memory_ok or monotonic()>=deadline
-                self.traffic=None;self.views=None;self.recovered_traffic=()
                 if terminal and deferred:
                     self.force_recovery=True;continue
                 if terminal and snap_failed and not self.connected:
@@ -963,15 +976,15 @@ class _SearchRun:
                         # A distant loaded snap can require a corridor beyond the exhausted local snap frontier.
                         self.fallback_snap=True;self.reason=None;continue
                 if terminal and self.result is None and self.sources and not self.connected:self.recover_last()
-                if self.session is not None and self.result and (not mandatory or terminal or not self.routes or self.traffic_missing):
-                    baseline=self.result
+                if self.session is not None and self.result and (self.traffic is not None or not mandatory or terminal or not self.routes or self.traffic_missing):
+                    initial=self.traffic;baseline=None if initial else self.result;origin=self.sources,self.target
                     for prove in (self.target is not None,True):
-                        self._traffic_model(baseline,terminal,candidates,prove=prove)
+                        self._traffic_model(baseline,terminal,candidates,prove=prove,initial=initial);initial=None
                         if self.result is None or self.blocked:break
                         self.checkpoint(self.traffic,self.sources,self.target,self.recovered_traffic)
                         self.update_domains()
                         certified,outside_ok,mandatory=self._certify_traffic(candidates,mandatory)
-                        if prove or certified or not outside_ok or mandatory or not self._proof_usable() or self.traffic.incomplete or self.traffic.reason in TRAFFIC_ERRORS or self.traffic.reason=='time_limit':break
+                        if prove or certified or not outside_ok or mandatory or (self.sources,self.target)!=origin or not self._proof_usable() or self.traffic.incomplete or self.traffic.reason in TRAFFIC_ERRORS or self.traffic.reason=='time_limit':break
                     if self.result is None:
                         if self.restore_saved() or self.blocked:break
                         self.routes.clear();self.connected=False
