@@ -1512,7 +1512,8 @@ def test_geometric_escape_does_not_depend_on_eta_and_retries_failed_candidate(mo
 
 
 @pytest.mark.parametrize('failure',[None,'no_tile_progress','refresh_limit','time_limit'])
-def test_completed_nominal_failure_skips_duplicate_recovery_solve(tmp_path,monkeypatch,failure):
+@pytest.mark.parametrize('proved',[False,True])
+def test_completed_nominal_failure_skips_duplicate_recovery_solve(tmp_path,monkeypatch,failure,proved):
     from custom_components.meetup import search
     from custom_components.meetup.csr_overlay import TransferOverlay
     from custom_components.meetup.bounds import OpenIndex
@@ -1526,8 +1527,9 @@ def test_completed_nominal_failure_skips_duplicate_recovery_solve(tmp_path,monke
         return Observation('closed') if net.car.edge_way[net.car.arc_edge[a]]==101 else Observation('unmonitored',1.,1.,1.)
     mock_observations(monkeypatch,observe)
     client=FakeClient();session=TrafficSession(client.begin(),failure=failure)
-    traffic=evaluate(net,sources,None,(True,True),client,static=static,session=session,cache_only=True)
+    traffic=evaluate(net,sources,None,(True,True),client,static=static,session=session,cache_only=True,open_index=OpenIndex((),()) if proved else None)
     assert traffic.nominal is None and traffic.reason==(failure or 'traffic_no_route')
+    assert (traffic.island is not None)==proved
     engine=search.SearchEngine(None,None,client)
     engine.network=net;engine.open_index=OpenIndex((),())
     run=search._SearchRun.__new__(search._SearchRun)
@@ -1536,11 +1538,14 @@ def test_completed_nominal_failure_skips_duplicate_recovery_solve(tmp_path,monke
     run.radius=10.;run.connection_deadline=inf;run.timed_cancel=None
     # Inconclusive bounded isolation must not force a second weighted solve
     # of the unchanged, already exhausted model.
-    monkeypatch.setattr(TransferOverlay,'isolated',lambda *args,**kw:None)
-    monkeypatch.setattr(engine,'_isolated_walk',lambda *args,**kw:None)
+    def diagnose(*args,**kw):
+        if proved:pytest.fail('duplicate isolation diagnosis')
+    monkeypatch.setattr(TransferOverlay,'isolated',diagnose)
+    monkeypatch.setattr(engine,'_isolated_walk',diagnose)
     monkeypatch.setattr(search,'solve',lambda *args,**kw:pytest.fail('duplicate weighted solve'))
     attempted=[]
     def advance(ss,tt,*args,**kw):
+        assert args[5] is traffic.island
         attempted.append(ss)
         return ss,tt
     monkeypatch.setattr(engine,'_advance_slots',advance)
