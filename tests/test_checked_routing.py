@@ -227,3 +227,67 @@ def test_gps_perturbations_have_checked_source_edges(tmp_path,monkeypatch,modes)
     assert out['uncertainty_status']=='estimated',out
     assert out['optimal_time_uncertainty_seconds'] is not None
     assert out['uncertainty_scenarios']>=33
+
+
+@pytest.mark.parametrize('point',[100.,170.])
+def test_fixed_car_reuses_unchanged_physical_parking(monkeypatch,point):
+    from custom_components.meetup.traffic import scheduler
+    a,b,c,d=xy(0),xy(100),xy(200),xy(100,300)
+    net=compile_network(osm([a,b,c,d],[((1,2,3),{'maxspeed':'36'}),((2,4),{'maxspeed':'36'})]))
+    starts=(src(net,a,'car'),)
+    target=prepare_target(net,ConnectorGuard(net),xy(point),1.)
+    base=solve(net,starts,target)
+    rows=Evidence((arc,Observation('vector',1.,1.,1.,((.2,.7,2.,2.,2.),))
+                   if net.car.edge_way[net.car.arc_edge[arc]]==101 else Observation('unmonitored',1.,1.,1.))
+                  for arc in range(len(net.car.arc_edge)))
+    view=TrafficCostView(net.car,rows,'checked')
+    oracle=solve(net,starts,target,cost_views=(view,),reuse=False)
+    assert oracle.seconds==pytest.approx(base.seconds,abs=1e-7)
+    monkeypatch.setattr(Matcher,'bulk',lambda self,run,cancel=None:rows.copy())
+    monkeypatch.setattr(scheduler,'solve',lambda *a,**kw:pytest.fail('unchanged fixed Car optimum solved again'))
+    out=evaluate(net,starts,target,(True,),FakeClient(),static=base,tolerance=0.,max_requests=0)
+    assert out.reason=='local_within_tolerance'
+    assert out.nominal.seconds==pytest.approx(oracle.seconds,abs=1e-7)
+    assert out.nominal.parkings==oracle.parkings
+    assert out.nominal.parked_nodes==oracle.parked_nodes
+
+
+def test_checked_route_not_limited_to_twenty_requests(monkeypatch):
+    points=[xy(100*i) for i in range(26)]
+    net=compile_network(osm(points,[((i,i+1),{'maxspeed':'36'}) for i in range(1,len(points))]))
+    starts=(src(net,points[0],'car'),)
+    target=prepare_target(net,ConnectorGuard(net),points[-1],1.)
+    def key(a):return (13,net.car.edge_way[net.car.arc_edge[a]],1)
+    monkeypatch.setattr(Matcher,'tiles',lambda self,a:{key(a)})
+    def observe(self,a,run):
+        return Observation('unmonitored',1.,1.,1.) if run.get('vector',key(a)) is not None else Observation('unknown')
+    monkeypatch.setattr(Matcher,'observe',observe)
+    monkeypatch.setattr(Matcher,'bulk',lambda self,run,cancel=None:Evidence((a,observe(self,a,run)) for a in range(len(net.car.arc_edge))))
+    client=FakeClient()
+    out=evaluate(net,starts,target,(True,),client,tolerance=0.)
+    assert out.reason=='local_within_tolerance'
+    assert out.nominal.seconds==pytest.approx(250.,abs=1e-5)
+    assert client.run.requests==25
+    assert out.nominal_views[0].complete(out.nominal.routes[0].arcs)
+
+
+def test_simulated_traffic_independent_of_loaded_osm(monkeypatch):
+    from types import SimpleNamespace
+    from scripts.simulated_traffic import SimulatedTraffic
+    from custom_components.meetup.overpass import FetchDeferred
+    from custom_components.meetup.tile_grid import point_tile
+    a,b=xy(0),xy(100);y,x=point_tile(a)
+    k=(y,x);key=(13,x,y)
+    row=SimpleNamespace(elements=osm([a,b],[((1,2),{})]))
+    reads=[]
+    def get_many(keys,**kwargs):
+        reads.extend(keys)
+        return tuple((q,row if q==k else None,None) for q in keys)
+    engine=SimpleNamespace(records={},provider=SimpleNamespace(get_many=get_many))
+    client=SimulatedTraffic(engine,1);run=client.begin()
+    client.fetch(run,'vector',key)
+    assert reads==[k] and not engine.records and run.requests==1
+    assert run.get('vector',key) is not None
+    with pytest.raises(FetchDeferred,match='no_tile_progress'):
+        client.fetch(run,'vector',(13,x+1,y))
+    assert run.requests==1
