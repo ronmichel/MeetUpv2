@@ -216,7 +216,7 @@ class SearchEngine:
         n=self.network;c=n.car;changed=list(sources);last=stage=='last'
         slot=island[0] if island and (last or island[2]) else None
         nodes=island[1] if island and island[2] else ()
-        domains=self._entry_domains(sources,target,cost_views or (None,)*len(sources),failed,seed_point,cancel) if stage in ('guarded','last') and (slot is None or target is not None) and any(src.mode=='car' for src in sources) and (failed or cost_views is not None or target) else {}
+        domains=self._entry_domains(sources,target,cost_views or (None,)*len(sources),failed,seed_point,cancel) if stage in ('car_nearest','last') and (slot is None or target is not None) and any(src.mode=='car' for src in sources) and (failed or cost_views is not None or target) else {}
         for i,src in enumerate(sources):
             if stage=='entry':
                 if i not in entries:continue
@@ -234,7 +234,7 @@ class SearchEngine:
                     view=cost_views[i] if cost_views else None
                     if view is not None:excluded.update(a for a in view.states if not isfinite(view.cost(a)))
                     wide=pi*R;r=src.free_radius
-                elif stage in ('gps','guarded') and i in failed:
+                elif stage in ('gps','car_nearest') and i in failed:
                     excluded=failed[i];r=radius
                     wide=positions[i].accuracy if stage=='gps' else max(radius+recovery,coverage.clearance(src.point)-SAFETY) if src.roots[0].meters>radius else radius+recovery
                 else:continue
@@ -363,7 +363,7 @@ class SearchEngine:
         known=known if known and known[1]==(sources,target,None) and known[4] and known[4][2:]==(coverage.keys,radius) else None
         island=known[2] if known else None
         failed,tried=(dict(known[4][0]),[set(x) for x in known[4][1]]) if known else ({},[set() for _ in sources])
-        stages=('component','gps','guarded','unguarded') if local else ()
+        stages=('component','gps','car_nearest','guarded','unguarded') if local else ()
         steps={};visited=set();result=None;origin=(sources,target);entry_pending=bool(entries);entry_trial=False
         while monotonic()<deadline and sources:
             if cancel:cancel()
