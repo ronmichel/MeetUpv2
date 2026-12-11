@@ -369,12 +369,11 @@ def make_overlay(network,sources,target,views,*,extra=(),cancel=None):
             if cancel and i%128==0:cancel()
             boundaries[a].extend(pieces)
     attachments=tuple(a for s in sources for a in s.roots)+(target.attachments if target else ())+tuple(extra)
-    if target is not None:
-        key=(tuple(sorted({(a.graph,a.edge,a.fraction) for a in attachments})),tuple(sorted((a,tuple(sorted({f for l,r,_ in pieces for f in (l,r)}))) for a,pieces in boundaries.items())))
-        cached=getattr(network,'_fixed_overlay',None)
-        if cached is not None and cached[0]==key:return cached[1]
+    key=(tuple(sorted({(a.graph,a.edge,a.fraction) for a in attachments})),tuple(sorted((a,tuple(sorted({f for l,r,_ in pieces for f in (l,r)}))) for a,pieces in boundaries.items())))
+    cached=getattr(network,'_transfer_overlay',None)
+    if cached is not None and cached[0]==key:return cached[1]
     overlay=TransferOverlay(network,attachments,boundaries,cancel=cancel)
-    if target is not None:network._fixed_overlay=(key,overlay)
+    network._transfer_overlay=(key,overlay)
     return overlay
 
 
@@ -741,7 +740,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             if key not in keys:keys[key]=len(unique);unique.append(i)
             mapping.append(keys[key])
         if len(unique)<len(sources) and (fixed or len(unique)>1):
-            full_overlay=_prepared[0] if _prepared is not None else make_overlay(network,sources,target,views,cancel=cancel)
+            full_overlay=_prepared[0] if _prepared is not None else _overlay if _overlay is not None else incumbent_overlay if incumbent_overlay is not None else make_overlay(network,sources,target,views,cancel=cancel)
             r=solve(network,[sources[i] for i in unique],target,cost_views=[views[i] for i in unique],cancel=cancel,use_grid=use_grid,geometric=geometric,use_potential=use_potential,_prepared=_prepared,coverage=coverage,parking_reference=tuple(parking_reference[i] for i in unique) if parking_reference is not None else None,_weights=tuple(mapping.count(i) for i in range(len(unique))),_overlay=full_overlay,_proof_boarding=_proof_boarding,max_seconds=max_seconds,reuse=reuse)
             if r is not None:
                 routes=tuple(_group_route(network,sources[unique[j]],s,r.routes[j],views[i]) for i,(s,j) in enumerate(zip(sources,mapping)))
