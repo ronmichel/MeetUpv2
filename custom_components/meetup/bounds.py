@@ -270,11 +270,6 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
     geo_min=coarse if coarse_ready else tuple(min((v[i] for v in geo.values()),default=inf) for i in range(len(sources))) if fixed else min(geo.values(),default=inf)
     sufficient=(max(min(t,v) for t,v in zip(result.individual_seconds,geo_min)) if fixed else geo_min)>=U-tolerance-1e-8
     check_loaded=sealed and not physical_ready and continuous is not False
-    if static_proof and check_loaded:
-        from .solver import continuous_relaxation
-        continuous=continuous_relaxation(network,sources,target,result,cancel=cancel,coverage=coverage)
-    loaded=continuous.group_lower if continuous and continuous.group_lower is not None else continuous.seconds if continuous else 0.
-    loaded_times=continuous.individual_seconds if continuous else (0.,)*len(sources)
     interior=open_interior_lower(network,index,sources,target,free,fixed,cancel) if check_loaded else zero
     from .solver import first_exit_lower
     domains=[];domain=0.;graph=zero
@@ -288,6 +283,13 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
         if not shortcut or min(max(geo_min,graph),interior)<U-tolerance-1e-8:
             if not fixed:domain=closed_walk_lower(network,index,sources,coverage,free,cancel,horizon=U,domains=domains)
             graph=first_exit_lower(network,index,sources,target,U,cancel=cancel,per_source=fixed,exit_scores=exit_scores,two_sided=fixed,forward=forward,domains=domains)
+    # Compute the outside bound before spending work on the loaded-model proof.
+    if static_proof and check_loaded:
+        from .solver import continuous_relaxation
+        continuous=continuous_relaxation(network,sources,target,result,cancel=cancel,coverage=coverage,
+                                         required=fixed or max(domain,min(max(geo_min,graph),interior))>=U-tolerance-1e-8)
+    loaded=continuous.group_lower if continuous and continuous.group_lower is not None else continuous.seconds if continuous else 0.
+    loaded_times=continuous.individual_seconds if continuous else (0.,)*len(sources)
     # Conditional stable attachments and complete-way incidence only.
     if fixed:
         outside_by_source=tuple(min(max(g,n),a) for g,n,a in zip(geo_min,graph,interior)) if sealed else zero
