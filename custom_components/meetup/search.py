@@ -84,9 +84,9 @@ def _distant_car_walk(result,sources,enabled,radius,baseline=None):
         for i,(f,s,r) in enumerate(zip(enabled,sources,result.routes)))
 
 
-def _witness_rank(result,traffic,sources=(),target=None):
+def _witness_rank(result,sources=(),target=None):
     uncertain=bool(target and target.air_fallback or any(s.position_assumption_uncertain for s in sources))
-    return (bool(traffic and traffic.incomplete),uncertain,result.seconds) if result is not None else (True,True,inf)
+    return (uncertain,result.seconds) if result is not None else (True,inf)
 
 
 def _incomplete_proof(meta):
@@ -578,12 +578,14 @@ class _SearchRun:
         self.reason=_prefer(self.reason,error);self.blocked=self.blocked or error in _HARD_ERRORS
         return loaded,error
 
-    def rank_result(self,r,tr,ss,tt,rr):
+    def rank_result(self,r,ss,tt,rr):
         # A confirmed-closure correction may beat the fallback despite uncertain GPS.
         return (_distant_car_walk(r,ss,self.enabled,self.radius) if r is not None else True,
-                *_witness_rank(r,tr,tuple(s for i,s in zip(self.mobile,ss) if i not in rr),tt))
+                *_witness_rank(r,tuple(s for i,s in zip(self.mobile,ss) if i not in rr),tt))
 
-    def rank(self,w):return self.rank_result(w.result,w.traffic,w.sources,w.target,w.recovered)
+    def rank(self,w):return self.rank_result(w.result,w.sources,w.target,w.recovered)
+
+    def _bucket(self,w):return self.rank(w)[0],bool(w.traffic and w.traffic.incomplete)  # Backup only; never rank by evidence completeness.
 
     def current(self,w,snapshot):
         e=self.engine
@@ -603,8 +605,9 @@ class _SearchRun:
             for w in entries:
                 updated=self.current(w,snapshot)
                 if published is not None and w.result is published.result and w.sources==published.sources and w.target==published.target and w.network is published.network and w.snapshot==published.snapshot:published=updated
-                if updated is None:continue
-                key=self.rank(updated)[:2];other=self.routes.get(key)
+                if updated is None:
+                    event('witness_invalidated',seconds=w.result.seconds,incomplete=bool(w.traffic and w.traffic.incomplete));continue
+                key=self._bucket(updated);other=self.routes.get(key)
                 if other is None or self.rank(updated)<self.rank(other):self.routes[key]=updated
             if not self.routes:self.connected=False
         if self.progress is not None:
@@ -618,7 +621,7 @@ class _SearchRun:
     def remember(self,result,sources,target,meta,traffic,views,recovered):
         snapshot=self.refresh();e=self.engine
         w=_Witness(result,sources,target,dict(meta),traffic,views,recovered,e.network,e._compiled_records,snapshot)
-        quality=self.rank(w)[:2];best=self.routes.get(quality)
+        quality=self._bucket(w);best=self.routes.get(quality)
         if not self.connected:
             mark_route(result,tiles=len(e.records))
             if not self.cache_only and self.expansion_deadline==inf:self.expansion_deadline=monotonic()+45
@@ -642,7 +645,7 @@ class _SearchRun:
             if preview_traffic is None and any(self.enabled):
                 preview_traffic=SimpleNamespace(nominal=w.result,lower=None,upper=None,incomplete=True,reason='no_api_key',requests=0)
             preview=publish(w.result,self.positions,self.mobile,_incomplete_proof(_FALLBACK_META),preview_traffic)
-            uncertain=bool(w.recovered) or quality[2]
+            uncertain=bool(w.recovered) or quality[1]
             preview.update(unavailable('position_assumption_uncertain' if uncertain else 'map_incomplete'))
             preview.update(status='estimate',estimate=True,search_pending=True,position_assumption_uncertain=uncertain,
                            near_groups=list(e.near_groups),loaded_tiles=len(e.records),target_air_fallback=bool(w.target and w.target.air_fallback),
@@ -866,7 +869,7 @@ class _SearchRun:
         best=min(self.routes.values(),key=self.rank,default=None)
         if best is None:return self.result is not None
         candidate=self.rank(best)
-        current=self.rank_result(self.result,self.traffic,self.sources,self.target,self.recovered_traffic)
+        current=self.rank_result(self.result,self.sources,self.target,self.recovered_traffic)
         # Restoring a saved witness invalidates its proof. Keep the current
         # certificate for numerically equivalent witnesses of equal quality.
         if candidate[:-1]<current[:-1] or candidate[:-1]==current[:-1] and candidate[-1]<current[-1]-1e-8:

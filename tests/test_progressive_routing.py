@@ -5,14 +5,11 @@ from urllib.error import URLError
 from http.client import IncompleteRead
 
 
-def test_complete_traffic_witness_precedes_faster_incomplete():
-    complete=SimpleNamespace(incomplete=False)
-    incomplete=SimpleNamespace(incomplete=True)
-    assert _witness_rank(SimpleNamespace(seconds=843),complete)<_witness_rank(SimpleNamespace(seconds=674),incomplete)
-    assert _witness_rank(SimpleNamespace(seconds=600),complete)<_witness_rank(SimpleNamespace(seconds=843),complete)
-    assert _witness_rank(None,None)>_witness_rank(SimpleNamespace(seconds=843),incomplete)
+def test_witness_rank_uses_nominal_time_and_valid_snap():
+    assert _witness_rank(SimpleNamespace(seconds=674))<_witness_rank(SimpleNamespace(seconds=843))
+    assert _witness_rank(None)>_witness_rank(SimpleNamespace(seconds=843))
     uncertain=(SimpleNamespace(position_assumption_uncertain=True),)
-    assert _witness_rank(SimpleNamespace(seconds=843),complete)<_witness_rank(SimpleNamespace(seconds=600),complete,uncertain)
+    assert _witness_rank(SimpleNamespace(seconds=843))<_witness_rank(SimpleNamespace(seconds=600),uncertain)
 
 
 def test_network_error_codes_do_not_leak_details():
@@ -150,7 +147,7 @@ def test_fixed_target_can_join_independent_components():
 
 @pytest.mark.parametrize('repriced,complete,new_complete,expected',[
     (60.,True,True,60.),(80.,True,True,70.),(None,True,True,70.),
-    (60.,False,True,70.),(60.,True,False,60.),(60.,False,False,60.),
+    (60.,False,True,60.),(60.,True,False,60.),(60.,False,False,60.),
 ])
 def test_checkpoint_reprices_old_witness_before_replacement(tmp_path,monkeypatch,repriced,complete,new_complete,expected):
     import time
@@ -500,3 +497,28 @@ def test_connected_traffic_model_does_not_run_static_solve(tmp_path,monkeypatch,
     monkeypatch.setattr(search,'solve',no_static)
     out=engine.calculate((Position(a,mode,1.4,0.),Position(b,mode,1.4,0.)),(True,True),radius=10.,max_extensions=0)
     assert out['route_available'] and out['travel_seconds']==pytest.approx(25.,abs=.1)
+
+
+@pytest.mark.parametrize('closed',[False,True])
+def test_incomplete_faster_route_beats_complete_detour(tmp_path,monkeypatch,closed):
+    from custom_components.meetup import search
+    from custom_components.meetup.traffic.scheduler import TrafficResult,TrafficSession
+    from custom_components.meetup.solver import Result,Route
+    from custom_components.meetup.proximity import Position
+    from test_traffic import FakeClient
+    from test_core import xy
+    client=FakeClient();engine=search.SearchEngine(None,None,client)
+    engine.network=object();engine._compiled_records={};engine.near_groups=()
+    run=search._SearchRun(engine,(Position(xy(0),'taxi',1.4,0.),),(True,),(0,),None,(),10.,100.,100.,600.,0.,True,None,0,160./3.6,True,None)
+    run.session=TrafficSession(client.begin());run.enabled=(True,);run.on_progress=None
+    run.sources=(SimpleNamespace(mode='taxi',position_assumption_uncertain=False),);run.target=None;run.recovered_traffic=();run.traffic=None;run.result=None
+    run.retained=False;run.pending=True;run.optional_stop=False;run.reason=None
+    slow=Result(xy(0),(Route(22852.,()),),0,0,None);fast=Result(xy(0),(Route(2225.,()),),0,0,None)
+    for result,incomplete in ((slow,False),(fast,True)):
+        run.checkpoint(TrafficResult(result,None,None,{},(None,),incomplete,'optimality_unproven',0),run.sources,None,())
+    assert min(run.routes.values(),key=run.rank).result is fast
+    client.run.snapshot['vector',(13,0,0)]=()
+    monkeypatch.setattr(search,'revalidate_witness',lambda n,s,t,f,tr,*args:None if closed and tr.nominal is fast else tr)
+    assert run.restore_saved()
+    assert run.result is (slow if closed else fast)
+    assert run.traffic.incomplete is (not closed)

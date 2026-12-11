@@ -355,7 +355,7 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
     # slightly shorter nominal route whose traffic is still unknown.
     # Require identical nominal/upper costs on its entire real witness.
     alternative_gap=0.
-    if incomplete and target is not None and upper is not None and lower is not None and upper.seconds-lower.seconds<=tolerance+1e-8:
+    if prove and incomplete and target is not None and upper is not None and lower is not None and upper.seconds<=nominal.seconds+1e-8 and upper.seconds-lower.seconds<=tolerance+1e-8:
         if verified_route(network,upper,nominal_views,uv):
             alternative_gap=max(0.,upper.seconds-lower.seconds)
             nominal=upper;incomplete=False;reason='local_within_tolerance'
