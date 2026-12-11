@@ -357,17 +357,17 @@ class SearchEngine:
 
     def _route_model(self,sources,target,coverage,cancel,radius,*,positions=(),recovery=0.,target_recovery=0.,
                      previous=(),tolerance=0.,can_expand=False,allow_recovery=True,incumbent=None,
-                     local=False,cost_views=None,seed_point=None,after_failure=False,deadline=inf,query=None,entries=None,loaded=True):
+                     local=False,cost_views=None,seed_point=None,after_failure=False,deadline=inf,query=None,entries=None,loaded=True,island=None):
         """One progression of directed models: solve, identify disconnected domain, advance entry."""
         known=self.static_memo if after_failure and cost_views is None else None
         known=known if known and known[1]==(sources,target,None) and known[4] and known[4][2:]==(coverage.keys,radius) else None
-        island=known[2] if known else None
+        island=known[2] if known else island
         failed,tried=(dict(known[4][0]),[set(x) for x in known[4][1]]) if known else ({},[set() for _ in sources])
         stages=('component','gps','car_nearest','guarded','unguarded') if local else ()
         steps={};visited=set();result=None;origin=(sources,target);entry_pending=bool(entries);entry_trial=False
         while monotonic()<deadline and sources:
             if cancel:cancel()
-            if not (after_failure and known):
+            if not (after_failure and (known or island is not None)):
                 island=self._isolated_walk(sources,target,coverage,cancel,radius);failed.clear()
             if island is None and not after_failure:
                 if query is None:
@@ -375,7 +375,7 @@ class SearchEngine:
                         group_tolerance=tolerance,proof_index=self.open_index if cost_views is None else None,
                         _failed_car=failed if target or any(s.mode=='car' for s in sources) else None,
                         incumbents=(incumbent[2],) if incumbent is not None and incumbent[:2]==(sources,target) else ())
-                else:result,cost_views=query(sources,target,cost_views)
+                else:result,cost_views,island=query(sources,target,cost_views)
                 if result is not None:break
             if entry_trial:
                 for i,(before,after) in enumerate(zip(origin[0],sources)):
@@ -740,10 +740,10 @@ class _SearchRun:
             def query(ss,tt,views):
                 nonlocal traffic
                 traffic=evaluate_model(ss,tt,None)
-                return (traffic.nominal if initial.nominal is None or usable(traffic,ss) else None),traffic.nominal_views
+                return (traffic.nominal if initial.nominal is None or usable(traffic,ss) else None),traffic.nominal_views,traffic.island
             (ss,tt,result),_=e._route_model(*origin,self.coverage,cancel,self.radius,after_failure=True,
                 cost_views=traffic.nominal_views,seed_point=baseline.point,deadline=self.connection_deadline,
-                previous=self.previous,entries=entries,loaded=loaded,query=query)
+                previous=self.previous,entries=entries,loaded=loaded,query=query,island=initial.island)
             if result is not None:
                 self.sources,self.target,self.recovered_traffic=ss,tt,slots(ss)
             else:
