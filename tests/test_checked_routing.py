@@ -112,3 +112,48 @@ def test_lazy_checked_optimum_matches_full_traffic_oracle(monkeypatch,seed,modes
     again=evaluate(net,starts,target,flags,client,tolerance=0.,max_requests=20)
     assert again.nominal.seconds==pytest.approx(oracle.seconds,abs=1e-6)
     assert client.run.requests==requests
+
+
+def test_transfer_overlay_reuses_only_identical_split_topology():
+    from custom_components.meetup.solver import make_overlay
+    a,b=xy(0),xy(100)
+    net=compile_network(osm([a,b],[((1,2),{'maxspeed':'36'})]))
+    starts=(src(net,a,'taxi'),src(net,b,'walking'))
+    def view(left,rate):
+        return TrafficCostView(net.car,{0:Observation('vector',1.,1.,1.,((left,.8,rate,rate,rate),))},'checked')
+    one=make_overlay(net,starts,None,(view(.2,2.),None))
+    assert make_overlay(net,starts,None,(view(.2,3.),None)) is one
+    two=make_overlay(net,starts,None,(view(.3,3.),None))
+    assert two is not one
+    moved=(src(net,xy(40),'taxi'),starts[1])
+    assert make_overlay(net,moved,None,(view(.3,3.),None)) is not two
+
+
+def test_checked_view_reuse_respects_coverage_mask(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    a,b=xy(0),xy(100)
+    net=compile_network(osm([a,b],[((1,2),{'maxspeed':'36'})]))
+    starts=(src(net,a,'car'),);target=prepare_target(net,ConnectorGuard(net),b,1.)
+    base=solve(net,starts,target)
+    covered=bytes([1])*len(net.car.arc_edge)
+    monkeypatch.setattr(Matcher,'bulk',lambda self,run,cancel=None:Evidence(covered=covered))
+    created=[]
+    def count(*args,**kwargs):
+        created.append(args[2])
+        return TrafficCostView(*args,**kwargs)
+    monkeypatch.setattr(scheduler,'TrafficCostView',count)
+    client=FakeClient()
+    def run():
+        return evaluate(net,starts,target,(True,),client,static=base,tolerance=0.,max_requests=0,cache_only=True)
+    first=run()
+    assert first.nominal is not None
+    assert first.reason=='local_within_tolerance'
+    assert created.count('checked')==1 and 'lower' not in created
+    second=run()
+    assert second.nominal.seconds==pytest.approx(first.nominal.seconds)
+    assert created.count('checked')==1
+    # Same sparse observation dictionary, different checked arc coverage.
+    covered=bytes(len(net.car.arc_edge))
+    third=run()
+    assert created.count('checked')==2
+    assert third.nominal is None and third.candidate is not None
