@@ -1,7 +1,7 @@
-name: Random Oberbayern PBF routing
+name: Paired random Oberbayern Main vs PR54
 on:
   push:
-    branches: [main, 'test/**']
+    branches: ['benchmark/paired-main-pr54-20261211']
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,7 +25,7 @@ jobs:
   random:
     needs: osm
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
@@ -38,6 +38,13 @@ jobs:
           - {min: 25, max: 40}
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          ref: 6b2e4462e778963d1108f7dc1536101b5985964b
+          path: base
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: 4a5836b740f07bd59e53dbee6d6d1dede84bb762
+          path: pr
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.13'
@@ -58,7 +65,36 @@ jobs:
           mkdir -p "$RUNNER_TEMP/results"
           seed=$((GITHUB_RUN_ID*100000 + GITHUB_RUN_ATTEMPT*10000 + MIN_KM*100 + PEOPLE*10 + BATCH))
           cp "$RUNNER_TEMP/osm/SHA256SUMS" "$RUNNER_TEMP/results/PBF_SHA256SUMS"
-          python -u scripts/random_oberbayern.py --pbf "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" --people "$PEOPLE" --min-km "$MIN_KM" --max-km "$MAX_KM" --seed "$seed" --output "$RUNNER_TEMP/results/random.json" | tee "$RUNNER_TEMP/results/random.log"
+          printf 'main=%s\npr=%s\nseed=%s\n' '6b2e4462e778963d1108f7dc1536101b5985964b' '4a5836b740f07bd59e53dbee6d6d1dede84bb762' "$seed" > "$RUNNER_TEMP/results/refs.txt"
+          # Alternate order to reduce systematic warm-run bias.
+          order="base pr"
+          if [ "$BATCH" = 1 ]; then order="pr base"; fi
+          for variant in $order; do
+            mkdir -p "$RUNNER_TEMP/results/$variant"
+            if (cd "$GITHUB_WORKSPACE/$variant" && python -u scripts/random_oberbayern.py --pbf "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" --people "$PEOPLE" --min-km "$MIN_KM" --max-km "$MAX_KM" --seed "$seed" --output "$RUNNER_TEMP/results/$variant/random.json") | tee "$RUNNER_TEMP/results/$variant/random.log"; then
+              echo 0 > "$RUNNER_TEMP/results/$variant/exit-code"
+            else
+              echo "$?" > "$RUNNER_TEMP/results/$variant/exit-code"
+            fi
+          done
+          python - "$RUNNER_TEMP/results" <<'PY'
+          import json, sys
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          a,b=(json.loads((p/v/'random.json').read_text()) for v in ('base','pr'))
+          same=len(a['cases'])==len(b['cases'])==12 and all(x['case']==y['case'] for x,y in zip(a['cases'],b['cases']))
+          pairs=[]
+          for x,y in zip(a['cases'],b['cases']):
+              if x['case']!=y['case']:continue
+              for u,v in zip(x['rows'],y['rows']):
+                  keys=('route_available','eta','individual_seconds','path_km','latitude','longitude','status','certified','snap_recovered','loaded_tiles','loaded_edges','traffic_requests','traffic_reason','map_reason','solver_work','audit_errors')
+                  pairs.append(dict(case=x['case']['case'],phase=u.get('phase'),same_phase=u.get('phase')==v.get('phase'),main_seconds=u.get('seconds'),pr_seconds=v.get('seconds'),differences={k:[u.get(k),v.get(k)] for k in keys if u.get(k)!=v.get(k)}))
+          summary=dict(identical_inputs=same,main_stats=a['stats'],pr_stats=b['stats'],main_failures=a['failures'],pr_failures=b['failures'],pairs=pairs)
+          (p/'comparison.json').write_text(json.dumps(summary,indent=2))
+          print('PAIRED_RANDOM_SUMMARY',json.dumps({k:v for k,v in summary.items() if k!='pairs'}),flush=True)
+          assert same and len(pairs)==48 and all(x['same_phase'] for x in pairs), 'Input/phase mismatch or incomplete case generation'
+          if any(int((p/v/'exit-code').read_text()) for v in ('base','pr')):raise SystemExit('One or both routing gates failed; see paired artifacts')
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
