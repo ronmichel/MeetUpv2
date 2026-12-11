@@ -143,7 +143,7 @@ def extend_roots(src,roots,*,uncertain=True):
     return replace(src,roots=roots,recovered=True,position_assumption_uncertain=src.position_assumption_uncertain or uncertain,group=None if uncertain else src.group)
 
 
-def walking_component(network,attachment,coverage,*,limit=None,cancel=None,directed=False,reverse=False,seen=None):
+def walking_component(network,attachment,coverage,*,cancel=None,directed=False,reverse=False,seen=None):
     """Sealed physical component, or sealed directed snap reachability."""
     g=network.walk;seen=set() if seen is None else seen;a,b=g.endpoints(attachment.edge);f=attachment.fraction;flags=g.edge_flags[attachment.edge]
     stack=[n for n,allowed in ((a,f<=0 or flags&(FWD if reverse else BWD)),(b,f>=1 or flags&(BWD if reverse else FWD))) if allowed] if directed else [a,b]
@@ -152,7 +152,7 @@ def walking_component(network,attachment,coverage,*,limit=None,cancel=None,direc
         u=stack.pop()
         if u in seen:continue
         seen.add(u)
-        if (limit is not None and len(seen)>limit) or coverage is not None and not strictly_covered(g.point(u),coverage.keys):return False,seen
+        if coverage is not None and not strictly_covered(g.point(u),coverage.keys):return False,seen
         if directed:stack.extend(v for v,_,_ in g.outgoing(u,reverse))
         else:
             for e in row(g.incidence_offsets,g.incidence_edges,u):

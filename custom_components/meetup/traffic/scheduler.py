@@ -75,11 +75,15 @@ def verified_route(network,result,nominal,pessimistic):
         for v,u,r in zip(nominal,pessimistic,result.routes))
 
 
+def _used_arcs(network,target,sources,flags,*results):
+    return {a for result in results if result for f,src,r in zip(flags,sources,result.routes) if f for a in route_evidence(network,target,src,r)}
+
+
 def revalidate_witness(network,sources,target,flags,traffic,session,client,snapshot,cancel=None):
     """Reprice a feasible witness on the current graph and pinned evidence."""
     if traffic is None or traffic.nominal is None or not snapshot<=session.run.snapshot.keys():return None
     matcher=Matcher.shared(network,client);observations=Evidence()
-    used=set().union(*(route_evidence(network,target,s,r) for f,s,r in zip(flags,sources,traffic.nominal.routes) if f))
+    used=_used_arcs(network,target,sources,flags,traffic.nominal)
     for a in used:
         if cancel:cancel()
         observations[a]=matcher.observe(a,session.run)
@@ -111,8 +115,7 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
     strict_fixed=target is not None and not target.meeting_only and any(s.mode=='car' for s in sources)
     static_arcs={a for f,r in zip(flags,static.routes if static is not None else ()) if f for a in r.arcs}
     def evidence(src,route):return route_evidence(network,target,src,route)
-    def arcs_of(*results):
-        return {a for result in results if result for f,src,r in zip(flags,sources,result.routes) if f for a in evidence(src,r)}
+    def arcs_of(*results):return _used_arcs(network,target,sources,flags,*results)
     def observe(arcs,*,log=True):
         arcs=[a for a in arcs if observations.get(a) is None]
         if not arcs:return
