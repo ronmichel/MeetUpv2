@@ -49,7 +49,7 @@ class TrafficCostView:
     """Dense full-arc costs plus sparse exact interval overrides."""
     def __init__(self,car,observations=None,kind='nominal',*,enabled=True):
         if kind not in ('lower','nominal','upper'):raise ValueError('invalid traffic view')
-        self.kind=kind;self.enabled=enabled;self.pieces={};self.states={};self.known=set()
+        self.kind=kind;self.enabled=enabled;self.pieces={};self.states={};self.known=set();self.has_closures=False
         self.costs=array('d',[inf])*len(car.arc_base_time) if enabled and kind=='upper' else array('d',car.arc_base_time)
         self.covered=getattr(observations,'covered',b'')
         if not enabled:return
@@ -65,6 +65,7 @@ class TrafficCostView:
             if o.known and (isfinite(o.hi) or o.state=='closed'):self.known.add(a)
             if o.pieces:
                 self.pieces[a]=tuple((l,r,base*(lo,nom,hi)[pos]) for l,r,lo,nom,hi in o.pieces)
+            if not isfinite(self.costs[a]) or any(not isfinite(rate) for _,_,rate in self.pieces.get(a,())):self.has_closures=True
     def cost(self,a,l=0.,r=1.):
         if r<=l:return 0.
         pieces=self.pieces.get(a)
