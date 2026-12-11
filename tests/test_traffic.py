@@ -1686,3 +1686,16 @@ def test_moved_nominal_warm_witness_is_repriced_and_never_a_proof(monkeypatch,cl
     if reference is not None:
         assert actual.nominal.seconds==pytest.approx(reference.seconds,abs=1e-6)
         assert reprice_witness(n,moved,None,actual.nominal,(view,view)) is not None
+
+
+def test_entry_domain_keeps_majority_on_their_existing_car_roots():
+    from custom_components.meetup import search
+    points=[xy(0),xy(100),xy(1000),xy(1100),xy(1200)]
+    n=compile_network(osm(points,[((1,2),{}),((3,4,5),{})]))
+    starts=tuple(src(n,p,'car') for p in (points[0],points[2],points[4]))
+    e=search.SearchEngine(None,None);e.network=n
+    assert solve(n,starts) is None
+    domains=e._entry_domains(starts,None,(None,)*3,{},points[0],None)
+    assert callable(domains[0]) and domains[1] is None and domains[2] is None
+    assert not domains[0](starts[0].roots[0].edge,starts[0].roots[0].point)
+    assert domains[0](starts[1].roots[0].edge,starts[1].roots[0].point)
