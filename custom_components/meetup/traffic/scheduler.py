@@ -109,8 +109,11 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
     def arcs_of(*results):
         return {a for result in results if result for f,s,r in zip(flags,sources,result.routes) if f for a in route_evidence(network,target,s,r)}
     def views(kind):
-        v=TrafficCostView(network.car,observations,kind)
-        return tuple(v if f else None for f in flags)
+        cache=memo['views'][1]
+        if kind not in cache:
+            v=TrafficCostView(network.car,observations,kind)
+            cache[kind]=tuple(v if f else None for f in flags)
+        return cache[kind]
     def refresh():
         nonlocal observations
         observations=matcher.bulk(run,cancel)
@@ -118,6 +121,9 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
             for a in seen:
                 if cancel:cancel()
                 if observations.get(a) is None:observations[a]=matcher.observe(a,run)
+        cached=memo.get('views')
+        if cached is not None and cached[0]==observations:observations=cached[0]
+        else:memo['views']=(observations,{})
     def check():
         if cancel:cancel()
         if best is not None and remaining()<=0:raise TrafficTimeLimit
@@ -166,8 +172,8 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
     if static is not None and static.group_lower is None:memo['static']=static
     elif 'static' not in memo:memo['static']=solve(network,sources,target,cost_views=tuple(None for _ in flags),cancel=cancel,coverage=coverage)
     static=candidate=memo['static']
+    if strategy!='vector':seen.update(arcs_of(candidate))
     refresh()
-    if strategy!='vector':seen.update(arcs_of(candidate));refresh()
     first=True;published=None;requested=candidate
     try:
         while candidate is not None or first:
@@ -225,7 +231,8 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
             if best is not None and best.seconds<=candidate.seconds+tolerance+1e-8:
                 # Preserve the existing conservative interval certificate. A
                 # successfully checked but ambiguous speed need not be exact.
-                lv,uv=views('lower'),views('upper')
+                lv=optimistic if all(o.lo==o.nominal and all(l==n for _,_,l,n,_ in o.pieces) for o in observations.values()) else views('lower')
+                uv=views('upper')
                 if same_costs(lv,optimistic):
                     lower=candidate
                 elif prove:lower=route(lv,'lower')
