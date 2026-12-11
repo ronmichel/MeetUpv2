@@ -1610,3 +1610,25 @@ def test_solver_rejects_disappeared_taxi_transfer_cut():
     candidate=Result(points[1],(Route(40.,(('walk',points[0],cut,50.,None),('car',cut,points[1],50.,arc))),Route(80.,(('walk',points[2],points[1],100.,None),))),0,0,None)
     views=(None,None);overlay=make_overlay(net,starts,None,views)
     assert reprice_witness(net,starts,None,candidate,views,overlay) is None
+
+
+@pytest.mark.parametrize('raises',[True,False])
+def test_tile_unavailable_does_not_block_batch(raises):
+    from custom_components.meetup.traffic.scheduler import TrafficSession
+    client=FakeClient();session=TrafficSession(client.begin())
+    missing=('vector',(13,1,1));other=('vector',(13,2,1))
+    original=client.fetch;calls=[]
+    def fetch(run,kind,key,**kwargs):
+        calls.append((kind,key))
+        if (kind,key)==missing:
+            if raises:raise FetchDeferred('no_tile_progress')
+            return None
+        return original(run,kind,key,**kwargs)
+    client.fetch=fetch
+    assert session.acquire(client,[missing,other])[0]
+    assert session.failure is None and session.tile_failures=={missing}
+    assert session.run.get(*other)==()
+    assert not session.acquire(client,[missing,other])[0] and calls==[missing,other]
+    client.error='auth_disabled';client.fetch=original
+    assert not session.acquire(client,[('vector',(13,3,1)),('vector',(13,4,1))])[0]
+    assert session.failure=='auth_disabled' and ('vector',(13,4,1)) not in session.attempted

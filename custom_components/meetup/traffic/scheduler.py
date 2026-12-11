@@ -37,6 +37,7 @@ class TrafficSession:
     failure:str|None=None
     remaining:object=None
     on_evidence:object=None
+    tile_failures:set=field(default_factory=set)
 
     def fetch(self,client,kind,key,*,cache_only=False,remaining=None):
         left=min(self.remaining() if self.remaining else inf,remaining() if remaining else inf)
@@ -56,6 +57,7 @@ class TrafficSession:
                 if self.run.get(kind,k) is None:raise FetchDeferred('no_tile_progress')
                 changed=True
             except FetchDeferred as exc:
+                if str(exc)=='no_tile_progress':self.tile_failures.add((kind,k));continue
                 self.failure=str(exc)
                 if self.failure=='request_budget':self.exhausted.add(kind)
                 break
@@ -274,7 +276,7 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
             witnesses['complete']=memo=(evidence_key() if strategy=='vector' else observations.copy(),(lo,nom,up,nv),uv);return memo[1]
         except TrafficTimeLimit:
             reason='time_limit';return None,nom,up,nv
-    def needs(*results):
+    def needs(*results,failed=False):
         weights={}
         for result in filter(None,results):
             for f,src,route in zip(flags,sources,result.routes):
@@ -288,7 +290,7 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
                         elif strategy in ('hybrid','raster_first') and kind=='raster' and 'vector' not in session.exhausted:kind='vector'
                         else:continue
                     for key in keys:
-                        if run.get(kind,key) is None and (kind,key) not in session.attempted:weights[kind,key]=max(weights.get((kind,key),0.),route.seconds)
+                        if run.get(kind,key) is None and ((kind,key) not in session.attempted or failed and (kind,key) in session.tile_failures):weights[kind,key]=max(weights.get((kind,key),0.),route.seconds)
         return weights
     def acquire(needed):
         nonlocal fetch_seconds
@@ -327,6 +329,8 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
         if not can_fetch():reason=session.failure or 'cache_only';break
         if acquire(needed):refresh()
         elif session.failure and not can_fetch():reason=session.failure;break
+    if reason in ('optimality_unproven','unobserved_or_ambiguous_path','traffic_no_route') and session.tile_failures.intersection(needs(lower,nominal or static,upper,failed=True)):
+        reason='no_tile_progress'
     # Mandatory nominal validation always uses the current pinned evidence.
     if cancel:cancel()
     incomplete=bool(nominal and any(f and not view.complete(evidence(src,r)) for f,src,view,r in zip(flags,sources,nominal_views,nominal.routes)))

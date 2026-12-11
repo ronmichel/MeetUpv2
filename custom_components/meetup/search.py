@@ -558,7 +558,7 @@ class _SearchRun:
         self.max_area=max(max_area,sum(map(tile_area,self.seeds)));self.connection_area=max(4096.,self.max_area)
         self.span=max(distance(a.point,b.point) for a in positions for b in positions)
         self.unavailable_tiles=set();self.reason=None;self.blocked=False
-        self.routes={};self.progress=None;self.connected=False
+        self.routes={};self.progress=None;self.connected=False;self.session=None
 
     def hard_deadline(self):
         return min(self.expansion_deadline,self.connection_deadline+45) if self.connected and not self.cache_only else self.connection_deadline
@@ -570,6 +570,8 @@ class _SearchRun:
     def acquire(self,keys,deadline=None):
         loaded,error=self.engine._acquire(keys,cache_only=self.cache_only,cancel=self.timed_cancel,deadline=self.connection_deadline if deadline is None else deadline)
         self.unavailable_tiles.update(k for k in keys if k not in self.engine.records)
+        if loaded and self.session:
+            self.session.attempted.difference_update(self.session.tile_failures);self.session.tile_failures.clear()
         self.reason=_prefer(self.reason,error);self.blocked=self.blocked or error in _HARD_ERRORS
         return loaded,error
 
