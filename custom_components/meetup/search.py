@@ -375,11 +375,17 @@ class SearchEngine:
                 # On large mixed graphs a connected undirected component
                 # does not imply a common directed meeting domain. Check
                 # small loaded directed pockets before exhausting Dijkstra.
-                if island is None and target is None and cost_views is None and len(self.network.car.arc_edge)>=100000 and any(s.mode=='car' for s in sources) and any(s.mode=='walking' for s in sources):
-                    pocket=make_overlay(self.network,sources,None,(),cancel=cancel).isolated(sources,(None,)*len(sources),None,limit=16384,cancel=cancel)
+                if island is None and target is None and cost_views is None and len(self.network.car.arc_edge)>=100000 and incumbent is None and any(s.mode=='car' for s in sources) and any(s.mode=='walking' for s in sources):
+                    # Taxi only enlarges its own reachability domain. A
+                    # disjoint intersection of the mandatory Car/Walk
+                    # domains already excludes a common meeting.
+                    slots=[i for i,s in enumerate(sources) if s.mode!='taxi']
+                    required=tuple(sources[i] for i in slots)
+                    pocket=make_overlay(self.network,sources,None,(),cancel=cancel).isolated(required,(None,)*len(required),None,limit=inf,cancel=cancel)
                     if pocket is not None:
-                        i,nodes,_=pocket
-                        sealed=not any(v in getattr(self.open_index,k) for k,v in nodes) and coverage.clearance(sources[i].point)>max(radius,max(a.meters for a in sources[i].roots))+SAFETY
+                        i,nodes,_=pocket;i=slots[i]
+                        opened={k:set(getattr(self.open_index,k)) for k in ('car','walk')}
+                        sealed=not any(v in opened[k] for k,v in nodes) and coverage.clearance(sources[i].point)>max(radius,max(a.meters for a in sources[i].roots))+SAFETY
                         island=(i,nodes,sealed)
                         event('directed_loaded_pocket',slot=i,size=len(nodes),sealed=sealed)
             if island is None and not after_failure:
