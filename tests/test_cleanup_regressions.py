@@ -542,8 +542,10 @@ def test_cancel_deadline_keeps_witness(tmp_path,monkeypatch,connection_seconds):
         row=static(*args,**kwargs);clock[0]=connection_seconds;return row
     monkeypatch.setattr(engine,'_route_positions',delayed)
     def proof(*args,**kw):
-        clock[0]=connection_seconds+44.;args[-1]()
-        clock[0]=connection_seconds+46.;args[-1]()
+        if connection_seconds<45.:
+            clock[0]=44.;args[-1]()
+            clock[0]=46.
+        args[-1]()
         pytest.fail('deadline must interrupt proof')
     monkeypatch.setattr(search,'proof',proof)
     out=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),(False,False),radius=10.)
