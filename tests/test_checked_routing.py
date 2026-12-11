@@ -157,3 +157,26 @@ def test_checked_view_reuse_respects_coverage_mask(monkeypatch):
     third=run()
     assert created.count('checked')==2
     assert third.nominal is None and third.candidate is not None
+
+
+@pytest.mark.parametrize('modes',[('car','car'),('walking','taxi'),('taxi','taxi')])
+@pytest.mark.parametrize('rate',[2.,float('inf')])
+def test_unchanged_continuous_optimum_needs_no_second_solve(monkeypatch,modes,rate):
+    from custom_components.meetup.traffic import scheduler
+    a,b,c,d=xy(0),xy(100),xy(200),xy(100,300)
+    net=compile_network(osm([a,b,c,d],[((1,2,3),{'maxspeed':'36'}),((2,4),{'maxspeed':'36'})]))
+    starts=tuple(src(net,p,mode) for p,mode in zip((a,c),modes))
+    flags=tuple(mode!='walking' for mode in modes)
+    base=solve(net,starts)
+    rows=Evidence((arc,Observation('vector',1.,1.,1.,((.2,.7,rate,rate,rate),))
+                       if net.car.edge_way[net.car.arc_edge[arc]]==101 else Observation('unmonitored',1.,1.,1.))
+                  for arc in range(len(net.car.arc_edge)))
+    view=TrafficCostView(net.car,rows,'checked')
+    oracle=solve(net,starts,cost_views=tuple(view if f else None for f in flags),reuse=False)
+    assert oracle.seconds==pytest.approx(base.seconds,abs=1e-7)
+    monkeypatch.setattr(Matcher,'bulk',lambda self,run,cancel=None:rows.copy())
+    monkeypatch.setattr(scheduler,'solve',lambda *a,**kw:pytest.fail('unchanged continuous optimum solved again'))
+    out=evaluate(net,starts,None,flags,FakeClient(),static=base,tolerance=0.,max_requests=0)
+    assert out.reason=='local_within_tolerance'
+    assert out.nominal.seconds==pytest.approx(oracle.seconds,abs=1e-7)
+    assert all(not f or out.nominal_views[i].complete(r.arcs) for i,(f,r) in enumerate(zip(flags,out.nominal.routes)))
