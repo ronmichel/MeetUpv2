@@ -107,7 +107,7 @@ class SearchEngine:
         self.provider=provider;self.prepared=prepared;self.client=traffic_client
         self.records={};self._invalidate_graph_memos();self.last_together=False;self.previous_point=None;self.previous_modes=None;self.previous_snaps={};self.map_span=None;self.near_groups=();self.group_sources=();self.witness_tiles=set()
     def _invalidate_graph_memos(self):
-        self.key=None;self.network=None;self.guard=None;self.open_index=None;self.static_memo=None;self.target_memo=None;self.source_memo={};self.proof_memo=None;self._prepared_dirty=False;self._compiled_records={}
+        self.key=None;self.network=None;self.guard=None;self.open_index=None;self.static_memo=None;self.target_memo=None;self.source_memo={};self._prepared_dirty=False;self._compiled_records={}
     def clear(self):
         self.records.clear();self.provider.disk.protect(());self._invalidate_graph_memos();self.previous_point=None;self.previous_modes=None;self.previous_snaps.clear();self.map_span=None;self.near_groups=();self.witness_tiles.clear();self.provider.disk.clear();self.provider.repair_after.clear();self.prepared.clear()
     @traced('graph_activation')
@@ -1031,10 +1031,8 @@ class _SearchRun:
                     else:
                         self.meta=_FALLBACK_META.copy();self.remember_current()
                         if self.blocked:break
-                        proof_key=(self.tolerance,tuple(self.domains[i] for i in self.mobile),self.sources,self.target,self.result)
-                        if e.proof_memo is None or e.proof_memo[0]!=proof_key:
-                            e.proof_memo=(proof_key,proof(e.network,e.open_index,self.sources,self.target,self.result,self.coverage,proof_key[1],self.tolerance,cancel))
-                        self.meta=dict(e.proof_memo[1]);self.remember_current()
+                        self.meta=proof(e.network,e.open_index,self.sources,self.target,self.result,self.coverage,tuple(self.domains[i] for i in self.mobile),self.tolerance,cancel)
+                        self.remember_current()
                 elif self.sources and not deferred and sealed_unreachable(e.network,e.open_index,self.sources,self.target,self.coverage,tuple(self.domains[i] for i in self.mobile),cancel):
                     if not self.recover_last():
                         self.pending=monotonic()>=self.connection_deadline;self.reason='map_time_limit' if self.pending else 'sealed_unreachable_conditional';break

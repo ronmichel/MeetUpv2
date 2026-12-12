@@ -212,6 +212,14 @@ def sealed_unreachable(network,index,sources,target,coverage,radii,cancel=None):
     A relaxed prefix admits every legal mode/transfer and ignores turns.
     Infinity is useful only after complete traversal, not after a work cap.
     """
+    from .solver import model_memo
+    if cancel:cancel()
+    sources=tuple(sources);radii=tuple(radii)
+    return model_memo(network,'_sealed_proofs',(index,coverage,sources,target,radii),
+                      lambda:_sealed_unreachable(network,index,sources,target,coverage,radii,cancel))
+
+
+def _sealed_unreachable(network,index,sources,target,coverage,radii,cancel):
     if not sources or target is not None and target.air_fallback or not snap_covered(network,index,sources,target,coverage,radii):return False
     opened={'walk':set(index.walk),'car':set(index.car)}
     for src in sources:
@@ -250,6 +258,21 @@ def snap_metadata(network,index,sources,target,result,coverage,radii):
 
 @traced('map_proof',lambda data:{k:v for k,v in data.items() if k not in ('frontier_scores','frontier_hints','target_frontier','target_frontier_tiles')})
 def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=None,*,continuous=None):
+    """Memoize a completed certificate on its exact graph and bound inputs."""
+    from .solver import model_memo
+    if cancel:cancel()
+    sources=tuple(sources);radii=tuple(radii)
+    # Traffic evidence enters this physical proof only through the lower
+    # and upper witnesses. An unchanged bound need not be proved twice.
+    witness=result if continuous is None else (result.individual_seconds,result.parkings,result.group_lower)
+    lower=(continuous.individual_seconds,continuous.group_lower) if continuous else continuous
+    key=(index,coverage,sources,target,radii,tolerance,witness,lower)
+    cached=model_memo(network,'_map_proofs',key,lambda:_proof(network,index,sources,target,result,coverage,radii,tolerance,cancel,continuous))
+    return dict(cached,frontier_scores=dict(cached['frontier_scores']),frontier_hints=dict(cached['frontier_hints']))
+
+
+def _proof(network,index,sources,target,result,coverage,radii,tolerance,cancel,continuous):
+    from .solver import model_memo
     fixed=target is not None;static_proof=continuous is None
     free=tuple(r if s.mode=='car' else 0. for s,r in zip(sources,radii))
     air=physical_lower(sources,target,free,car_cap=network.max_speed_mps)
@@ -260,34 +283,41 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
     snap=snap_metadata(network,index,sources,target,result,coverage,radii)
     sealed=snap['snap_covered']
     physical_ready=sealed and static_proof and air>=U-tolerance-1e-8 and air<=U+1e-7
-    # For a fixed goal, any excursion must cross the covered boundary
-    # twice. The sum of conservative clearances is a cheap lower bound.
-    coarse=tuple((max(0.,coverage.clearance(s.point)-r)+coverage.clearance(target.point))/v*(1-1e-9)
-                 for s,r,v in zip(sources,free,speed_caps(sources,network.max_speed_mps))) if fixed and sealed and not physical_ready else ()
-    coarse_ready=bool(coarse and max(min(t,c) for t,c in zip(result.individual_seconds,coarse))>=U-tolerance-1e-8)
-    geo={} if physical_ready or coarse_ready else geographic_frontier(sources,target,coverage,free,per_source=fixed,car_cap=network.max_speed_mps)
-    exit_scores={k:[inf]*len(sources) for k in geo} if fixed else None
-    geo_min=coarse if coarse_ready else tuple(min((v[i] for v in geo.values()),default=inf) for i in range(len(sources))) if fixed else min(geo.values(),default=inf)
-    sufficient=(max(min(t,v) for t,v in zip(result.individual_seconds,geo_min)) if fixed else geo_min)>=U-tolerance-1e-8
+    # The physical outside bound does not depend on the loaded-model
+    # lower witness. Reuse it across traffic acquisition and certification.
+    def outside_bounds():
+        # For a fixed goal, any excursion must cross the covered boundary
+        # twice. The sum of conservative clearances is a cheap lower bound.
+        coarse=tuple((max(0.,coverage.clearance(s.point)-r)+coverage.clearance(target.point))/v*(1-1e-9)
+                     for s,r,v in zip(sources,free,speed_caps(sources,network.max_speed_mps))) if fixed and sealed and not physical_ready else ()
+        coarse_ready=bool(coarse and max(min(t,c) for t,c in zip(result.individual_seconds,coarse))>=U-tolerance-1e-8)
+        geo={} if physical_ready or coarse_ready else geographic_frontier(sources,target,coverage,free,per_source=fixed,car_cap=network.max_speed_mps)
+        exit_scores={k:[inf]*len(sources) for k in geo} if fixed else None
+        geo_min=coarse if coarse_ready else tuple(min((v[i] for v in geo.values()),default=inf) for i in range(len(sources))) if fixed else min(geo.values(),default=inf)
+        sufficient=(max(min(t,v) for t,v in zip(result.individual_seconds,geo_min)) if fixed else geo_min)>=U-tolerance-1e-8
+        check_loaded=sealed and not physical_ready
+        interior=open_interior_lower(network,index,sources,target,free,fixed,cancel) if check_loaded else zero
+        from .solver import first_exit_lower
+        domains=[];domain=0.;graph=zero
+        if check_loaded and not sufficient:
+            forward=result.forward if static_proof else ()
+            # A sealed empty frontier or complete reused forward prefixes can
+            # already prove the bound. Avoid flooding a second walking domain.
+            shortcut=not fixed and (not (index.walk or index.car) or forward and all(v is not None for v in forward[-1]))
+            if shortcut:
+                graph=first_exit_lower(network,index,sources,target,U,cancel=cancel,forward=forward)
+            if not shortcut or min(max(geo_min,graph),interior)<U-tolerance-1e-8:
+                if not fixed:domain=closed_walk_lower(network,index,sources,coverage,free,cancel,horizon=U,domains=domains)
+                graph=first_exit_lower(network,index,sources,target,U,cancel=cancel,per_source=fixed,exit_scores=exit_scores,two_sided=fixed,forward=forward,domains=domains)
+        return geo,exit_scores,geo_min,interior,graph,domain
+    outside_key=(index,coverage,sources,target,radii,tolerance,result.individual_seconds,result.parkings,static_proof)
+    geo,exit_scores,geo_min,interior,graph,domain=model_memo(network,'_outside_bounds',outside_key,outside_bounds)
     check_loaded=sealed and not physical_ready
     if static_proof and check_loaded:
         from .solver import continuous_relaxation
         continuous=continuous_relaxation(network,sources,target,result,cancel=cancel,coverage=coverage)
     loaded=continuous.group_lower if continuous and continuous.group_lower is not None else continuous.seconds if continuous else 0.
     loaded_times=continuous.individual_seconds if continuous else (0.,)*len(sources)
-    interior=open_interior_lower(network,index,sources,target,free,fixed,cancel) if check_loaded else zero
-    from .solver import first_exit_lower
-    domains=[];domain=0.;graph=zero
-    if check_loaded and not sufficient:
-        forward=result.forward if static_proof else ()
-        # A sealed empty frontier or complete reused forward prefixes can
-        # already prove the bound. Avoid flooding a second walking domain.
-        shortcut=not fixed and (not (index.walk or index.car) or forward and all(v is not None for v in forward[-1]))
-        if shortcut:
-            graph=first_exit_lower(network,index,sources,target,U,cancel=cancel,forward=forward)
-        if not shortcut or min(max(geo_min,graph),interior)<U-tolerance-1e-8:
-            if not fixed:domain=closed_walk_lower(network,index,sources,coverage,free,cancel,horizon=U,domains=domains)
-            graph=first_exit_lower(network,index,sources,target,U,cancel=cancel,per_source=fixed,exit_scores=exit_scores,two_sided=fixed,forward=forward,domains=domains)
     # Conditional stable attachments and complete-way incidence only.
     if fixed:
         outside_by_source=tuple(min(max(g,n),a) for g,n,a in zip(geo_min,graph,interior)) if sealed else zero
