@@ -6,8 +6,7 @@ from .matching import Evidence,Matcher,TrafficCostView,raster_candidate
 from ..overpass import FetchDeferred
 from ..solver import solve,continuous_relaxation,make_overlay,route_evidence,reprice_witness,_boarding_exceptions
 from ..csr_graph import ROADS,STOP
-from ..zone_approach import TargetSnap,TIE_METERS
-from ..tile_grid import distance
+from ..zone_approach import TargetSnap
 from ..flightlog import active,record,traced
 
 
@@ -114,7 +113,10 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
     checked=optimistic=tuple(None for _ in flags);seen=set();fetch_seconds=0.
     def arcs_of(*results):
         return {a for result in results if result for f,s,r in zip(flags,sources,result.routes) if f for a in route_evidence(network,target,s,r)}
-    def views(kind):
+    def views(kind,arcs=None):
+        if arcs is not None:
+            v=TrafficCostView(network.car,observations,kind,arcs=arcs)
+            return tuple(v if f else None for f in flags)
         cache=memo['views'][1]
         if kind not in cache:
             v=TrafficCostView(network.car,observations,kind)
@@ -136,17 +138,6 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
     def same_costs(a,b):
         return all(x is y or x is not None and y is not None and x.costs==y.costs and x.pieces==y.pieces and (x.kind!='checked' or x.known==y.known and x.covered==y.covered) for x,y in zip(a,b))
     def rank(r):return r.seconds,sum(r.individual_seconds)
-    def exact_upper(r):
-        # The checked witness already proves the same upper price if
-        # every driven arc has identical finite nominal and upper rates.
-        # Zero-drive and non-stoppable arrivals still need explicit pricing.
-        for f,src,path in zip(flags,sources,r.routes):
-            if not f:continue
-            if not path.arcs or not network.car.arc_flags[path.arcs[-1]]&STOP:return False
-            for a in path.arcs:
-                o=observations.get(a)
-                if o is None or not o.known or o.nominal!=o.hi or any(n!=h for _,_,_,n,h in o.pieces):return False
-        return True
     def route(costs,role,**kwargs):
         # Checked coverage can grow: a previous failure is not a proof.
         previous=memo.get(role)
@@ -179,17 +170,6 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
         old=make_overlay(network,sources,target,(),cancel=cancel)
         mapping={n:overlay.locations[k] for k,n in old.locations.items() if k[0]=='car' and n>=base and k in overlay.locations}
         def mapped(n):return n if n<base else mapping.get(n,-1)
-        parkings=[p for p in result.parkings if p is not None]
-        # Finite traffic cuts preserve directed reachability. If no new
-        # virtual stop can lie within the closest parking walk domain,
-        # the previous parking selection is still exact.
-        if parkings and all(not p.frontier and isfinite(p.walk_meters) for p in parkings) and not any(v is not None and v.has_closures for v in costs):
-            reach=max(p.walk_meters for p in parkings)+TIE_METERS+1e-5
-            if all(distance(overlay.point('car',n),target.point)>reach
-                   for k,n in overlay.locations.items() if k[0]=='car' and n>=base and k not in old.locations):
-                if all(mapped(n)>=0 for p in parkings for n in p.nodes):
-                    return replace(result,parkings=tuple(replace(p,nodes=tuple(sorted(mapped(n) for n in p.nodes))) if p else None for p in result.parkings),
-                                   parked_nodes=tuple(mapped(n) if n is not None else None for n in result.parked_nodes))
         approach=getattr(overlay,'_target_snap',None)
         if approach is None or approach.target!=target:approach=overlay._target_snap=TargetSnap(overlay,target,cancel)
         approach.cancel=cancel
@@ -264,10 +244,7 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
             # Traffic cannot improve the continuous free-flow optimum. New
             # interval cuts or closures elsewhere do not invalidate that bound.
             # Strict parking and exceptional boarding still require the old guard.
-            same_static_price=static is not None and static.group_lower is None and strict and not taxi and ov is not None and not ov.has_closures and all(
-                v is None or all(v.costs[a]==network.car.arc_base_time[a] and all(t==v.costs[a] for _,_,t in v.pieces.get(a,())) for a in r.arcs)
-                for v,r in zip(optimistic,static.routes))
-            repriced=static if same_static_price else price(static,optimistic,overlay) if static is not None and static.group_lower is None else None
+            repriced=price(static,optimistic,overlay) if static is not None and static.group_lower is None else None
             unchanged=repriced is not None and all(abs(a-b)<=1e-8 for a,b in zip(repriced.individual_seconds,static.individual_seconds))
             if island is not None:candidate=None
             elif unchanged and ov is not None and (continuous_static or not ov.pieces and not ov.has_closures):
@@ -308,7 +285,7 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
                 elif prove:lower=route(lv,'lower')
                 if lower is not None and taxi and not continuous_static and _boarding_exceptions(network):
                     lower=continuous_relaxation(network,sources,target,lower,cost_views=lv,cancel=check,coverage=coverage) if prove else None
-                upper=best if exact_upper(best) else price(best,views('upper'),overlay)
+                upper=price(best,views('upper',arcs_of(best)),overlay)
                 same_parking=not strict or lower is not None and lower.parked_nodes==candidate.parked_nodes and lower.parkings==candidate.parkings
                 if upper is not None and lower is not None and same_parking and -1e-8<=upper.seconds-lower.seconds<=tolerance+1e-8:
                     reason='local_within_tolerance';break

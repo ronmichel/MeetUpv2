@@ -52,19 +52,24 @@ def interval_cost(base,pieces,l,r):
 
 
 class TrafficCostView:
-    """Dense full-arc costs plus sparse exact interval overrides."""
-    def __init__(self,car,observations=None,kind='nominal',*,enabled=True):
+    """One interval model over either the full graph or a witness's arcs."""
+    def __init__(self,car,observations=None,kind='nominal',*,enabled=True,arcs=None):
         if kind not in ('lower','nominal','upper','checked','optimistic'):raise ValueError('invalid traffic view')
         self.kind=kind;self.enabled=enabled;self.pieces={};self.states={};self.known=set();self.has_closures=False
         restricted=kind in ('upper','checked')
-        self.costs=array('d',[inf])*len(car.arc_base_time) if enabled and restricted else array('d',car.arc_base_time)
         self.covered=getattr(observations,'covered',b'')
+        if arcs is None:
+            self.costs=array('d',[inf])*len(car.arc_base_time) if enabled and restricted else array('d',car.arc_base_time)
+            if enabled and restricted:
+                for a,covered in enumerate(self.covered):
+                    if covered:self.costs[a]=car.arc_base_time[a]
+            rows=(observations or {}).items()
+        else:
+            self.costs={a:car.arc_base_time[a] if not enabled or not restricted or a<len(self.covered) and self.covered[a] else inf for a in arcs}
+            rows=((a,o) for a in arcs if (o:=(observations if observations is not None else {}).get(a)) is not None)
         if not enabled:return
-        if restricted:
-            for a,covered in enumerate(self.covered):
-                if covered:self.costs[a]=car.arc_base_time[a]
         default_pos={'lower':0,'nominal':1,'upper':2,'checked':1,'optimistic':1}[kind]
-        for a,o in (observations or {}).items():
+        for a,o in rows:
             pos=0 if kind=='optimistic' and (not o.examined or o.ambiguous_closure) else default_pos
             base=car.arc_base_time[a];rate=(o.lo,o.nominal,o.hi)[pos]
             self.states[a]=o.state
