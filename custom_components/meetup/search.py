@@ -13,7 +13,7 @@ from .csr_graph import compile_network,routing_element,STOP,row,FWD,BWD
 from .connector import ConnectorGuard
 from .snapping import Attachment,make_source,strict_car,relax_source,last_walk,safe_walk,safe_stops,walking_component,recovery_walk_roots,extend_roots,SnapError,traffic_entry_domain,distant_car_walk
 from .zone_approach import prepare_target
-from .solver import solve,make_overlay
+from .solver import solve,make_overlay,model_memo
 from .bounds import OpenIndex,proof,outside_for_result,sealed_unreachable,snap_metadata
 from .traffic.scheduler import evaluate,TrafficSession,price_observed,revalidate_witness
 from .uncertainty import estimate,unavailable,exact_target
@@ -267,8 +267,9 @@ class SearchEngine:
     @traced('static_routing',lambda row:route_summary(row[2]))
     def _route_positions(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.,*,last_loaded=False,can_expand=False,allow_recovery=True,incumbent=None,initial_query=None):
         key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous,self.near_groups,tolerance,last_loaded,can_expand,allow_recovery,self.network.max_speed_mps)
-        if self.static_memo and self.static_memo[0]==key:
-            event('static_cache_hit');return self.static_memo[1]
+        cached=getattr(self.network,'_position_models',{}).get(key)
+        if cached is not None:
+            self.static_memo=cached;event('static_cache_hit');return cached[1]
         sources=[]
         for j,i in enumerate(mobile):
             p=positions[i];prev=previous[j] if previous else None
@@ -307,6 +308,7 @@ class SearchEngine:
         solve_key=(sources,target,tolerance,self.network.max_speed_mps)
         if self.static_memo and self.static_memo[3]==solve_key:
             self.static_memo=(key,self.static_memo[1],None,solve_key,None)
+            model_memo(self.network,'_position_models',key,lambda:self.static_memo)
             event('static_cache_hit');return self.static_memo[1]
         if initial_query is not None:
             result=initial_query(sources,target)
@@ -316,6 +318,7 @@ class SearchEngine:
             can_expand=can_expand,allow_recovery=allow_recovery,incumbent=incumbent,local=True)
         island,failed,tried=diagnosis
         self.static_memo=(key,row,island,solve_key if row[:2]==(sources,target) and row[2] is not None else None,(failed,tried,coverage.keys,radius))
+        model_memo(self.network,'_position_models',key,lambda:self.static_memo)
         return row
 
     def _entry_domains(self,sources,target,views,failed,seed_point,cancel):
@@ -358,6 +361,45 @@ class SearchEngine:
             domains[i]=None if any(reaches(a.edge,a.fraction) for a in src.roots) else accept
         return domains
 
+    def _connection_domain(self,sources,target,coverage,cancel,radius):
+        """Cache completed reachability proofs on this graph, even if inconclusive."""
+        def compute():
+            island=self._isolated_walk(sources,target,coverage,cancel,radius)
+            if island is None and target is None and cost_views is None:
+                # Physical components already cover reversible graphs.
+                # Probe a small exhausted directed domain, then prove
+                # exclusion backwards on the same loaded graph.
+                n=self.network
+                directed=getattr(n,'_directed_constraints',None)
+                if directed is None:
+                    directed=n._directed_constraints=(len(n.car.arc_edge)!=2*len(n.car.edge_len)
+                        or not n.car.unrestricted_turns or any(f&(FWD|BWD)!=(FWD|BWD) for f in n.walk.edge_flags))
+                if directed:
+                    pocket=make_overlay(n,sources,None,(),cancel=cancel).isolated(sources,(None,)*len(sources),None,cancel=cancel)
+                    if pocket is not None:
+                        i,nodes,_=pocket
+                        opened={k:set(getattr(self.open_index,k)) for k in ('car','walk')}
+                        sealed=not any(v in opened[k] for k,v in nodes) and coverage.clearance(sources[i].point)>max(radius,max(a.meters for a in sources[i].roots))+SAFETY
+                        island=(i,nodes,sealed)
+                        event('directed_loaded_pocket',slot=i,size=len(nodes),sealed=sealed)
+            return island
+        if cancel:cancel()
+        return model_memo(self.network,'_connection_domains',(sources,target,coverage.keys,radius),compute)
+
+    def _solve_connection(self,sources,target,coverage,cancel,tolerance,cost_views,incumbent):
+        """One completed weighted connection query, including exhausted models."""
+        views=tuple(cost_views) if cost_views is not None else None
+        def compute():
+            failed={}
+            result=solve(self.network,sources,target,cost_views=cost_views,cancel=cancel,coverage=coverage,
+                group_tolerance=tolerance,proof_index=self.open_index if cost_views is None else None,
+                _failed_car=failed if target or any(s.mode=='car' for s in sources) else None,
+                incumbents=(incumbent[2],) if incumbent is not None and incumbent[:2]==(sources,target) else ())
+            return result,failed
+        if cancel:cancel()
+        result,failed=model_memo(self.network,'_connection_solves',(sources,target,coverage.keys,tolerance,views),compute)
+        return result,{i:set(arcs) for i,arcs in failed.items()}
+
     def _route_model(self,sources,target,coverage,cancel,radius,*,positions=(),recovery=0.,target_recovery=0.,
                      previous=(),tolerance=0.,can_expand=False,allow_recovery=True,incumbent=None,
                      local=False,cost_views=None,seed_point=None,after_failure=False,deadline=inf,query=None,entries=None,loaded=True,island=None):
@@ -365,37 +407,16 @@ class SearchEngine:
         known=self.static_memo if after_failure and cost_views is None else None
         known=known if known and known[1]==(sources,target,None) and known[4] and known[4][2:]==(coverage.keys,radius) else None
         island=known[2] if known else island
-        failed,tried=(dict(known[4][0]),[set(x) for x in known[4][1]]) if known else ({},[set() for _ in sources])
+        failed,tried=({i:set(a) for i,a in known[4][0].items()},[set(x) for x in known[4][1]]) if known else ({},[set() for _ in sources])
         stages=('component','gps','car_nearest','guarded','unguarded') if local else ()
         steps={};visited=set();result=None;origin=(sources,target)
         while monotonic()<deadline and sources:
             if cancel:cancel()
             if not (after_failure and (known or island is not None)):
-                island=self._isolated_walk(sources,target,coverage,cancel,radius);failed.clear()
-                if island is None and target is None and cost_views is None and incumbent is None:
-                    # Physical components already cover reversible graphs.
-                    # Probe a small exhausted directed domain, then prove
-                    # exclusion backwards on the same loaded graph.
-                    n=self.network
-                    directed=getattr(n,'_directed_constraints',None)
-                    if directed is None:
-                        directed=n._directed_constraints=(len(n.car.arc_edge)!=2*len(n.car.edge_len)
-                            or not n.car.unrestricted_turns or any(f&(FWD|BWD)!=(FWD|BWD) for f in n.walk.edge_flags))
-                    if directed:
-                        pocket=make_overlay(n,sources,None,(),cancel=cancel).isolated(sources,(None,)*len(sources),None,cancel=cancel)
-                        if pocket is not None:
-                            i,nodes,_=pocket
-                            opened={k:set(getattr(self.open_index,k)) for k in ('car','walk')}
-                            sealed=not any(v in opened[k] for k,v in nodes) and coverage.clearance(sources[i].point)>max(radius,max(a.meters for a in sources[i].roots))+SAFETY
-                            island=(i,nodes,sealed)
-                            event('directed_loaded_pocket',slot=i,size=len(nodes),sealed=sealed)
+                island=self._connection_domain(sources,target,coverage,cancel,radius) if cost_views is None else self._isolated_walk(sources,target,coverage,cancel,radius);failed.clear()
             if island is None and not after_failure:
                 if query is not None:result,cost_views,island=query(sources,target,cost_views)
-                if query is None:
-                    result=solve(self.network,sources,target,cost_views=cost_views,cancel=cancel,coverage=coverage,
-                        group_tolerance=tolerance,proof_index=self.open_index if cost_views is None else None,
-                        _failed_car=failed if target or any(s.mode=='car' for s in sources) else None,
-                        incumbents=(incumbent[2],) if incumbent is not None and incumbent[:2]==(sources,target) else ())
+                else:result,failed=self._solve_connection(sources,target,coverage,cancel,tolerance,cost_views,incumbent)
                 if result is not None:break
             after_failure=False;known=None
             visited.add((sources,target))

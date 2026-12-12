@@ -4,7 +4,7 @@ from math import inf
 from time import monotonic
 from .matching import Evidence,Matcher,TrafficCostView,raster_candidate
 from ..overpass import FetchDeferred
-from ..solver import solve,continuous_relaxation,make_overlay,route_evidence,reprice_witness,_boarding_exceptions
+from ..solver import solve,continuous_relaxation,make_overlay,route_evidence,reprice_witness,_boarding_exceptions,model_memo
 from ..csr_graph import ROADS
 from ..zone_approach import TargetSnap
 from ..flightlog import active,record,traced
@@ -105,8 +105,8 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
     # endpoint optimum except for the proof-only boarding limits.
     continuous_static=not strict and (not taxi or not _boarding_exceptions(network))
     key=(tuple(sources),target,tuple(flags),matcher.strategy,matcher.zoom,coverage)
-    oldkey,memo=getattr(network,'_checked_traffic_memo',(None,{}))
-    if oldkey!=key:memo={};network._checked_traffic_memo=(key,memo)
+    memo=model_memo(network,'_traffic_models',key,dict)
+    network._checked_traffic_memo=(key,memo)
     observations=Evidence();best=lower=upper=candidate=None;island=None;reason='optimality_unproven'
     checked=optimistic=tuple(None for _ in flags);seen=set();fetch_seconds=0.
     def arcs_of(*results):

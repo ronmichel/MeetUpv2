@@ -6,7 +6,7 @@ if it is expensive to construct, the exact finite-model search continues
 without it. No arbitrary pruning of short traffic intervals.
 """
 from array import array
-from collections import defaultdict
+from collections import defaultdict,OrderedDict
 from dataclasses import dataclass,replace,field
 from weakref import ref as weakref
 from heapq import heappop,heappush
@@ -22,6 +22,22 @@ from .flightlog import traced,route_summary,active,record
 
 EPS=1e-8
 ACCESS,RIDE,EGRESS=0,1,2
+
+
+def model_memo(network,name,key,compute):
+    """Graph-local bounded LRU of completed model computations, including None.
+
+    Compute must raise on cancellation; an interrupted search is not a
+    negative result. Capacity limits retained data, never the search space.
+    """
+    cache=getattr(network,name,None)
+    if cache is None:cache=OrderedDict();setattr(network,name,cache)
+    if key in cache:
+        cache.move_to_end(key);return cache[key]
+    result=compute()
+    cache[key]=result
+    if len(cache)>16:cache.popitem(last=False)
+    return result
 
 
 @dataclass(frozen=True,slots=True)
