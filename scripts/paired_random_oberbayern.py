@@ -1,7 +1,8 @@
 """Paired replay of all original random Oberbayern fixtures."""
-import argparse,hashlib,json
+import argparse,hashlib,json,sys
 from collections import Counter
 from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from paired_random_worker import paired
 from custom_components.meetup.pbf import PBFIndex
 from custom_components.meetup.tile_grid import point_tile
