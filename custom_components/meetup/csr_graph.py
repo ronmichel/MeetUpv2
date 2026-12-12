@@ -144,6 +144,10 @@ class CarCSR:
     def arcs(self,e):return row(self.edge_arc_offsets,self.edge_arcs,e)
     @cached_property
     def max_speed(self):return max((d/t for d,t in zip(self.arc_len,self.arc_base_time)),default=0.)
+    @cached_property
+    def unrestricted_turns(self):
+        return all(f&STOP and self.turn_offsets[a+1]-self.turn_offsets[a]==self.node_out_offsets[n+1]-self.node_out_offsets[n]
+                   for a,(f,n) in enumerate(zip(self.arc_flags,self.arc_v)))
 
 class SpatialIndex:
     """Flat BVH arrays; the complete index is included in binary snapshots."""

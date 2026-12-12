@@ -696,11 +696,7 @@ def _simple_free_eligible(network,sources,views):
         if v.kind=='checked' and any(not isfinite(v.costs[a]) for a in v.known):return False
         if v.kind not in ('upper','checked') and any(not isfinite(t) for t in v.costs):return False
         if any(not isfinite(v.costs[a]) or any(not isfinite(rate) for _,_,rate in rows) for a,rows in v.pieces.items()):return False
-    allowed=getattr(c,'_simple_free',None)
-    if allowed is None:
-        allowed=c._simple_free=all(f&STOP and c.turn_offsets[a+1]-c.turn_offsets[a]==c.node_out_offsets[n+1]-c.node_out_offsets[n]
-                                  for a,(f,n) in enumerate(zip(c.arc_flags,c.arc_v)))
-    return allowed and (len(modes)==1 or w.osm_id==c.osm_id and w.edge_u==c.edge_u and w.edge_v==c.edge_v)
+    return c.unrestricted_turns and (len(modes)==1 or w.osm_id==c.osm_id and w.edge_u==c.edge_u and w.edge_v==c.edge_v)
 
 
 @traced('solve',route_summary)

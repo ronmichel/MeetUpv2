@@ -218,8 +218,11 @@ class TransferOverlay:
                         # The start of a stoppable piece is support even when
                         # reaching it would not itself permit a legal stop.
                         goals.update(('ride',a) for a in self.car_out(c) if self.stop(a) and isfinite(self.arc_cost(a,view)))
+                    # Only a completed forward domain can justify a reverse
+                    # exclusion. On the loaded graph this is an exact test;
+                    # a frontier-aware probe may remain inconclusive.
                     back=self.directed_reach(goals,src.mode,view,reverse=True,open_index=open_index,
-                                             limit=limit,cancel=cancel,until=roots[j])
+                                             limit=inf if open_index is None else limit,cancel=cancel,until=roots[j])
                     if back is not None and roots[j].isdisjoint(back):break
                 else:return None
         return i,{(k,v) for k,v in nodes if v<len(self.graph(k).osm_id)},True

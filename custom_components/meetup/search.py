@@ -9,7 +9,7 @@ from functools import lru_cache
 from itertools import combinations,chain
 from .tile_grid import Coverage,SAFETY,R,CAR_CAP,point_tile,tile_bbox,tile_area,distance,corridor,project
 from .tiles import records_key
-from .csr_graph import compile_network,routing_element,STOP,row
+from .csr_graph import compile_network,routing_element,STOP,row,FWD,BWD
 from .connector import ConnectorGuard
 from .snapping import Attachment,make_source,strict_car,relax_source,last_walk,safe_walk,safe_stops,walking_component,recovery_walk_roots,extend_roots,SnapError,traffic_entry_domain,distant_car_walk
 from .zone_approach import prepare_target
@@ -372,22 +372,23 @@ class SearchEngine:
             if cancel:cancel()
             if not (after_failure and (known or island is not None)):
                 island=self._isolated_walk(sources,target,coverage,cancel,radius);failed.clear()
-                # On large mixed graphs a connected undirected component
-                # does not imply a common directed meeting domain. Check
-                # small loaded directed pockets before exhausting Dijkstra.
-                if island is None and target is None and cost_views is None and incumbent is None and (len(self.network.car.arc_edge)>=3000 and sum(s.mode=='car' for s in sources)>=2 and any(s.mode=='taxi' for s in sources) or len(self.network.car.arc_edge)>=100000 and any(s.mode=='car' for s in sources) and any(s.mode=='walking' for s in sources)):
-                    # Taxi only enlarges its own reachability domain. A
-                    # disjoint intersection of the mandatory Car/Walk
-                    # domains already excludes a common meeting.
-                    slots=[i for i,s in enumerate(sources) if s.mode!='taxi']
-                    required=tuple(sources[i] for i in slots)
-                    pocket=make_overlay(self.network,sources,None,(),cancel=cancel).isolated(required,(None,)*len(required),None,limit=inf,cancel=cancel)
-                    if pocket is not None:
-                        i,nodes,_=pocket;i=slots[i]
-                        opened={k:set(getattr(self.open_index,k)) for k in ('car','walk')}
-                        sealed=not any(v in opened[k] for k,v in nodes) and coverage.clearance(sources[i].point)>max(radius,max(a.meters for a in sources[i].roots))+SAFETY
-                        island=(i,nodes,sealed)
-                        event('directed_loaded_pocket',slot=i,size=len(nodes),sealed=sealed)
+                if island is None and target is None and cost_views is None and incumbent is None:
+                    # Physical components already cover reversible graphs.
+                    # Probe a small exhausted directed domain, then prove
+                    # exclusion backwards on the same loaded graph.
+                    n=self.network
+                    directed=getattr(n,'_directed_constraints',None)
+                    if directed is None:
+                        directed=n._directed_constraints=(len(n.car.arc_edge)!=2*len(n.car.edge_len)
+                            or not n.car.unrestricted_turns or any(f&(FWD|BWD)!=(FWD|BWD) for f in n.walk.edge_flags))
+                    if directed:
+                        pocket=make_overlay(n,sources,None,(),cancel=cancel).isolated(sources,(None,)*len(sources),None,cancel=cancel)
+                        if pocket is not None:
+                            i,nodes,_=pocket
+                            opened={k:set(getattr(self.open_index,k)) for k in ('car','walk')}
+                            sealed=not any(v in opened[k] for k,v in nodes) and coverage.clearance(sources[i].point)>max(radius,max(a.meters for a in sources[i].roots))+SAFETY
+                            island=(i,nodes,sealed)
+                            event('directed_loaded_pocket',slot=i,size=len(nodes),sealed=sealed)
             if island is None and not after_failure:
                 if query is not None:result,cost_views,island=query(sources,target,cost_views)
                 if query is None:
