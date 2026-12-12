@@ -121,7 +121,11 @@ def _overlap(a,b,c,d,limit=12.,*,length=None,with_span=False):
     ux,uy=bx/den,by/den
     p,q=xy(c),xy(d);dx,dy=q[0]-p[0],q[1]-p[1];l=hypot(dx,dy)
     if l<=1e-8 or (dx*ux+dy*uy)/l<.94:return None
-    s,t=(p[0]*ux+p[1]*uy)/den,(q[0]*ux+q[1]*uy)/den
+    # Identical input endpoints have exactly known fractions. The
+    # normalized dot product can round 1 to 1-ulp, creating fictitious
+    # split nodes (or even overlaps on an adjacent edge).
+    s=0. if c==a else 1. if c==b else (p[0]*ux+p[1]*uy)/den
+    t=0. if d==a else 1. if d==b else (q[0]*ux+q[1]*uy)/den
     if t<=0 or s>=1:return None
     low,high=max(0.,s),min(1.,t)
     if high<=low:return None
