@@ -134,36 +134,51 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
         return all(x is y or x is not None and y is not None and x.costs==y.costs and x.pieces==y.pieces and (x.kind!='checked' or x.known==y.known and x.covered==y.covered) for x,y in zip(a,b))
     def rank(r):return r.seconds,sum(r.individual_seconds)
     def route(costs,role,**kwargs):
-        # Checked coverage can grow: a previous failure is not a proof.
-        previous=memo.get(role)
         stamp=(costs,kwargs.get('parking_reference'),kwargs.get('max_seconds',inf))
-        if previous is not None:
+        # One optimum-reuse rule: unchanged model, or a more restrictive
+        # model with the old optimum still feasible at the old price.
+        for previous in (memo.get(role), (tuple(None for _ in flags),None,inf,static) if static is not None else None):
+            if previous is None:continue
             old,reference,horizon,result=previous
-            if reference==stamp[1] and horizon==stamp[2]:
-                if same_costs(old,costs):return result
-                # Identical transfer topology, nondecreasing costs and an
-                # unchanged feasible optimum prove the next solve redundant.
-                if (not strict or reference is not None) and all(a is b or a is not None and b is not None and
+            if (reference,horizon)!=stamp[1:]:continue
+            if same_costs(old,costs):return result
+            free=all(v is None for v in old)
+            if free:
+                # The interval model cannot make free-flow driving faster.
+                view=next((v for v in costs if v is not None),None)
+                same_domain=view is not None and not view.pieces and not view.has_closures
+                if not (same_domain or continuous_static or strict and not taxi):continue
+            else:
+                if not all(a is b or a is not None and b is not None and
                         (a.kind!='checked' or a.known==b.known and a.covered==b.covered) and a.pieces.keys()==b.pieces.keys() and
                         all(len(rows)==len(b.pieces[k]) and all(l==x and r==y and t<=u for (l,r,t),(x,y,u) in zip(rows,b.pieces[k])) for k,rows in a.pieces.items()) and
-                        all(x<=y for x,y in zip(a.costs,b.costs)) for a,b in zip(old,costs)):
-                    if result is None:
-                        memo[role]=(*stamp,None);return None
-                    priced=price(result,costs,make_overlay(network,sources,target,costs,cancel=check) if taxi else None)
-                    if priced is not None and all(abs(a-b)<=1e-8 for a,b in zip(priced.individual_seconds,result.individual_seconds)):
-                        memo[role]=(*stamp,priced);return priced
+                        all(x<=y for x,y in zip(a.costs,b.costs)) for a,b in zip(old,costs)):continue
+                same_domain=not strict or reference is not None
+            if result is None:
+                if same_domain:memo[role]=(*stamp,None);return None
+                continue
+            if result.group_lower is not None:continue
+            overlay=kwargs.get('_overlay')
+            if overlay is None and (taxi or strict):overlay=make_overlay(network,sources,target,costs,cancel=check)
+            priced=price(result,costs,overlay)
+            if priced is None or any(abs(a-b)>1e-8 for a,b in zip(priced.individual_seconds,result.individual_seconds)):continue
+            if strict and reference is None and not same_domain:
+                priced=preserve_parking(priced,old,overlay,costs)
+                if priced is None:continue
+            elif free:priced=result
+            memo[role]=(*stamp,priced);return priced
         check()
         result=solve(network,sources,target,cost_views=costs,cancel=check,coverage=coverage,**kwargs)
         memo[role]=(*stamp,result);return result
     def price(result,costs,overlay=None):
         if result is None:return None
         return reprice_witness(network,sources,target,result,costs,overlay)
-    def unchanged_parking(result,overlay,costs):
+    def preserve_parking(result,old_costs,overlay,costs):
         # A non-increasing parking domain cannot improve the static optimum.
         # Compare physical identities, not virtual IDs renumbered by traffic.
-        if taxi or any(p is not None and n is None for p,n in zip(result.parkings,result.parked_nodes)):return None
+        if any(p is not None and n is None for p,n in zip(result.parkings,result.parked_nodes)):return None
         base=len(network.car.osm_id)
-        old=make_overlay(network,sources,target,(),cancel=cancel)
+        old=make_overlay(network,sources,target,old_costs,cancel=cancel)
         mapping={n:overlay.locations[k] for k,n in old.locations.items() if k[0]=='car' and n>=base and k in overlay.locations}
         def mapped(n):return n if n<base else mapping.get(n,-1)
         approach=getattr(overlay,'_target_snap',None)
@@ -237,18 +252,7 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
                 o=make_overlay(network,sources,target,optimistic,cancel=check)
                 island=o.isolated(sources,optimistic,open_index,cancel=check)
             else:island=None
-            # Traffic cannot improve the continuous free-flow optimum. New
-            # interval cuts or closures elsewhere do not invalidate that bound.
-            # Strict parking and exceptional boarding still require the old guard.
-            repriced=price(static,optimistic,overlay) if static is not None and static.group_lower is None else None
-            unchanged=repriced is not None and all(abs(a-b)<=1e-8 for a,b in zip(repriced.individual_seconds,static.individual_seconds))
-            if island is not None:candidate=None
-            elif unchanged and ov is not None and (continuous_static or not ov.pieces and not ov.has_closures):
-                candidate=static
-            elif unchanged and strict and (same:=unchanged_parking(repriced,overlay,optimistic)) is not None:
-                candidate=same
-            else:
-                candidate=route(optimistic,'optimistic',incumbents=(() if strict else (candidate,best,*incumbents)),**({'_overlay':overlay} if strict else {}))
+            candidate=None if island is not None else route(optimistic,'optimistic',incumbents=(() if strict else (candidate,best,*incumbents)),**({'_overlay':overlay} if strict else {}))
             # No valid optimistic connection: only now may recovery inspect closures.
             if candidate is None:
                 best=None;reason=session.failure or 'traffic_no_route';break
