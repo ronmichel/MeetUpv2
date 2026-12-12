@@ -336,3 +336,54 @@ def test_exact_feature_endpoint_overlap():
     q=interpolate(a,b,.99)
     l,r=_overlap(a,b,a,q)
     assert l==0. and 0.98<r<1.
+
+
+def test_failed_traffic_entry_defers_to_expandable_map(monkeypatch):
+    from dataclasses import replace
+    from custom_components.meetup import search
+    from custom_components.meetup.tile_grid import Coverage,point_tile
+    from math import inf
+    points=[xy(0),xy(100),xy(0,20),xy(100,20)]
+    net=compile_network(osm(points,[((1,2),{}),((3,4),{})]))
+    original=(src(net,points[0],'car'),src(net,points[1],'car'))
+    alternative=(replace(original[0],roots=src(net,points[2],'car').roots),original[1])
+    engine=search.SearchEngine(None,None)
+    engine.network=net
+    monkeypatch.setattr(engine,'_isolated_walk',lambda *a,**kw:None)
+    attempted=[]
+    def advance(ss,tt,stage,*args,**kw):
+        assert stage=='entry'
+        assert not attempted,'repeated local correction before map expansion'
+        return alternative,tt
+    def query(ss,tt,views):
+        attempted.append(ss)
+        return None,views,None
+    monkeypatch.setattr(engine,'_advance_slots',advance)
+    views=(None,None)
+    row,_=engine._route_model(original,None,Coverage(frozenset(point_tile(p) for p in points)),
+                              None,10.,after_failure=True,deadline=inf,query=query,entries={0:object()},
+                              cost_views=views,can_expand=True,loaded=True)
+    assert row==(original,None,None)
+    assert attempted==[alternative]
+
+
+def test_recovery_with_pinned_traffic_does_not_resolve_free_flow(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    from custom_components.meetup.traffic.scheduler import TrafficSession
+    points=[xy(0),xy(100),xy(200)]
+    net=compile_network(osm(points,[((1,2,3),{'maxspeed':'36'})]))
+    starts=tuple(src(net,p,'car') for p in (points[0],points[-1]))
+    rows=Evidence((a,Observation('vector',2.,2.,2.)) for a in range(len(net.car.arc_edge)))
+    client=FakeClient();session=TrafficSession(client.begin())
+    client.fetch(session.run,'vector',(13,1,1))
+    monkeypatch.setattr(Matcher,'bulk',lambda self,run,cancel=None:rows.copy())
+    actual=scheduler.solve;calls=[]
+    def counted(*a,**kw):
+        assert all(v is not None for v in kw['cost_views'])
+        calls.append(kw['cost_views'][0].kind)
+        return actual(*a,**kw)
+    monkeypatch.setattr(scheduler,'solve',counted)
+    out=evaluate(net,starts,None,(True,True),client,session=session,tolerance=0.)
+    assert out.nominal is not None and not out.incomplete
+    assert out.reason=='local_within_tolerance'
+    assert calls==['optimistic']
