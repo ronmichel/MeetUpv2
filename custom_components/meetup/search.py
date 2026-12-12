@@ -94,7 +94,7 @@ def _incomplete_proof(meta):
                 conditional_gap_seconds=None,optimality_gap_seconds=None,proof_scope='physical_lower_only')
 
 
-_Witness=namedtuple('_Witness','result sources target meta traffic views recovered network records snapshot')
+_Witness=namedtuple('_Witness','result sources target meta traffic views recovered network records snapshot degraded',defaults=(False,))
 _FALLBACK_META=dict(within_tolerance=False,conditional_map_within_tolerance=False,proof_scope='physical_lower_only',conditional_lower_seconds=0.)
 
 
@@ -438,6 +438,8 @@ class SearchEngine:
                 if (changed,new_target) not in visited:
                     sources,target=changed,new_target;continue
                 entries=None
+                if can_expand and island is None and loaded and cost_views is not None and target is None:
+                    island=make_overlay(self.network,sources,target,cost_views,cancel=cancel).isolated(sources,cost_views,self.open_index,cancel=cancel,after_failure=True)
             if not loaded:break
             if not allow_recovery or can_expand and (not local if island is None else not island[2]):break
             if can_expand and island is None and failed:
@@ -624,7 +626,9 @@ class _SearchRun:
         return (_distant_car_walk(r,ss,self.enabled,self.radius) if r is not None else True,
                 *_witness_rank(r,tuple(s for i,s in zip(self.mobile,ss) if i not in rr),tt))
 
-    def rank(self,w):return self.rank_result(w.result,w.sources,w.target,w.recovered)
+    def rank(self,w):
+        distant,*rank=self.rank_result(w.result,w.sources,w.target,w.recovered)
+        return (w.degraded or distant,*rank)
 
     def _bucket(self,w):return self.rank(w)[0],bool(w.traffic and w.traffic.incomplete)  # Backup only; never rank by evidence completeness.
 
@@ -650,7 +654,7 @@ class _SearchRun:
                     event('witness_invalidated',seconds=w.result.seconds,incomplete=bool(w.traffic and w.traffic.incomplete));continue
                 key=self._bucket(updated);other=self.routes.get(key)
                 if other is None or self.rank(updated)<self.rank(other):self.routes[key]=updated
-            if not self.routes:self.connected=False
+            if not any(not w.degraded for w in self.routes.values()):self.connected=False
         if self.progress is not None:
             if published is not None:published=self.current(published,snapshot)
             if published is None:
@@ -659,19 +663,20 @@ class _SearchRun:
             else:self.progress=(*self.progress[:3],published)
         return snapshot
 
-    def remember(self,result,sources,target,meta,traffic,views,recovered):
+    def remember(self,result,sources,target,meta,traffic,views,recovered,*,degraded=False):
         if self.session and (traffic is None or traffic.incomplete):return
         if not self.session and any(f and r.arcs for f,r in zip(self.enabled,result.routes)):return
         snapshot=self.refresh();e=self.engine
-        w=_Witness(result,sources,target,dict(meta),traffic,views,recovered,e.network,e._compiled_records,snapshot)
+        w=_Witness(result,sources,target,dict(meta),traffic,views,recovered,e.network,e._compiled_records,snapshot,degraded)
         quality=self._bucket(w);best=self.routes.get(quality)
+        if best is None or self.rank(w)<=self.rank(best):self.routes[quality]=w
+        if degraded:return  # Retain a checked reserve without ending mandatory entry recovery.
         if not self.connected:mark_route(result,tiles=len(e.records))
         # Keep the first free-flow witness, but do not spend the optimization
         # window before the initial traffic acquisition has been attempted.
         if not self.cache_only and self.expansion_deadline==inf and (traffic is None or not traffic.incomplete or self.session.run.snapshot or self.session.attempted or traffic.reason!='time_limit'):
             self.expansion_deadline=monotonic()+45
         self.connected=True
-        if best is None or self.rank(w)<=self.rank(best):self.routes[quality]=w
         self.publish_preview(snapshot)
 
     def checkpoint(self,tr,sources,target,recovered):
@@ -682,7 +687,9 @@ class _SearchRun:
 
     def publish_preview(self,snapshot):
         if self.on_progress is None:return
-        w=min(self.routes.values(),key=self.rank);tr=w.traffic;e=self.engine
+        w=min((w for w in self.routes.values() if not w.degraded),key=self.rank,default=None)
+        if w is None:return
+        tr=w.traffic;e=self.engine
         now=monotonic();quality=self.rank(w)
         # New evidence can reprice/invalidate a preview. Never advertise an unfinished proof.
         if self.progress is None or now-self.progress[0]>=1. and (quality<self.progress[1] or snapshot!=self.progress[2]):
@@ -805,7 +812,10 @@ class _SearchRun:
         def usable(tr,ss):
             return tr.nominal is not None and not _distant_car_walk(tr.nominal,ss,self.enabled,self.radius,baseline)
         def evaluate_model(ss,tt,base):
-            return self._evaluate_traffic(ss,tt,base,prove,lambda tr:self.checkpoint(tr,ss,tt,slots(ss)))
+            def retain(tr):
+                if usable(tr,ss):self.checkpoint(tr,ss,tt,slots(ss))
+                elif tr.nominal is not None:self.remember(tr.nominal,ss,tt,_FALLBACK_META,tr,tr.nominal_views,slots(ss),degraded=True)
+            return self._evaluate_traffic(ss,tt,base,prove,retain)
         traffic=initial or (self.failed_traffic[1] if self.failed_traffic and self.failed_traffic[0]==key else evaluate_model(*origin,baseline))
         initial=traffic;snapshot=frozenset(session.run.snapshot);entries={}
         # Missing traffic coverage is not physical disconnection.

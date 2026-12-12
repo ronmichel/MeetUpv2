@@ -519,7 +519,7 @@ def test_checked_witness_is_saved_before_entry_optimization(monkeypatch):
     starts=(src(net,points[0],'car'),)
     target=prepare_target(net,ConnectorGuard(net),points[-1],1.)
     base=solve(net,starts,target)
-    engine=SimpleNamespace(key='graph',network=net,client=FakeClient())
+    engine=search.SearchEngine(None,None,FakeClient());engine.network=net;engine.key='graph'
     from custom_components.meetup.proximity import Position
     positions=(Position(points[0],'car',1.,5.),Position(points[-1],'stationary',1.,0.))
     run=search._SearchRun(engine,positions,(True,False),(0,),1,(),10.,500.,500.,600.,10.,False,None,0,40.,False,None)
@@ -535,7 +535,9 @@ def test_checked_witness_is_saved_before_entry_optimization(monkeypatch):
         return result
     monkeypatch.setattr(run,'_evaluate_traffic',evaluate_model)
     run._traffic_model(base,True,())
-    assert saved==[(result,starts,target,())]
+    assert not saved and not run.connected
+    witness=next(iter(run.routes.values()))
+    assert witness.result==base and witness.degraded
     assert run.result==base
 
 
