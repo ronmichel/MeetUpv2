@@ -265,9 +265,9 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
             # A fixed Car park must belong to the optimistic parking domain.
             candidates=(candidate,) if strict else (candidate,*incumbents)
             best=min((r for r in (best,*(price(c,checked,overlay) for c in candidates)) if r is not None),key=rank,default=None)
-            if best is None or best.seconds>candidate.seconds+1e-8 and (cache_only or session.failure or run.requests>=max_requests or not needs(candidate)):
-                # A checked incumbent already supplies the estimate and upper
-                # bound. First acquire missing evidence on the better path.
+            if (best is None or best.seconds>candidate.seconds+1e-8) and (cache_only or session.failure or run.requests>=max_requests or not needs(candidate)):
+                # Acquire evidence on the optimistic path before searching
+                # the checked graph, unless acquisition cannot progress.
                 kwargs={'parking_reference':candidate.parkings,'_overlay':overlay} if strict else {'incumbents':(best,)}
                 checked_best=route(checked,'checked',**kwargs)
                 if checked_best is not None and (best is None or rank(checked_best)<rank(best)):best=checked_best

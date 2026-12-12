@@ -38,10 +38,11 @@ def test_checked_detour_never_publishes_optimistic_candidate(monkeypatch,budget,
         assert tr.nominal is None and tr.candidate is not None and not previews
     else:
         assert tr.nominal.seconds==pytest.approx(expected,abs=.01)
-        assert previews[0]==pytest.approx(30.)
+        # Prefer acquiring missing evidence on the optimistic detour;
+        # a checked-only solve is needed when acquisition is exhausted.
+        assert previews[0]==pytest.approx(expected,abs=.01)
         if budget>1:
             assert tr.reason=='local_within_tolerance'
-            assert previews[-1]<previews[0]
             oracle=solve(net,starts,target,cost_views=(TrafficCostView(net.car,tr.observations,'checked'),))
             assert tr.nominal.seconds==pytest.approx(oracle.seconds)
         else:assert tr.reason=='refresh_limit'
