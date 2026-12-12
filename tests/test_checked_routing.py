@@ -508,3 +508,61 @@ def test_reachability_diagnosis_reused_after_other_hypothesis(monkeypatch):
     assert engine._connection_domain(ss,None,cov,None,10.) is not None
     assert engine._connection_domain(tt,None,cov,None,10.) is None
     assert calls==[ss,tt]
+
+
+def test_map_proof_reuses_complete_and_negative_certificates(monkeypatch):
+    from custom_components.meetup import bounds
+    from custom_components.meetup.tile_grid import Coverage,point_tile
+    a,b=xy(0),xy(100)
+    net=compile_network(osm([a,b],[((1,2),{'maxspeed':'36'})]))
+    starts=(src(net,a,'car'),);target=prepare_target(net,ConnectorGuard(net),b,1.)
+    result=solve(net,starts,target)
+    y,x=point_tile(a)
+    coverage=Coverage(frozenset((y+i,x+j) for i in (-1,0,1) for j in (-1,0,1)))
+    index=bounds.OpenIndex.build(net,coverage)
+    actual=bounds._proof;outside=bounds.open_interior_lower
+    calls=[];traversals=[]
+    def counted(*args,**kw):
+        calls.append(True);return actual(*args,**kw)
+    def interior(*args,**kw):
+        traversals.append(True);return outside(*args,**kw)
+    monkeypatch.setattr(bounds,'_proof',counted)
+    monkeypatch.setattr(bounds,'open_interior_lower',interior)
+    def run(lower,tolerance=.01):
+        return bounds.proof(net,index,starts,target,result,coverage,(1.,),tolerance,continuous=lower)
+    negative=run(False)
+    assert not negative['within_tolerance']
+    positive=run(result)
+    assert positive['within_tolerance']
+    assert len(calls)==2 and len(traversals)==1
+    # Return copies, including mutable ranking maps.
+    positive['within_tolerance']=False
+    positive['frontier_scores']['bad']=123.
+    assert run(result)['within_tolerance']
+    assert 'bad' not in run(result)['frontier_scores']
+    assert run(False)==negative
+    assert len(calls)==2 and len(traversals)==1
+    run(result,.02)
+    assert len(calls)==3 and len(traversals)==2
+
+
+def test_cancelled_map_proof_not_cached(monkeypatch):
+    from custom_components.meetup import bounds
+    from custom_components.meetup.tile_grid import Coverage,point_tile
+    a,b=xy(0),xy(100)
+    net=compile_network(osm([a,b],[((1,2),{})]))
+    starts=(src(net,a,'walking'),src(net,b,'walking'));result=solve(net,starts)
+    cov=Coverage(frozenset(point_tile(p) for p in (a,b)))
+    index=bounds.OpenIndex.build(net,cov)
+    actual=bounds._proof;calls=[]
+    def interrupted(*args,**kw):
+        calls.append(True)
+        if len(calls)==1:raise InterruptedError
+        return actual(*args,**kw)
+    monkeypatch.setattr(bounds,'_proof',interrupted)
+    args=(net,index,starts,None,result,cov,(1.,1.),.01)
+    with pytest.raises(InterruptedError):bounds.proof(*args)
+    expected=bounds.proof(*args)
+    assert bounds.proof(*args)==expected and len(calls)==2
+    def cancelled():raise InterruptedError
+    with pytest.raises(InterruptedError):bounds.proof(*args,cancel=cancelled)

@@ -1200,6 +1200,13 @@ def continuous_relaxation(network,sources,target,result,*,cost_views=None,cancel
     if result is None or not any(s.mode=='taxi' for s in sources):return result
     exceptions=_boarding_exceptions(network)
     if not exceptions:return result
+    if cancel:cancel()
+    sources=tuple(sources);views=tuple(cost_views or ())
+    return model_memo(network,'_continuous_proofs',(sources,target,result,views,coverage),
+                      lambda:_continuous_relaxation(network,sources,target,result,views,cancel,coverage,exceptions))
+
+
+def _continuous_relaxation(network,sources,target,result,cost_views,cancel,coverage,exceptions):
     caps=speed_caps(sources,network.max_speed_mps);possible=False
     for i,src in enumerate(sources):
         if src.mode!='taxi':continue

@@ -283,6 +283,12 @@ def _proof(network,index,sources,target,result,coverage,radii,tolerance,cancel,c
     snap=snap_metadata(network,index,sources,target,result,coverage,radii)
     sealed=snap['snap_covered']
     physical_ready=sealed and static_proof and air>=U-tolerance-1e-8 and air<=U+1e-7
+    check_loaded=sealed and not physical_ready
+    if static_proof and check_loaded:
+        from .solver import continuous_relaxation
+        continuous=continuous_relaxation(network,sources,target,result,cancel=cancel,coverage=coverage)
+    loaded=continuous.group_lower if continuous and continuous.group_lower is not None else continuous.seconds if continuous else 0.
+    loaded_times=continuous.individual_seconds if continuous else (0.,)*len(sources)
     # The physical outside bound does not depend on the loaded-model
     # lower witness. Reuse it across traffic acquisition and certification.
     def outside_bounds():
@@ -312,12 +318,6 @@ def _proof(network,index,sources,target,result,coverage,radii,tolerance,cancel,c
         return geo,exit_scores,geo_min,interior,graph,domain
     outside_key=(index,coverage,sources,target,radii,tolerance,result.individual_seconds,result.parkings,static_proof)
     geo,exit_scores,geo_min,interior,graph,domain=model_memo(network,'_outside_bounds',outside_key,outside_bounds)
-    check_loaded=sealed and not physical_ready
-    if static_proof and check_loaded:
-        from .solver import continuous_relaxation
-        continuous=continuous_relaxation(network,sources,target,result,cancel=cancel,coverage=coverage)
-    loaded=continuous.group_lower if continuous and continuous.group_lower is not None else continuous.seconds if continuous else 0.
-    loaded_times=continuous.individual_seconds if continuous else (0.,)*len(sources)
     # Conditional stable attachments and complete-way incidence only.
     if fixed:
         outside_by_source=tuple(min(max(g,n),a) for g,n,a in zip(geo_min,graph,interior)) if sealed else zero
