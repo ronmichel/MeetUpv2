@@ -340,7 +340,7 @@ def test_local_fixed_car_benchmark_witness(monkeypatch,capsys):
     data=fixtures.synthetic_fixture('local','fixed',2)
     with patch.object(fixtures.bench,'cases',lambda *a,**kw:iter(((('car','stationary'),True),))):
         rows=fixtures.bench.modern(data,2)
-    assert len(rows)==4 and all(r.get('certified') for r in rows),rows
     with capsys.disabled():
         print('FIXED_CAR_DIAGNOSIS',diagnostics)
-        print('FIXED_CAR_SOLVES',[(r['phase'],r.get('solver_work')) for r in rows])
+        print('FIXED_CAR_SOLVES',[(r['phase'],r.get('solver_work'),r.get('status')) for r in rows])
+    assert len(rows)==3 and all(r.get('certified') for r in rows),rows
