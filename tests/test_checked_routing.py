@@ -417,3 +417,23 @@ def test_loaded_domain_reverse_proof_not_limited_by_forward_probe():
     assert solve(net,sources) is None
     island=overlay.isolated(sources,(None,None),None,limit=16)
     assert island is not None and island[0]==0
+
+
+def test_static_optimum_reused_as_lower_when_interval_lower_is_free_flow(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    a,b=xy(0),xy(100)
+    net=compile_network(osm([a,b],[((1,2),{'maxspeed':'36','oneway':'yes'})]))
+    starts=(src(net,a,'car'),);target=prepare_target(net,ConnectorGuard(net),b,1.)
+    static=solve(net,starts,target)
+    rows=Evidence((a,Observation('ambiguous',1.,2.,float('inf'),coverage_checked=True))
+                  for a in range(len(net.car.arc_edge)))
+    monkeypatch.setattr(Matcher,'bulk',lambda self,run,cancel=None:rows.copy())
+    actual=scheduler.solve;calls=[]
+    def counted(*a,**kw):
+        calls.append(kw['cost_views'][0].kind)
+        return actual(*a,**kw)
+    monkeypatch.setattr(scheduler,'solve',counted)
+    out=evaluate(net,starts,target,(True,),FakeClient(),static=static,tolerance=.01)
+    assert out.nominal.seconds==pytest.approx(20.)
+    assert calls==['optimistic']
+    assert out.reason=='optimality_unproven'

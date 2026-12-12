@@ -635,7 +635,7 @@ def test_traffic_deadline_keeps_only_completed_nominal_and_retries(monkeypatch):
     starts=(src(n,a,'car'),);goal=prepare_target(n,ConnectorGuard(n),b,1.)
     static=solve(n,starts,goal);client=FakeClient()
     clock=[0.];monkeypatch.setattr(scheduler,'monotonic',lambda:clock[0])
-    mock_observations(monkeypatch,lambda *args:Observation('ambiguous',1.,2.,inf,coverage_checked=True))
+    mock_observations(monkeypatch,lambda *args:Observation('ambiguous',1.25,2.,inf,coverage_checked=True))
     original=scheduler.solve;calls=[]
     def interrupted(*args,**kwargs):
         role=kwargs['cost_views'][0].kind;calls.append(role)
@@ -760,7 +760,7 @@ def test_validated_checkpoint_precedes_optional_proof_timeout(monkeypatch):
     n=compile_network(osm([a,b],[((1,2),{'maxspeed':'36','oneway':'yes'})]))
     starts=(src(n,a,'car'),);goal=prepare_target(n,ConnectorGuard(n),b,1.)
     static=solve(n,starts,goal);client=FakeClient();saved=[]
-    mock_observations(monkeypatch,lambda self,a,run:Observation('ambiguous',1.,2.,inf,coverage_checked=True) if run.snapshot else Observation('unknown'))
+    mock_observations(monkeypatch,lambda self,a,run:Observation('ambiguous',1.25,2.,inf,coverage_checked=True) if run.snapshot else Observation('unknown'))
     original=scheduler.solve
     def interrupted(*args,**kw):
         assert client.run.requests>0
@@ -919,7 +919,7 @@ def test_no_production_traffic_timer_across_graph_generations(monkeypatch):
         clock[0]+=16.
         return original(*args,**kwargs)
     monkeypatch.setattr(scheduler,'solve',measured)
-    mock_observations(monkeypatch,lambda self,a,run:Observation('ambiguous',1.,2.,inf,coverage_checked=True) if run.snapshot else Observation('unknown'))
+    mock_observations(monkeypatch,lambda self,a,run:Observation('ambiguous',1.25,2.,inf,coverage_checked=True) if run.snapshot else Observation('unknown'))
     for i in range(2):
         a,b=xy(0),xy(100+i*10)
         n=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))

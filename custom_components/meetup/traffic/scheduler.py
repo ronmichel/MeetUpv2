@@ -134,6 +134,7 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
         return all(x is y or x is not None and y is not None and x.costs==y.costs and x.pieces==y.pieces and (x.kind!='checked' or x.known==y.known and x.covered==y.covered) for x,y in zip(a,b))
     def rank(r):return r.seconds,sum(r.individual_seconds)
     def route(costs,role,**kwargs):
+        check()
         stamp=(costs,kwargs.get('parking_reference'),kwargs.get('max_seconds',inf))
         # One optimum-reuse rule: unchanged model, or a more restrictive
         # model with the old optimum still feasible at the old price.
@@ -167,7 +168,6 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
                 if priced is None:continue
             elif free:priced=result
             memo[role]=(*stamp,priced);return priced
-        check()
         result=solve(network,sources,target,cost_views=costs,cancel=check,coverage=coverage,**kwargs)
         memo[role]=(*stamp,result);return result
     def price(result,costs,overlay=None):
@@ -263,8 +263,8 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
                     seen.update(extra);refresh();continue
             # Reprice every feasible witness against CURRENT checked costs.
             # A fixed Car park must belong to the optimistic parking domain.
-            candidates=(candidate,) if strict else (candidate,best,*incumbents)
-            best=min((r for r in (price(c,checked,overlay) for c in candidates) if r is not None),key=rank,default=None)
+            candidates=(candidate,) if strict else (candidate,*incumbents)
+            best=min((r for r in (best,*(price(c,checked,overlay) for c in candidates)) if r is not None),key=rank,default=None)
             if best is None or best.seconds>candidate.seconds+1e-8 and (cache_only or session.failure or run.requests>=max_requests or not needs(candidate)):
                 # A checked incumbent already supplies the estimate and upper
                 # bound. First acquire missing evidence on the better path.
