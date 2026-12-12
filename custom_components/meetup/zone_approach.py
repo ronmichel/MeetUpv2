@@ -263,7 +263,7 @@ def walking_field(network,target,cancel=None):
     fields=getattr(network,'_walking_target_fields',[])
     field=next((x for x in fields if x.target==target),None)
     if field is None:
-        field=TargetSnap(TransferOverlay(network,target.attachments),target,cancel)
+        field=TargetSnap(TransferOverlay(network,target.attachments,cancel=cancel),target,cancel)
     if field in fields:fields.remove(field)
     fields.append(field)
     capacity=max(1,min(9,240000//max(1,len(network.walk.osm_id))))

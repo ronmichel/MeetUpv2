@@ -5,14 +5,11 @@ from urllib.error import URLError
 from http.client import IncompleteRead
 
 
-def test_complete_traffic_witness_precedes_faster_incomplete():
-    complete=SimpleNamespace(incomplete=False)
-    incomplete=SimpleNamespace(incomplete=True)
-    assert _witness_rank(SimpleNamespace(seconds=843),complete)<_witness_rank(SimpleNamespace(seconds=674),incomplete)
-    assert _witness_rank(SimpleNamespace(seconds=600),complete)<_witness_rank(SimpleNamespace(seconds=843),complete)
-    assert _witness_rank(None,None)>_witness_rank(SimpleNamespace(seconds=843),incomplete)
+def test_witness_rank_uses_nominal_time_and_valid_snap():
+    assert _witness_rank(SimpleNamespace(seconds=674))<_witness_rank(SimpleNamespace(seconds=843))
+    assert _witness_rank(None)>_witness_rank(SimpleNamespace(seconds=843))
     uncertain=(SimpleNamespace(position_assumption_uncertain=True),)
-    assert _witness_rank(SimpleNamespace(seconds=843),complete)<_witness_rank(SimpleNamespace(seconds=600),complete,uncertain)
+    assert _witness_rank(SimpleNamespace(seconds=843))<_witness_rank(SimpleNamespace(seconds=600),uncertain)
 
 
 def test_network_error_codes_do_not_leak_details():
@@ -84,9 +81,10 @@ def test_reverse_recovery_does_not_move_reachable_car(kind):
     view=TrafficCostView(n.car)
     views=(view,view)+( (None,) if kind=='mixed' else () )
     target=prepare_target(n,ConnectorGuard(n),xy(900),10.) if kind=='fixed' else None
-    changed=engine._reverse_traffic_recovery(sources,target,views,frozenset(),{},xy(500),None)
+    changed,_=engine._advance_slots(sources,target,'last',None,None,100.,{},None,[set() for _ in sources],cost_views=views,seed_point=xy(500))
     assert changed[0] is healthy
-    assert len(changed[1].roots)>len(isolated.roots)
+    assert len(changed[1].roots)==1 and changed[1].roots!=isolated.roots
+    assert changed[1].roots[0].seconds==0.
     assert changed[1].position_assumption_uncertain
     if kind=='mixed':assert changed[2] is sources[2]
 
@@ -149,7 +147,7 @@ def test_fixed_target_can_join_independent_components():
 
 @pytest.mark.parametrize('repriced,complete,new_complete,expected',[
     (60.,True,True,60.),(80.,True,True,70.),(None,True,True,70.),
-    (60.,False,True,70.),(60.,True,False,60.),(60.,False,False,60.),
+    (60.,False,True,70.),(60.,True,False,60.),(60.,False,False,None),
 ])
 def test_checkpoint_reprices_old_witness_before_replacement(tmp_path,monkeypatch,repriced,complete,new_complete,expected):
     import time
@@ -175,7 +173,7 @@ def test_checkpoint_reprices_old_witness_before_replacement(tmp_path,monkeypatch
         on_validated(old)  # same nominal in a new checkpoint wrapper
         session.run.snapshot['vector',(13,0,0)]=()
         session.on_evidence()
-        assert repricings==[60.]  # published and saved wrappers share the repricing
+        assert repricings==([60.] if complete else [])  # unchecked witnesses are never retained
         assert all(p['route_available'] for p in previews)  # no transient unavailable publication
         new=replace(old,nominal=eta(static,70.),incomplete=not new_complete)
         on_validated(new)
@@ -187,9 +185,12 @@ def test_checkpoint_reprices_old_witness_before_replacement(tmp_path,monkeypatch
     monkeypatch.setattr(search,'evaluate',evaluate);monkeypatch.setattr(search,'revalidate_witness',revalidate)
     previews=[]
     out=engine.calculate((Position(a,'car',1.4,0.),Position(b,'stationary',1.4,0.)),(True,False),radius=10.,max_extensions=0,traffic_cache_only=True,on_progress=previews.append)
-    assert previews[0]['route_available']
-    assert out['route_available'] and out['travel_seconds']==pytest.approx(expected)
-    assert not out['within_tolerance']
+    if expected is None:
+        assert not previews and not out['route_available']
+    else:
+        assert previews[0]['route_available']
+        assert out['route_available'] and out['travel_seconds']==pytest.approx(expected)
+        assert not out['within_tolerance']
 
 
 def test_proof_without_traffic_lower_keeps_geographic_frontier(monkeypatch):
@@ -203,10 +204,11 @@ def test_proof_without_traffic_lower_keeps_geographic_frontier(monkeypatch):
     sources=(src(network,a,'walking'),src(network,b,'walking'))
     coverage=Coverage(frozenset((key,)));index=bounds.OpenIndex.build(network,coverage)
     result=solve(network,sources)
-    def forbidden(*args,**kwargs):raise AssertionError('unnecessary graph proof')
-    monkeypatch.setattr(bounds,'open_interior_lower',forbidden);monkeypatch.setattr(bounds,'closed_walk_lower',forbidden)
-    data=bounds.proof(network,index,sources,None,result,coverage,(10.,10.),10.,continuous=False)
-    assert data['snap_covered'] and data['frontier_scores'] and not data['graph_outside_complete']
+    reference=bounds.proof(network,index,sources,None,result,coverage,(10.,10.),0.)
+    data=bounds.proof(network,index,sources,None,result,coverage,(10.,10.),0.,continuous=False)
+    assert data['snap_covered'] and data['frontier_scores'] and data['graph_outside_complete']
+    assert data['outside_lower_seconds']==reference['outside_lower_seconds']
+    assert data['continuous_loaded_lower_seconds'] is None
 
 
 def test_component_rejection_matches_solver_on_random_mixed_graphs():
@@ -252,11 +254,11 @@ def test_static_success_reused_across_recovery_flags(monkeypatch):
     coverage=Coverage(frozenset(point_tile(p) for p in (a,b)));engine.open_index=OpenIndex.build(n,coverage)
     positions=(Position(a,'walking',1.4,5.),Position(b,'walking',1.4,5.))
     args=(positions,(0,1),None,10.,500.,500.,coverage,None)
-    first=engine._static(*args,can_expand=True)
+    first=engine._route_positions(*args,can_expand=True)
     assert first[2] is not None
     def forbidden(*args,**kwargs):raise AssertionError('identical prepared sources must reuse static solve')
     monkeypatch.setattr(search,'solve',forbidden)
-    second=engine._static(*args,previous=tuple(s.roots[0].point for s in first[0]),can_expand=False)
+    second=engine._route_positions(*args,previous=tuple(s.roots[0].point for s in first[0]),can_expand=False)
     assert second[2] is first[2]
 
 
@@ -326,12 +328,14 @@ def test_local_traffic_isolation_does_not_change_physical_components():
     sources=(src(net,points[0],'car'),src(net,points[-1],'car'))
     assert engine._isolated_walk(sources,None,coverage,None,1.) is None
     blocked=set(net.car.arcs(1))
-    island=engine._isolated_walk(sources,None,coverage,None,1.,blocked)
-    assert island is not None and island[2] and len(island[1])<=2048
+    from custom_components.meetup.traffic.matching import Observation,TrafficCostView
+    from custom_components.meetup.solver import solve
+    view=TrafficCostView(net.car,{a:Observation('closed') for a in blocked})
+    assert solve(net,sources,cost_views=(view,view)) is None
     assert engine._isolated_walk(sources,None,coverage,None,1.) is None
 
 
-def test_blocked_fixed_car_isolation_does_not_transfer_to_walk():
+def test_blocked_fixed_car_can_use_legal_walk_egress():
     from custom_components.meetup import search
     from custom_components.meetup.csr_graph import compile_network
     from custom_components.meetup.bounds import OpenIndex
@@ -347,6 +351,245 @@ def test_blocked_fixed_car_isolation_does_not_transfer_to_walk():
     sources=(src(net,points[0],'car'),)
     target=prepare_target(net,ConnectorGuard(net),points[-1],1.)
     assert engine._isolated_walk(sources,target,coverage,None,1.) is None
-    island=engine._isolated_walk(sources,target,coverage,None,1.,set(net.car.arcs(1)))
-    assert island is not None and island[0]==0 and island[2]
-    assert all(k=='car' for k,v in island[1])
+    from custom_components.meetup.traffic.matching import Observation,TrafficCostView
+    from custom_components.meetup.solver import solve
+    view=TrafficCostView(net.car,{a:Observation('closed') for a in net.car.arcs(1)})
+    assert solve(net,sources,target,cost_views=(view,)) is not None
+
+
+def test_directed_recovery_respects_individual_views_and_partial_closure():
+    from math import inf
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.traffic.matching import TrafficCostView,Observation
+    from custom_components.meetup.tile_grid import interpolate
+    from custom_components.meetup.search import SearchEngine
+    from custom_components.meetup.solver import solve
+    from test_core import xy,osm,src
+    points=[xy(x) for x in (0,100,200,300)]
+    net=compile_network(osm(points,[((1,2),{'oneway':'yes'}),((2,3),{'oneway':'yes'}),((3,4),{'oneway':'yes'})]))
+    left=src(net,interpolate(points[1],points[2],.2),'car')
+    right=src(net,interpolate(points[1],points[2],.8),'car')
+    arc=next(iter(net.car.arcs(left.roots[0].edge)))
+    closed=TrafficCostView(net.car,{arc:Observation('vector',1.,1.,1.,((.4,.6,inf,inf,inf),))})
+    clear=TrafficCostView(net.car)
+    sources=(left,right,left,left);views=(closed,closed,None,clear)
+    engine=SearchEngine(None,None);engine.network=net
+    changed,_=engine._advance_slots(sources,None,'last',None,None,100.,{},None,[set() for _ in sources],cost_views=views,seed_point=xy(250))
+    assert changed[0]!=left and changed[0].position_assumption_uncertain
+    assert changed[1] is right and changed[2] is left and changed[3] is left
+    assert len(changed[0].roots)==1
+    assert solve(net,changed,cost_views=views) is not None
+
+
+
+def test_pending_traffic_route_is_published_before_proof(tmp_path,monkeypatch):
+    import time
+    from custom_components.meetup import search
+    from custom_components.meetup.traffic.scheduler import TrafficResult
+    from custom_components.meetup.traffic.matching import TrafficCostView
+    from custom_components.meetup.tile_grid import point_tile,tile_bbox,destination
+    from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
+    from custom_components.meetup.prepared import PreparedDisk
+    from custom_components.meetup.proximity import Position
+    from test_traffic import FakeClient
+    from test_core import xy,osm
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);a=((s+n)/2,(w+e)/2);b=destination(a,90.,100.)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path),FakeClient())
+    engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{'maxspeed':'36'})])),time.time(),'test')
+    previews=[]
+    def evaluate(network,sources,target,flags,client,*,static,on_validated,**kw):
+        tr=TrafficResult(static,None,None,{},(TrafficCostView(network.car,kind='checked'),),False,'optimality_unproven',0)
+        on_validated(tr)
+        assert previews and previews[0]['route_available'] and not previews[0]['traffic_data_incomplete']
+        assert previews[0]['search_pending'] and not previews[0]['within_tolerance']
+        raise search._SearchTimeout()
+    monkeypatch.setattr(search,'evaluate',evaluate)
+    out=engine.calculate((Position(a,'car',1.4,0.),Position(b,'stationary',1.4,0.)),(True,False),radius=10.,max_extensions=0,on_progress=previews.append)
+    assert out['route_available'] and not out['traffic_data_incomplete']
+
+
+@pytest.mark.parametrize('limit,opened',[(64,False),(1,False),(64,True)])
+def test_shared_directed_reach_honors_partial_closure_limit_and_frontier(limit,opened):
+    from types import SimpleNamespace
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.solver import make_overlay
+    from custom_components.meetup.traffic.matching import TrafficCostView,Observation
+    from custom_components.meetup.tile_grid import interpolate
+    from test_core import xy,osm,src
+    from math import inf
+    points=[xy(0),xy(100),xy(200),xy(300)]
+    net=compile_network(osm(points,[((1,2),{'oneway':'yes'}),((2,3),{'oneway':'yes'}),((3,4),{'oneway':'yes'})]))
+    left=src(net,interpolate(points[1],points[2],.2),'car')
+    right=src(net,interpolate(points[1],points[2],.8),'car')
+    a=next(iter(net.car.arcs(left.roots[0].edge)))
+    view=TrafficCostView(net.car,{a:Observation('vector',1.,1.,1.,((.4,.6,inf,inf,inf),))})
+    o=make_overlay(net,(left,right),None,(view,view))
+    u,v=o.node(left.roots[0]),o.node(right.roots[0])
+    # The reachable finite segment ends at the closure boundary.
+    frontier=SimpleNamespace(car={u} if opened else set(),walk=set())
+    seen=o.directed_reach({('root',u)},'car',view,open_index=frontier,limit=limit)
+    if opened or limit==1:assert seen is None
+    else:
+        assert seen is not None and ('stop',v) not in seen
+        assert any(k=='ride' for k,n in seen)
+        back=o.directed_reach({('stop',v)},'car',view,reverse=True,limit=64)
+        assert not any(('ride',a) in back for a in o.car_out(u))
+        assert o.directed_reach({('root',v)},'car',view,limit=64) is not None
+
+
+@pytest.mark.parametrize('open_frontier',[False,True])
+def test_directed_isolation_is_conservative_on_split_oneway(open_frontier):
+    from custom_components.meetup.csr_graph import compile_network
+    from custom_components.meetup.solver import make_overlay,solve
+    from custom_components.meetup.traffic.matching import TrafficCostView,Observation
+    from custom_components.meetup.bounds import OpenIndex
+    from test_core import xy,osm,src
+    from math import inf
+    net=compile_network(osm([xy(0),xy(100),xy(200)],[((1,2),{'oneway':'yes','foot':'no'}),((2,3),{'oneway':'yes','foot':'no'})]))
+    starts=(src(net,xy(0),'car'),src(net,xy(200),'car'))
+    arc=next(iter(net.car.arcs(starts[0].roots[0].edge)))
+    view=TrafficCostView(net.car,{arc:Observation('closed')})
+    views=(view,view);o=make_overlay(net,starts,None,views)
+    frontier=OpenIndex((),tuple(range(len(net.car.osm_id))) if open_frontier else ())
+    assert solve(net,starts,cost_views=views) is None
+    island=o.isolated(starts,views,frontier)
+    assert (island is None)==open_frontier
+    assert o.isolated(starts,(None,None),OpenIndex((),())) is None
+
+
+@pytest.mark.parametrize('checked',[True,False])
+def test_traffic_quota_keeps_followup_after_map_exhaustion(tmp_path,monkeypatch,checked):
+    import time
+    from custom_components.meetup import search
+    from custom_components.meetup.traffic.scheduler import TrafficResult
+    from custom_components.meetup.traffic.matching import TrafficCostView
+    from custom_components.meetup.tile_grid import point_tile,tile_bbox,destination
+    from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
+    from custom_components.meetup.prepared import PreparedDisk
+    from custom_components.meetup.proximity import Position
+    from test_traffic import FakeClient
+    from test_core import xy,osm
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);a=((s+n)/2,(w+e)/2);b=destination(a,90.,100.)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path),FakeClient())
+    engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{'maxspeed':'36'})])),time.time(),'test')
+    def evaluate(network,sources,target,flags,client,*,static,on_validated,**kw):
+        return TrafficResult(static if checked else None,None,None,{},(TrafficCostView(network.car,kind='checked'),),not checked,'refresh_limit',20,candidate=static)
+    monkeypatch.setattr(search,'evaluate',evaluate)
+    monkeypatch.setattr(engine,'_rank_frontier',lambda *a,**kw:([],False,False))
+    out=engine.calculate((Position(a,'car',1.4,0.),Position(b,'stationary',1.4,0.)),(True,False),radius=10.,max_extensions=0)
+    assert out['route_available']==checked and out['traffic_reason']=='refresh_limit'
+    assert out['search_pending'] and not out['map_deferred']
+
+
+@pytest.mark.parametrize('mode',['car','taxi'])
+def test_connected_traffic_model_starts_with_exact_static_solve(tmp_path,monkeypatch,mode):
+    import time
+    from custom_components.meetup import search
+    from custom_components.meetup.tile_grid import point_tile,tile_bbox,destination
+    from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
+    from custom_components.meetup.prepared import PreparedDisk
+    from custom_components.meetup.proximity import Position
+    from test_traffic import FakeClient
+    from test_core import xy,osm
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);a=((s+n)/2,(w+e)/2);b=destination(a,90.,500.)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path),FakeClient())
+    engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{'maxspeed':'36'})])),time.time(),'test')
+    original=search.solve
+    static_calls=[]
+    def counted(*args,**kwargs):
+        if kwargs.get('cost_views') is None:
+            assert kwargs.get('group_tolerance',0.)==0.
+            static_calls.append(1)
+        return original(*args,**kwargs)
+    monkeypatch.setattr(search,'solve',counted)
+    fetch=engine.client.fetch
+    def checked_fetch(*args,**kwargs):
+        assert static_calls==[1]
+        return fetch(*args,**kwargs)
+    monkeypatch.setattr(engine.client,'fetch',checked_fetch)
+    out=engine.calculate((Position(a,mode,1.4,0.),Position(b,mode,1.4,0.)),(True,True),radius=10.,max_extensions=0)
+    assert out['route_available'] and out['travel_seconds']==pytest.approx(25.,abs=.1)
+    assert static_calls==[1]
+
+
+@pytest.mark.parametrize('closed',[False,True])
+def test_incomplete_faster_route_never_replaces_checked_detour(tmp_path,monkeypatch,closed):
+    from custom_components.meetup import search
+    from custom_components.meetup.traffic.scheduler import TrafficResult,TrafficSession
+    from custom_components.meetup.solver import Result,Route
+    from custom_components.meetup.proximity import Position
+    from test_traffic import FakeClient
+    from test_core import xy
+    client=FakeClient();engine=search.SearchEngine(None,None,client)
+    engine.network=object();engine._compiled_records={};engine.near_groups=()
+    run=search._SearchRun(engine,(Position(xy(0),'taxi',1.4,0.),),(True,),(0,),None,(),10.,100.,100.,600.,0.,True,None,0,160./3.6,True,None)
+    run.session=TrafficSession(client.begin());run.enabled=(True,);run.on_progress=None
+    run.sources=(SimpleNamespace(mode='taxi',position_assumption_uncertain=False),);run.target=None;run.recovered_traffic=();run.traffic=None;run.result=None
+    run.retained=False;run.pending=True;run.optional_stop=False;run.reason=None
+    slow=Result(xy(0),(Route(22852.,()),),0,0,None);fast=Result(xy(0),(Route(2225.,()),),0,0,None)
+    for result,incomplete in ((slow,False),(fast,True)):
+        run.checkpoint(TrafficResult(result,None,None,{},(None,),incomplete,'optimality_unproven',0),run.sources,None,())
+    assert min(run.routes.values(),key=run.rank).result is slow
+    client.run.snapshot['vector',(13,0,0)]=()
+    monkeypatch.setattr(search,'revalidate_witness',lambda n,s,t,f,tr,*args:None if closed else tr)
+    assert run.restore_saved() is not closed
+    assert run.result is (None if closed else slow)
+    if not closed:assert not run.traffic.incomplete
+
+
+@pytest.mark.parametrize('interrupted',[False,True])
+def test_initial_traffic_fetch_precedes_preview_and_optimization(tmp_path,monkeypatch,interrupted):
+    import time
+    from custom_components.meetup import search
+    from custom_components.meetup.tile_grid import point_tile,tile_bbox,destination
+    from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
+    from custom_components.meetup.prepared import PreparedDisk
+    from custom_components.meetup.proximity import Position
+    from test_traffic import FakeClient
+    from test_core import xy,osm
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);a=((s+n)/2,(w+e)/2);b=destination(a,90.,500.)
+    clock=[100.];monkeypatch.setattr(search,'monotonic',lambda:clock[0])
+    checkpoints=[];original=search._SearchRun.checkpoint
+    def checked(self,*args):
+        original(self,*args);checkpoints.append((len(self.session.run.snapshot),self.expansion_deadline,self.hard_deadline()))
+    monkeypatch.setattr(search._SearchRun,'checkpoint',checked)
+    class Client(FakeClient):
+        def fetch(self,*args,**kwargs):
+            assert not checkpoints
+            clock[0]=160.
+            if interrupted:raise search._SearchTimeout()
+            return super().fetch(*args,**kwargs)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path),Client())
+    engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{'maxspeed':'36'})])),time.time(),'test')
+    out=engine.calculate((Position(a,'taxi',1.4,0.),Position(b,'stationary',1.4,0.)),(True,False),radius=10.,max_extensions=0)
+    if interrupted:
+        assert not out['route_available'] and not checkpoints
+    else:
+        assert out['route_available']
+        assert any(count and deadline==205. for count,deadline,_ in checkpoints)
+
+
+@pytest.mark.parametrize('outside_ok',[False,True])
+def test_fixed_target_optional_proof_obeys_outside_bound(tmp_path,monkeypatch,outside_ok):
+    import time
+    from custom_components.meetup import search
+    from custom_components.meetup.tile_grid import point_tile,tile_bbox,destination
+    from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
+    from custom_components.meetup.prepared import PreparedDisk
+    from custom_components.meetup.proximity import Position
+    from test_traffic import FakeClient
+    from test_core import xy,osm
+    key=point_tile(xy(0));s,w,n,e=tile_bbox(key);a=((s+n)/2,(w+e)/2);b=destination(a,90.,500.)
+    engine=search.SearchEngine(TileProvider(TileDisk(tmp_path)),PreparedDisk(tmp_path),FakeClient())
+    engine.records[key]=TileRecord(key,tuple(osm([a,b],[((1,2),{'maxspeed':'36'})])),time.time(),'test')
+    actual=search.evaluate;calls=[]
+    def evaluate(*args,**kwargs):
+        calls.append(kwargs['prove']);return actual(*args,**kwargs)
+    monkeypatch.setattr(search,'evaluate',evaluate)
+    original=search._SearchRun._certify_traffic
+    def certify(self,candidates,mandatory):
+        certified,_,mandatory=original(self,candidates,mandatory)
+        return certified if calls[-1] else False,outside_ok,False
+    monkeypatch.setattr(search._SearchRun,'_certify_traffic',certify)
+    out=engine.calculate((Position(a,'taxi',1.4,0.),Position(b,'stationary',1.4,0.)),(True,False),radius=10.,max_extensions=0)
+    assert out['route_available'] and calls==([False,True] if outside_ok else [False])

@@ -38,11 +38,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN: ${{ inputs.source_run }}
           CASE_ARTIFACT: ${{ inputs.case_artifact }}
+          REPLAY_REQUIRED_RUN: ${{ github.event.pull_request.number == 54 && '48879438150' || '' }}
         run: |
           set -euo pipefail
           if [[ -z "$SOURCE_RUN" ]]; then
             test -z "$CASE_ARTIFACT"
             python scripts/rolling_replay.py
+          elif [[ -z "$CASE_ARTIFACT" ]]; then
+            [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+            REPLAY_SOURCE_RUN="$SOURCE_RUN" python scripts/rolling_replay.py
           else
             [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
             python - <<'PY'
@@ -93,10 +97,12 @@ jobs:
           CASE_B64: ${{ matrix.case_b64 }}
           PBF_SHA256: ${{ matrix.checksum }}
           CERTIFICATION: ${{ inputs.certification || false }}
+          EVIDENCE_AUDIT: ${{ matrix.source_run == '48879438150' }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/results" "$RUNNER_TEMP/fixture"
           args=()
+          if [[ "$EVIDENCE_AUDIT" == true ]]; then args+=(--evidence-audit); fi
           if [[ "$CERTIFICATION" != true ]]; then args+=(--availability-only); fi
           # Offline map failures require per-phase evidence from the real tile provider.
           if [[ -n "$CASE_B64" ]]; then

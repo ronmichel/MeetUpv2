@@ -108,6 +108,7 @@ def traced(kind,summary=None):
             if kind=='solve':
                 role=next((v.kind for v in kwargs.get('cost_views') or () if v is not None),None)
                 if role:data['context']='traffic_'+role
+                if kwargs.get('_proof_boarding'):data['context']='continuous_relaxation'
             try:
                 result=fn(*args,**kwargs)
                 if summary:

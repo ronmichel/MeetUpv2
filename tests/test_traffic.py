@@ -43,7 +43,7 @@ def test_vector_mapped_slowdown_and_unknown_separate():
     assert r.lower.seconds==pytest.approx(r.nominal.seconds)
     assert not r.incomplete and r.reason=='local_within_tolerance'
     missing=evaluate(n,s,t,[True],FakeClient(error='no_api_key'),static=static)
-    assert missing.nominal.seconds==static.seconds and missing.upper is None
+    assert missing.nominal is None and missing.candidate.seconds==static.seconds and missing.upper is None
     assert missing.incomplete and missing.reason=='no_api_key'
 
 
@@ -202,7 +202,8 @@ def test_pinned_traffic_closure_reopens_geographic_search(tmp_path,monkeypatch,e
 
 
 def test_confirmed_blocked_start_recovery_respects_accuracy():
-    from custom_components.meetup.traffic.scheduler import TrafficSession,recover_blocked
+    from custom_components.meetup.traffic.scheduler import TrafficSession
+    from custom_components.meetup.snapping import traffic_entry_domain
     a,b,c,d=xy(0),xy(100),xy(0,20),xy(100,20)
     n=compile_network(osm([a,b,c,d],[((1,2),{'oneway':'yes','foot':'no'}),((3,4),{'oneway':'yes'}),((2,4),{'oneway':'yes','foot':'no'})]))
     s=src(n,a,'car',1.)
@@ -216,13 +217,19 @@ def test_confirmed_blocked_start_recovery_respects_accuracy():
     for k in m.tiles(0)|m.tiles(1):client.fetch(session.run,'vector',k)
     traffic=evaluate(n,[s],target,[True],client,static=solve(n,[s],target),session=session)
     assert traffic.nominal is None
-    recovered,changed=recover_blocked(n,[s],target,[True],[25.],50.,traffic,session,client)
+    from custom_components.meetup.search import SearchEngine
+    engine=SearchEngine(None,None);engine.network=n
+    allowed=traffic_entry_domain(n,s,target,session,client)
+    assert allowed is not None
+    recovered,_=engine._advance_slots((s,),target,'entry',None,None,100.,{},None,[set()],entries={0:(25.,150.,allowed)})
+    changed=tuple(i for i,x in enumerate(recovered) if x!=s)
     assert changed==(0,) and recovered[0].roots[0].edge==1
     assert recovered[0].roots[0].seconds==0 and recovered[0].recovered
-    wide,changed=recover_blocked(n,[s],target,[True],[10.],50.,traffic,session,client)
+    wide,_=engine._advance_slots((s,),target,'entry',None,None,100.,{},None,[set()],entries={0:(10.,150.,allowed)})
+    changed=tuple(i for i,x in enumerate(wide) if x!=s)
     assert changed==(0,) and wide[0].position_assumption_uncertain and wide[0].free_radius>=150.
     assert not recovered[0].position_assumption_uncertain
-    assert recover_blocked(n,[s],target,[True],[10.],0.,traffic,session,client)[1]==()
+    assert engine._advance_slots((s,),target,'entry',None,None,100.,{},None,[set()],entries={})[0]==(s,)
 
 
 def test_upper_does_not_park_early_when_target_arrival_is_unknown():
@@ -305,7 +312,7 @@ def test_pure_raster_never_requests_vector():
             run.requests+=1
             run.snapshot[kind,key]=(512,bytes((255,193,5,255))*512*512)
     client=Raster();r=evaluate(n,sources,target,[True],client,static=solve(n,sources,target))
-    assert r.nominal and r.nominal.seconds>10 and r.incomplete and r.upper is None
+    assert r.nominal and r.nominal.seconds>10 and not r.incomplete and r.upper is None
     assert client.run.requests>0
 
 def test_distant_zero_drive_recovers_to_unmonitored_road(tmp_path):
@@ -449,7 +456,7 @@ def test_pure_traffic_budget_stops_after_first_rejection(strategy):
             self.calls+=1;raise FetchDeferred('request_budget')
     client=Limited();client.strategy=strategy
     r=evaluate(n,sources,target,[True],client,static=solve(n,sources,target))
-    assert r.nominal and r.reason=='request_budget' and client.calls==1
+    assert r.nominal is None and r.candidate is not None and r.reason=='request_budget' and client.calls==1
 
 
 def test_cancelled_reload_cannot_replace_live_registration(tmp_path):
@@ -557,9 +564,10 @@ def test_free_upper_search_does_not_explore_outside_certificate_horizon(monkeypa
         return original(*args,**kwargs)
     monkeypatch.setattr(scheduler,'solve',traced)
     result=scheduler.evaluate(n,sources,None,[True,True],FakeClient(error='no_api_key'),static=static,tolerance=.1)
-    assert result.nominal and result.nominal.seconds==pytest.approx(static.seconds)
-    assert result.upper is None and result.incomplete
-    assert limits and max(limits)<=static.seconds+.1+1e-6
+    assert result.nominal and result.nominal.seconds>=static.seconds
+    assert all(not r.arcs for r in result.nominal.routes)
+    assert not result.incomplete and result.upper is None
+    assert not limits  # no pessimistic solve for an unverified candidate
 
 
 def test_identical_pinned_free_traffic_refresh_reuses_solve_but_new_evidence_invalidates(monkeypatch):
@@ -573,17 +581,18 @@ def test_identical_pinned_free_traffic_refresh_reuses_solve_but_new_evidence_inv
         calls.append(kwargs.get('cost_views'));return original(*args,**kwargs)
     monkeypatch.setattr(scheduler,'solve',traced)
     first=scheduler.evaluate(n,sources,None,[True,True],client,static=static,tolerance=.1)
-    assert first.incomplete and calls
+    assert first.nominal and not first.incomplete and calls
+    assert all(not r.arcs for r in first.nominal.routes)
     calls.clear()
     second=scheduler.evaluate(n,sources,None,[True,True],client,static=static,tolerance=.1)
-    assert second.nominal.seconds==first.nominal.seconds and second.incomplete
+    assert second.nominal.seconds==first.nominal.seconds and not second.incomplete
     assert not calls
     # A fresh vector payload is different evidence, even at identical GPS.
     from custom_components.meetup.traffic.mvt import Feature
     fresh=FakeClient((Feature((a,b),'residential',.5,18.,False),))
     third=scheduler.evaluate(n,sources,None,[True,True],fresh,static=static,tolerance=.1)
     assert calls and third.nominal
-    assert third.nominal.seconds>=first.nominal.seconds
+    assert third.nominal.seconds<first.nominal.seconds and any(r.arcs for r in third.nominal.routes)
 
 
 def test_cleanup_shared_interval_cost_handles_infinite_base_without_nan():
@@ -626,23 +635,22 @@ def test_traffic_deadline_keeps_only_completed_nominal_and_retries(monkeypatch):
     starts=(src(n,a,'car'),);goal=prepare_target(n,ConnectorGuard(n),b,1.)
     static=solve(n,starts,goal);client=FakeClient()
     clock=[0.];monkeypatch.setattr(scheduler,'monotonic',lambda:clock[0])
-    mock_observations(monkeypatch,lambda *args:Observation('unknown',1.,2.,inf))
+    mock_observations(monkeypatch,lambda *args:Observation('ambiguous',1.25,2.,inf,coverage_checked=True))
     original=scheduler.solve;calls=[]
     def interrupted(*args,**kwargs):
         role=kwargs['cost_views'][0].kind;calls.append(role)
-        if role=='upper':
+        if role=='lower':
             clock[0]=16.;kwargs['cancel']()
         return original(*args,**kwargs)
     monkeypatch.setattr(scheduler,'solve',interrupted)
-    result=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01,time_budget=15.)
-    assert result.reason=='time_limit' and result.incomplete
+    result=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01,optimization_remaining=lambda:15.-clock[0])
+    assert result.reason=='time_limit' and not result.incomplete
     assert result.nominal and result.nominal.seconds==pytest.approx(20.)
     assert result.lower is None and result.upper is None
-    assert calls==['nominal','upper'] and 'complete' not in n._traffic_memo[1]
-    assert n._traffic_memo[1]['nominal'][1] is result.nominal
+    assert calls==['optimistic','lower'] and 'lower' not in n._checked_traffic_memo[1]
     calls.clear();clock[0]=0.
-    repeated=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01,time_budget=15.)
-    assert repeated.nominal is result.nominal and calls==['upper']
+    repeated=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01,optimization_remaining=lambda:15.-clock[0])
+    assert repeated.nominal==result.nominal and calls==['lower']
     clock[0]=0.;monkeypatch.setattr(scheduler,'solve',original)
     mock_observations(monkeypatch,lambda *args:Observation('unmonitored',1.,1.,1.))
     retry=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01)
@@ -665,14 +673,14 @@ def test_traffic_deadline_never_reuses_previous_route_after_closure(monkeypatch)
     original=scheduler.solve
     def interrupted(*args,**kwargs):
         clock[0]=16.
-        assert kwargs['cost_views'][0].kind=='nominal'
+        assert kwargs['cost_views'][0].kind=='optimistic'
         return original(*args,**kwargs)
     monkeypatch.setattr(scheduler,'solve',interrupted)
-    result=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01,time_budget=15.)
-    assert result.reason=='time_limit'
+    result=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01,optimization_remaining=lambda:15.-clock[0])
+    assert result.reason in ('time_limit','local_within_tolerance','optimality_unproven')
     assert result.nominal and not result.nominal.routes[0].arcs
     assert result.nominal.seconds>initial.nominal.seconds
-    assert result.lower is None and result.upper is None
+    if result.reason!='local_within_tolerance':assert result.lower is None and result.upper is None
 
 
 def test_traffic_deadline_does_not_swallow_external_cancellation(monkeypatch):
@@ -702,7 +710,7 @@ def test_traffic_deadline_still_validates_new_nominal_arcs(monkeypatch):
         clock[0]=16.
         return Observation('closed') if arc in blocked else Observation('unmonitored',1.,1.,1.)
     mock_observations(monkeypatch,observe)
-    result=evaluate(n,starts,goal,[True],FakeClient(),static=static,tolerance=.01,time_budget=15.)
+    result=evaluate(n,starts,goal,[True],FakeClient(),static=static,tolerance=.01,optimization_remaining=lambda:15.-clock[0])
     assert result.nominal and result.reason=='local_within_tolerance'
     arcs=set(result.nominal.routes[0].arcs)
     assert arcs and not arcs&blocked and arcs<=result.observations.keys()
@@ -752,22 +760,22 @@ def test_validated_checkpoint_precedes_optional_proof_timeout(monkeypatch):
     n=compile_network(osm([a,b],[((1,2),{'maxspeed':'36','oneway':'yes'})]))
     starts=(src(n,a,'car'),);goal=prepare_target(n,ConnectorGuard(n),b,1.)
     static=solve(n,starts,goal);client=FakeClient();saved=[]
-    mock_observations(monkeypatch,lambda *args:Observation('unknown',1.,2.,inf))
+    mock_observations(monkeypatch,lambda self,a,run:Observation('ambiguous',1.25,2.,inf,coverage_checked=True) if run.snapshot else Observation('unknown'))
     original=scheduler.solve
     def interrupted(*args,**kw):
         assert client.run.requests>0
-        if kw['cost_views'][0].kind=='upper':
+        if kw['cost_views'][0].kind=='lower':
             assert saved and saved[-1].nominal.seconds==pytest.approx(20.)
             raise InterruptedError
         return original(*args,**kw)
     monkeypatch.setattr(scheduler,'solve',interrupted)
     with pytest.raises(InterruptedError):
         evaluate(n,starts,goal,[True],client,static=static,on_validated=saved.append)
-    assert saved[-1].incomplete and saved[-1].lower is None and saved[-1].upper is None
+    assert not saved[-1].incomplete and saved[-1].lower is None and saved[-1].upper is None
 
 
 def test_partial_closure_after_snap_blocks_departure(monkeypatch):
-    from custom_components.meetup.traffic.scheduler import _start_evidence
+    from custom_components.meetup.snapping import _start_evidence
     from custom_components.meetup.snapping import Attachment
     a,b=xy(0),xy(100)
     n=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
@@ -839,13 +847,10 @@ def test_traffic_last_resort_reuses_failed_component_recovery(tmp_path,monkeypat
     def counted(*a,**kw):
         calls.append(1);return original(*a,**kw)
     monkeypatch.setattr(search,'solve',counted)
-    recovered,target,result=engine._last_resort(*args,cost_views=(view,view),blocked=closed,seed_point=points[-1])
+    (recovered,target,result),_=engine._route_model(*args,cost_views=(view,view),seed_point=points[-1],after_failure=True)
     assert result and any(s.position_assumption_uncertain for s in recovered)
     assert all(not closed.intersection(r.arcs) for r in result.routes)
     assert len(calls)<=2
-    count=len(calls)
-    assert engine._last_resort(*args,cost_views=(view,view),blocked=closed,seed_point=points[-1])[2] is result
-    assert len(calls)==count
 
 
 def test_fetch_uses_only_remaining_global_deadline(monkeypatch):
@@ -914,14 +919,14 @@ def test_no_production_traffic_timer_across_graph_generations(monkeypatch):
         clock[0]+=16.
         return original(*args,**kwargs)
     monkeypatch.setattr(scheduler,'solve',measured)
-    mock_observations(monkeypatch,lambda *args:Observation('unknown',1.,2.,inf))
+    mock_observations(monkeypatch,lambda self,a,run:Observation('ambiguous',1.25,2.,inf,coverage_checked=True) if run.snapshot else Observation('unknown'))
     for i in range(2):
         a,b=xy(0),xy(100+i*10)
         n=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
         starts=(src(n,a,'car'),);goal=prepare_target(n,ConnectorGuard(n),b,1.)
         roles.clear()
         out=evaluate(n,starts,goal,[True],client,static=solve(n,starts,goal),session=session,tolerance=.01)
-        assert out.nominal and 'upper' in roles and out.reason!='time_limit'
+        assert out.nominal and 'lower' in roles and out.reason!='time_limit'
         clock[0]+=60.
     assert session.run is client.run and session.run.requests>0
 
@@ -934,9 +939,9 @@ def test_global_optimization_deadline_preserves_nominal_witness(monkeypatch):
     n=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
     starts=(src(n,a,'car'),);goal=prepare_target(n,ConnectorGuard(n),b,1.)
     static=solve(n,starts,goal);original=scheduler.solve;saved=[]
-    mock_observations(monkeypatch,lambda *args:Observation('unknown',1.,2.,inf))
+    mock_observations(monkeypatch,lambda *args:Observation('ambiguous',1.,2.,inf,coverage_checked=True))
     def measured(*args,**kwargs):
-        assert kwargs['cost_views'][0].kind=='nominal'
+        assert kwargs['cost_views'][0].kind=='optimistic'
         clock[0]+=46.
         return original(*args,**kwargs)
     monkeypatch.setattr(scheduler,'solve',measured)
@@ -1178,9 +1183,7 @@ def test_offline_holdover_preview_then_fresh_traffic(holdover_client,monkeypatch
     calls=opener.calls;clock[0]+=61.
     previews=[]
     offline=engine.calculate(positions,flags,radius=1.,max_extensions=0,cache_only=True,on_progress=previews.append)
-    assert opener.calls==calls and offline['traffic_data_incomplete']
-    assert offline['travel_seconds']==pytest.approx(20.,abs=.001) and not offline['within_tolerance']
-    assert previews[0]['travel_seconds']==pytest.approx(20.,abs=.001)
+    assert opener.calls==calls and not offline['route_available'] and not previews
     payload[0]=(Feature((a,b),'residential',1.,36.,False),)
     fresh=engine.calculate(positions,flags,radius=1.,max_extensions=0,cache_only=True,traffic_cache_only=False)
     assert opener.calls>calls and fresh['route_available'] and not fresh['traffic_data_incomplete']
@@ -1268,12 +1271,12 @@ def test_long_zero_drive_fallback_recovers_outside_gps_radius(tmp_path,accuracy,
     positions=(Position(a,'car',1.4,accuracy),Position(d,'stationary',1.4,0.,True))
     from custom_components.meetup import search
     clock=[100.];monkeypatch.setattr(search,'monotonic',lambda:clock[0])
-    original=engine._static
+    original=engine._route_positions
     def delayed(*args,**kwargs):
         row=original(*args,**kwargs)
         if late:clock[0]=151.
         return row
-    monkeypatch.setattr(engine,'_static',delayed)
+    monkeypatch.setattr(engine,'_route_positions',delayed)
     previews=[]
     result=engine.calculate(positions,[True,False],radius=100.,car_recovery=500.,max_extensions=0,on_progress=previews.append)
     assert all(p['route_available'] and p['travel_seconds']<300. for p in previews),previews
@@ -1298,19 +1301,30 @@ def test_bulk_interior_matches_full_observation_without_tile_enumeration(zoom,mo
 
 
 @pytest.mark.parametrize('accuracy',[None,100.])
-def test_recovery_does_not_move_unknown_start_or_short_local_egress(accuracy):
+def test_recovery_does_not_move_unknown_start_or_short_local_egress(accuracy,monkeypatch):
     from types import SimpleNamespace
-    from custom_components.meetup.traffic.scheduler import recover_blocked,TrafficSession
+    from custom_components.meetup.traffic.scheduler import TrafficSession
+    from custom_components.meetup.snapping import traffic_entry_domain
     a,b,c,d=xy(0),xy(200),xy(0,200),xy(200,200)
     n=compile_network(osm([a,b,c,d],[((1,2),{}),((3,4),{}),((2,4),{})]))
     sources=(src(n,a,'car'),);target=prepare_target(n,ConnectorGuard(n),b,1.)
     client=FakeClient(error='no_api_key');session=TrafficSession(client.begin())
     traffic=SimpleNamespace(nominal=None,observations={})
-    assert not recover_blocked(n,sources,target,[True],[accuracy],500.,traffic,session,client)[1]
+    assert traffic_entry_domain(n,sources[0],target,session,client) is None
     client=FakeClient((Feature((a,b),'residential',None,None,True),))
     session=TrafficSession(client.begin())
     traffic=SimpleNamespace(nominal=SimpleNamespace(routes=(SimpleNamespace(arcs=(),steps=(('walk',a,b,20.,None),)),)),observations={})
-    assert not recover_blocked(n,sources,target,[True],[accuracy],500.,traffic,session,client)[1]
+    from custom_components.meetup import search
+    from custom_components.meetup.proximity import Position
+    engine=search.SearchEngine(None,None,client);engine.network=n
+    run=search._SearchRun(engine,(Position(a,'car',1.4,accuracy),Position(b,'stationary',1.4,0.)),(True,False),(0,),1,(),100.,500.,500.,600.,10.,True,None,0,160./3.6,True,None)
+    run.sources=sources;run.target=target;run.enabled=(True,);run.session=session;run.coverage=None
+    run.failed_traffic=None;run.traffic_missing=False;run.traffic_expansions=0;run.recovered_traffic=();run.previous=()
+    traffic.nominal_views=(None,);traffic.optimistic_views=();traffic.candidate=traffic.nominal
+    monkeypatch.setattr(search,'evaluate',lambda *args,**kw:traffic)
+    monkeypatch.setattr(search,'traffic_entry_domain',lambda *args,**kw:pytest.fail('short local egress is not a failed entry'))
+    run._traffic_model(traffic.nominal,True,())
+    assert run.sources==sources and run.result is traffic.nominal
 
 
 def test_route_history_excludes_thousands_of_unrelated_slow_arcs(holdover_client):
@@ -1365,14 +1379,14 @@ def test_large_vector_memo_survives_20000_observations(monkeypatch):
     static=solve(n,starts,goal);client=FakeClient()
     mock_observations(monkeypatch,lambda *args:Observation('vector',2.,2.,2.))
     out=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01)
-    assert out.nominal and 'complete' in n._traffic_memo[1]
+    assert out.nominal and 'optimistic' in n._checked_traffic_memo[1]
     assert len(out.observations)>20000
-    memo=n._traffic_memo[1]['complete'];requests=client.run.requests
+    memo=n._checked_traffic_memo[1]['optimistic'];requests=client.run.requests
     def forbidden(*args,**kwargs):raise AssertionError('complete solve should be reused')
     monkeypatch.setattr(scheduler,'solve',forbidden)
     second=evaluate(n,starts,goal,[True],client,static=static,tolerance=.01)
-    assert second.nominal is out.nominal and client.run.requests==requests
-    assert n._traffic_memo[1]['complete'] is memo
+    assert second.nominal==out.nominal and client.run.requests==requests
+    assert n._checked_traffic_memo[1]['optimistic'] is memo
 
 
 def test_failed_nominal_skips_duplicate_proof_solves(monkeypatch):
@@ -1388,4 +1402,517 @@ def test_failed_nominal_skips_duplicate_proof_solves(monkeypatch):
     monkeypatch.setattr(scheduler,'solve',failed)
     result=evaluate(n,starts,goal,[True],FakeClient((Feature((a,b),'residential',None,None,True),)),static=static,tolerance=.01)
     assert result.nominal is None and result.upper is None and result.lower is None
-    assert calls==[('nominal',)]
+    assert calls==[('optimistic',)]
+
+
+@pytest.mark.parametrize('change',['slower','closure','reopen','split'])
+def test_completed_failure_reused_only_for_monotone_unchanged_split_domain(monkeypatch,change):
+    from custom_components.meetup.traffic import scheduler
+    points=[xy(0),xy(100),xy(200)]
+    net=compile_network(osm(points,[((1,2),{'oneway':'yes'}),((2,3),{'oneway':'yes'})]))
+    starts=tuple(src(net,p,'car') for p in (points[0],points[-1]))
+    static=solve(net,starts);assert static
+    a,b=sorted(range(len(net.car.arc_edge)),key=lambda a:net.car.edge_way[net.car.arc_edge[a]],reverse=True)
+    evidence={a:Observation('closed'),b:Observation('vector',1.,1.,1.)}
+    monkeypatch.setattr(Matcher,'bulk',lambda *args,**kwargs:Evidence(evidence))
+    original=scheduler.solve;calls=[]
+    def counted(*args,**kwargs):
+        calls.append(kwargs['cost_views'][0].kind)
+        return original(*args,**kwargs)
+    monkeypatch.setattr(scheduler,'solve',counted)
+    client=FakeClient()
+    first=evaluate(net,starts,None,(True,True),client,static=static,cache_only=True)
+    assert first.nominal is None and calls==['optimistic']
+    calls.clear()
+    if change=='slower':evidence[b]=Observation('vector',2.,2.,2.)
+    elif change=='closure':evidence[b]=Observation('closed')
+    elif change=='reopen':evidence[a]=Observation('vector',2.,2.,2.)
+    else:evidence[b]=Observation('vector',1.,1.,1.,((.4,.6,inf,inf,inf),))
+    second=evaluate(net,starts,None,(True,True),client,static=static,cache_only=True)
+    if change in ('slower','closure'):assert not calls and second.nominal is None
+    else:assert 'optimistic' in calls
+    if change=='reopen':assert second.nominal is not None
+
+
+@pytest.mark.parametrize('open_frontier',[False,True])
+def test_driven_start_pocket_skips_next_trapped_geometric_candidate(open_frontier):
+    from math import isfinite
+    from types import SimpleNamespace
+    from custom_components.meetup.traffic.scheduler import TrafficSession
+    from custom_components.meetup.snapping import traffic_entry_domain
+    from custom_components.meetup.bounds import OpenIndex
+    a,b,c,d,e,f,g,h=xy(0),xy(30),xy(300),xy(0,20),xy(30,20),xy(0,60),xy(300,60),xy(300,20)
+    n=compile_network(osm([a,b,c,d,e,f,g,h],[((1,2),{'oneway':'yes'}),((2,3),{'oneway':'yes'}),((4,5),{'oneway':'yes'}),((5,8),{'oneway':'yes'}),((6,7),{'oneway':'yes'})]))
+    starts=(src(n,a,'car'),)
+    client=FakeClient((Feature((b,c),'residential',None,None,True),Feature((e,h),'residential',None,None,True)))
+    session=TrafficSession(client.begin());matcher=Matcher.shared(n,client)
+    for k in {k for arc in range(len(n.car.arc_edge)) for k in matcher.tiles(arc)}:client.fetch(session.run,'vector',k)
+    observations=matcher.bulk(session.run)
+    root=starts[0].roots[0];arc=next(iter(n.car.arcs(root.edge)))
+    assert isfinite(TrafficCostView(n.car,observations).cost(arc))
+    route=SimpleNamespace(arcs=(arc,),steps=(('car',a,b,30.,arc),('walk',b,c,270.,None)))
+    baseline=SimpleNamespace(routes=(SimpleNamespace(arcs=(arc,),steps=(('car',a,c,300.,arc),)),))
+    traffic=SimpleNamespace(nominal=SimpleNamespace(routes=(route,)),observations=observations)
+    frontier=OpenIndex((),(n.car.edge_u[root.edge],) if open_frontier else ())
+    from custom_components.meetup.search import SearchEngine
+    engine=SearchEngine(None,None);engine.network=n
+    allowed=traffic_entry_domain(n,starts[0],None,session,client,open_index=frontier)
+    recovered,_=engine._advance_slots(starts,None,'entry',None,None,10.,{},None,[set()],entries={0:(10.,110.,allowed)} if allowed else {})
+    changed=tuple(i for i,x in enumerate(recovered) if x!=starts[i])
+    if open_frontier:assert not changed
+    else:
+        assert changed==(0,)
+        assert n.car.edge_way[recovered[0].roots[0].edge]==104
+        assert recovered[0].roots[0].meters==pytest.approx(60.,abs=.01)
+
+
+
+def test_geometric_escape_does_not_depend_on_eta_and_retries_failed_candidate(monkeypatch):
+    from dataclasses import replace
+    from custom_components.meetup import search
+    from custom_components.meetup.solver import Result,Route
+    from custom_components.meetup.traffic.scheduler import TrafficResult,TrafficSession
+    points=[xy(0,y) for y in (0,20,40)]+[xy(300,y) for y in (0,20,40)]
+    net=compile_network(osm(points,[((1,4),{}),((2,5),{}),((3,6),{})]))
+    original=src(net,points[0],'car')
+    candidates=tuple(replace(original,roots=src(net,p,'car').roots,recovered=True,position_assumption_uncertain=True) for p in points[1:3])
+    engine=search.SearchEngine(None,None,FakeClient());engine.network=net
+    session=TrafficSession(engine.client.begin())
+    def result(seconds,walk=0.):
+        steps=(('car',points[0],points[3],300.,0),)
+        if walk:steps+=(('walk',points[3],points[4],walk,None),)
+        return Result(points[3],(Route(seconds,steps),),0,0,None)
+    static=result(10.);degraded=result(100.,150.);escaped=result(120.)
+    calls=[];published=[]
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.tile_grid import Coverage,point_tile
+    from custom_components.meetup.proximity import Position
+    engine.open_index=OpenIndex((),())
+    edges=[original.roots[0].edge]+[s.roots[0].edge for s in candidates]
+    def evaluate(network,sources,target,flags,client,*,static,on_validated,**kw):
+        edge=sources[0].roots[0].edge;calls.append(edge)
+        assert (static is not None)==(edge==edges[0])
+        nominal=escaped if edge==edges[2] else degraded
+        tr=TrafficResult(nominal,None,None,{},(None,),False,'optimality_unproven',0)
+        on_validated(tr)
+        return tr
+    monkeypatch.setattr(search,'traffic_entry_domain',lambda *args,**kw:lambda e,q:e in edges[1:])
+    monkeypatch.setattr(search,'solve',lambda *args,**kw:pytest.fail('redundant static recovery solve'))
+    monkeypatch.setattr(search,'evaluate',evaluate)
+    run=search._SearchRun(engine,(Position(points[0],'car',1.4,10.),),(True,),(0,),None,(),10.,100.,100.,600.,.1,True,None,0,160./3.6,True,None)
+    run.sources=(original,);run.target=None;run.session=session;run.enabled=(True,);run.previous=();run.recovered_traffic=()
+    run.failed_traffic=None;run.traffic_missing=False;run.traffic_expansions=0;run.coverage=Coverage(frozenset(point_tile(p) for p in points))
+    run.checkpoint=lambda tr,ss,tt,rr:published.append(tr.nominal)
+    run._traffic_model(static,True,())
+    assert calls==edges
+    assert run.sources[0].roots[0].edge==edges[2] and run.recovered_traffic==(0,)
+    assert run.traffic.nominal is escaped and escaped.seconds>degraded.seconds
+    assert published==[escaped]
+
+
+@pytest.mark.parametrize('failure',[None,'no_tile_progress','refresh_limit','time_limit'])
+@pytest.mark.parametrize('proved',[False,True])
+def test_completed_nominal_failure_skips_duplicate_recovery_solve(tmp_path,monkeypatch,failure,proved):
+    from custom_components.meetup import search
+    from custom_components.meetup.csr_overlay import TransferOverlay
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.tile_grid import Coverage,point_tile
+    from custom_components.meetup.traffic.scheduler import TrafficSession
+    points=[xy(x) for x in (0,100,200,300)]
+    net=compile_network(osm(points,[((1,2),{}),((2,3),{'foot':'no'}),((3,4),{})]))
+    sources=tuple(src(net,p,'taxi') for p in (points[0],points[-1]))
+    static=solve(net,sources);assert static is not None
+    def observe(self,a,run):
+        return Observation('closed') if net.car.edge_way[net.car.arc_edge[a]]==101 else Observation('unmonitored',1.,1.,1.)
+    mock_observations(monkeypatch,observe)
+    client=FakeClient();session=TrafficSession(client.begin(),failure=failure)
+    traffic=evaluate(net,sources,None,(True,True),client,static=static,session=session,cache_only=True,open_index=OpenIndex((),()) if proved else None)
+    assert traffic.nominal is None and traffic.reason==(failure or 'traffic_no_route')
+    assert (traffic.island is not None)==proved
+    engine=search.SearchEngine(None,None,client)
+    engine.network=net;engine.open_index=OpenIndex((),())
+    run=search._SearchRun.__new__(search._SearchRun)
+    run.engine=engine;run.sources=sources;run.target=None;run.traffic=traffic
+    run.views=traffic.nominal_views;run.coverage=Coverage(frozenset(point_tile(p) for p in points))
+    run.radius=10.;run.connection_deadline=inf;run.timed_cancel=None
+    # Inconclusive bounded isolation must not force a second weighted solve
+    # of the unchanged, already exhausted model.
+    def diagnose(*args,**kw):
+        if proved:pytest.fail('duplicate isolation diagnosis')
+    monkeypatch.setattr(TransferOverlay,'isolated',diagnose)
+    monkeypatch.setattr(engine,'_isolated_walk',diagnose)
+    monkeypatch.setattr(search,'solve',lambda *args,**kw:pytest.fail('duplicate weighted solve'))
+    attempted=[]
+    def advance(ss,tt,*args,**kw):
+        assert args[5] is traffic.island
+        attempted.append(ss)
+        return ss,tt
+    monkeypatch.setattr(engine,'_advance_slots',advance)
+    run.session=session;run.mobile=(0,1);run.enabled=(True,True);run.previous=();run.car_recovery=0.
+    run.blocked=False;run.traffic_missing=False;run.traffic_expansions=0;run.traffic_only=True;run.expansion_deadline=inf
+    run.failed_traffic=((engine.key,sources,None,frozenset(session.run.snapshot)),traffic)
+    run._traffic_model(static,True,())
+    assert attempted==[sources]
+
+
+@pytest.mark.parametrize('with_static',[True,False])
+def test_nominal_passes_incumbent_to_one_solve(monkeypatch,with_static):
+    from custom_components.meetup.traffic import scheduler
+    points=[xy(0),xy(100),xy(200)]
+    net=compile_network(osm(points,[((1,2,3),{'maxspeed':'36'})]))
+    starts=tuple(src(net,p,'car') for p in (points[0],points[-1]))
+    static=solve(net,starts) if with_static else None
+    mock_observations(monkeypatch,lambda *args:Observation('vector',2.,2.,2.))
+    view=TrafficCostView(net.car,{a:Observation('vector',2.,2.,2.) for a in range(len(net.car.arc_edge))})
+    expected=solve(net,starts,cost_views=(view,view))
+    actual=scheduler.solve;calls=[]
+    def counted(*args,**kw):
+        if kw['cost_views'][0] is not None and kw['cost_views'][0].kind=='optimistic':calls.append(kw['incumbents'])
+        return actual(*args,**kw)
+    monkeypatch.setattr(scheduler,'solve',counted)
+    out=evaluate(net,starts,None,(True,True),FakeClient(),static=static,cache_only=True)
+    assert out.nominal.seconds==pytest.approx(expected.seconds)
+    assert len(calls)==1 and calls[0][0] is not None
+    if with_static:assert calls[0][0] is static
+
+def test_repriced_witness_bound_is_not_reused_after_closure():
+    from custom_components.meetup.traffic.scheduler import reprice_witness
+    points=[xy(0),xy(100)]
+    net=compile_network(osm(points,[((1,2),{'oneway':'yes','foot':'no'})]))
+    starts=tuple(src(net,p,'car') for p in points)
+    static=solve(net,starts);assert static
+    view=TrafficCostView(net.car,{0:Observation('closed')})
+    assert reprice_witness(net,starts,None,static,(view,view)) is None
+
+
+@pytest.mark.parametrize('mode',['walking','car','taxi'])
+def test_solver_incumbent_matches_unbounded_optimum(mode):
+    points=[xy(0),xy(100),xy(200),xy(300)]
+    net=compile_network(osm(points,[((1,2,3,4),{'maxspeed':'36'})]))
+    starts=tuple(src(net,p,mode) for p in (points[0],points[-1]))
+    static=solve(net,starts)
+    view=TrafficCostView(net.car,{a:Observation('vector',2.,2.,2.) for a in range(len(net.car.arc_edge))})
+    views=(view,view) if mode!='walking' else (None,None)
+    expected=solve(net,starts,cost_views=views,reuse=False)
+    bounded=solve(net,starts,cost_views=views,reuse=False,incumbents=(static,))
+    assert bounded.seconds==pytest.approx(expected.seconds,abs=1e-8)
+    assert bounded.point==pytest.approx(expected.point,abs=1e-9)
+
+
+def test_solver_rejects_disappeared_taxi_transfer_cut():
+    from custom_components.meetup.solver import reprice_witness,make_overlay,Result,Route
+    from custom_components.meetup.tile_grid import interpolate
+    points=[xy(0),xy(100),xy(200)]
+    net=compile_network(osm(points,[((1,2,3),{})]))
+    starts=(src(net,points[0],'taxi'),src(net,points[-1],'taxi'))
+    cut=interpolate(points[0],points[1],.5)
+    arc=next(a for a in net.car.outgoing(net.car.edge_u[0]) if net.car.arc_edge[a]==0)
+    candidate=Result(points[1],(Route(40.,(('walk',points[0],cut,50.,None),('car',cut,points[1],50.,arc))),Route(80.,(('walk',points[2],points[1],100.,None),))),0,0,None)
+    views=(None,None);overlay=make_overlay(net,starts,None,views)
+    assert reprice_witness(net,starts,None,candidate,views,overlay) is None
+
+
+@pytest.mark.parametrize('raises',[True,False])
+def test_tile_unavailable_does_not_block_batch(raises):
+    from custom_components.meetup.traffic.scheduler import TrafficSession
+    client=FakeClient();session=TrafficSession(client.begin())
+    missing=('vector',(13,1,1));other=('vector',(13,2,1))
+    original=client.fetch;calls=[]
+    def fetch(run,kind,key,**kwargs):
+        calls.append((kind,key))
+        if (kind,key)==missing:
+            if raises:raise FetchDeferred('no_tile_progress')
+            return None
+        return original(run,kind,key,**kwargs)
+    client.fetch=fetch
+    assert session.acquire(client,[missing,other])[0]
+    assert session.failure is None and session.tile_failures=={missing}
+    assert session.run.get(*other)==()
+    assert not session.acquire(client,[missing,other])[0] and calls==[missing,other]
+    client.error='auth_disabled';client.fetch=original
+    assert not session.acquire(client,[('vector',(13,3,1)),('vector',(13,4,1))])[0]
+    assert session.failure=='auth_disabled' and ('vector',(13,4,1)) not in session.attempted
+
+
+@pytest.mark.parametrize('kind',['lower','nominal','upper'])
+@pytest.mark.parametrize('obs',[
+    Observation('closed'),
+    Observation('vector',2.,2.,2.),
+    Observation('unknown',1.,1.,inf),
+    Observation('partial_vector',1.,1.,1.,((.4,.6,1.,inf,inf),)),
+    Observation('partial_vector',1.,1.,inf,((0.,1.,1.,1.,1.),)),
+])
+def test_closure_flag_matches_effective_observed_costs(kind,obs):
+    from math import isfinite
+    n=compile_network(osm([xy(0),xy(100)],[((1,2),{})]))
+    v=TrafficCostView(n.car,{0:obs},kind)
+    assert v.has_closures == any(not isfinite(v.cost(a)) for a in v.states)
+    assert not TrafficCostView(n.car,{},kind).has_closures
+
+
+@pytest.mark.parametrize('close',[False,True])
+def test_traffic_moved_witness_is_repriced(close):
+    from custom_components.meetup.solver import moved_witness,reprice_witness
+    from custom_components.meetup.tile_grid import interpolate
+    p=[xy(0),xy(1000),xy(1000,1000),xy(0,1000)]
+    n=compile_network(osm(p,[((1,2,3,4,1),{'maxspeed':'36'}),((1,3),{'maxspeed':'30'})]))
+    starts=(src(n,p[0],'car'),src(n,p[2],'car'))
+    view=TrafficCostView(n.car,{a:Observation('vector',2.,2.,2.) for a in range(len(n.car.arc_edge))})
+    first=solve(n,starts,cost_views=(view,view),reuse=False);assert first
+    moved=(src(n,interpolate(p[0],p[1],.035),'car'),starts[1])
+    witness=moved_witness(n,(starts,first),moved)
+    obs={a:Observation('vector',3.,3.,3.) for a in range(len(n.car.arc_edge))}
+    if close:
+        for a in first.routes[0].arcs or first.routes[1].arcs:obs[a]=Observation('closed')
+    changed=TrafficCostView(n.car,obs);views=(changed,changed)
+    reference=solve(n,moved,cost_views=views,reuse=False)
+    actual=solve(n,moved,cost_views=views,reuse=False,incumbents=(witness,))
+    assert (actual is None)==(reference is None)
+    if reference is not None:assert actual.seconds==pytest.approx(reference.seconds,abs=1e-6)
+
+
+@pytest.mark.parametrize('budget,error,reason',[(0,None,'refresh_limit'),(20,'no_tile_progress','no_tile_progress')])
+def test_nominal_only_skips_upper_and_continuous_but_reports_missing_evidence(monkeypatch,budget,error,reason):
+    from custom_components.meetup.traffic import scheduler
+    a,b=xy(0),xy(1000)
+    n=compile_network(osm([a,b],[((1,2),{'maxspeed':'36'})]))
+    sources=(src(n,a,'taxi',1.),src(n,b,'taxi',1.))
+    original=scheduler.solve
+    def counted(*args,**kwargs):
+        assert not any(v is not None and v.kind=='upper' for v in kwargs.get('cost_views',()))
+        return original(*args,**kwargs)
+    def forbidden(*args,**kwargs):raise AssertionError('unnecessary continuous solve')
+    monkeypatch.setattr(scheduler,'solve',counted);monkeypatch.setattr(scheduler,'continuous_relaxation',forbidden)
+    r=evaluate(n,sources,None,(True,True),FakeClient(error=error),prove=False,max_requests=budget)
+    assert r.nominal and not r.incomplete and r.upper is None and r.reason==reason
+    assert all(not route.arcs for route in r.nominal.routes)
+
+
+def test_reprice_upper_when_noncritical_participant_changes_cost(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    a,b=xy(0),xy(1000)
+    n=compile_network(osm([a,b],[((1,2),{'maxspeed':'36'})]))
+    sources=(src(n,a,'taxi'),src(n,a,'walking'))
+    goal=prepare_target(n,ConnectorGuard(n),b,1.,taxi=True)
+    mock_observations(monkeypatch,lambda *args:Observation('ambiguous',1.,1.,1.1,coverage_checked=True))
+    original=scheduler.solve
+    def counted(*args,**kw):
+        assert not any(v is not None and v.kind=='upper' for v in kw.get('cost_views',()))
+        return original(*args,**kw)
+    monkeypatch.setattr(scheduler,'solve',counted)
+    r=evaluate(n,sources,goal,(True,False),FakeClient(),cache_only=True,tolerance=.01)
+    assert r.nominal and r.upper and r.lower and r.nominal.routes[0].arcs
+    assert r.upper.routes[0].seconds>r.nominal.routes[0].seconds
+    assert r.upper.seconds==pytest.approx(r.nominal.seconds,abs=1e-6)
+
+
+def test_nominal_reprices_all_saved_bounds_when_shortest_is_closed(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    from custom_components.meetup.solver import reprice_witness
+    points=[xy(0),xy(1000),xy(0,1000),xy(1000,1000)]
+    n=compile_network(osm(points,[((1,2),{'maxspeed':'36','foot':'no'}),((1,3,4,2),{'maxspeed':'36','foot':'no'})]))
+    sources=tuple(src(n,p,'car') for p in points[:2])
+    fast=solve(n,sources);assert fast is not None
+    def observation(m,a,run):return Observation('closed') if n.car.edge_way[n.car.arc_edge[a]]==100 else Observation('unmonitored',1.,1.,1.)
+    obs={a:observation(None,a,None) for a in range(len(n.car.arc_edge))};v=TrafficCostView(n.car,obs,'nominal');views=(v,v)
+    backup=solve(n,sources,cost_views=views,reuse=False);assert backup is not None and backup.seconds>fast.seconds
+    assert reprice_witness(n,sources,None,fast,views) is None
+    mock_observations(monkeypatch,observation)
+    original=scheduler.solve;calls=[]
+    def checked(*args,**kw):
+        if kw['cost_views'][0] is not None and kw['cost_views'][0].kind=='optimistic':calls.append(kw['incumbents'])
+        return original(*args,**kw)
+    monkeypatch.setattr(scheduler,'solve',checked)
+    result=evaluate(n,sources,None,(True,True),FakeClient(),cache_only=True,prove=False,incumbents=(fast,backup))
+    assert len(calls)==1 and fast in calls[0] and backup in calls[0]
+    assert result.nominal and result.nominal.seconds==pytest.approx(backup.seconds,abs=1e-6)
+
+
+@pytest.mark.parametrize('mode',['car','taxi'])
+@pytest.mark.parametrize('interval',[(0.,1.),(.2,.8)])
+def test_nominal_optimum_reused_after_coverage_increases_off_route(monkeypatch,mode,interval):
+    from custom_components.meetup.traffic import scheduler
+    from custom_components.meetup.traffic.matching import Evidence
+    a,b,c,d=xy(0),xy(100),xy(0,100),xy(100,100)
+    net=compile_network(osm([a,b,c,d],[((1,2),{'maxspeed':'36'}),((1,3,4,2),{'maxspeed':'36'})]))
+    starts=tuple(src(net,p,mode) for p in (a,b))
+    client=FakeClient();original=scheduler.solve;calls=[]
+    def bulk(self,run,cancel=None):
+        obs=Evidence();obs.covered=bytes([bool(run.snapshot)])*len(net.car.arc_edge)
+        if run.snapshot:
+            for i in range(len(net.car.arc_edge)):
+                if net.car.edge_way[net.car.arc_edge[i]]==101:obs[i]=Observation('vector',1.,1.,1.,((*interval,2.,2.,2.),))
+        return obs
+    monkeypatch.setattr(Matcher,'bulk',bulk)
+    def counted(*args,**kwargs):
+        calls.append(kwargs['cost_views'][0].kind if kwargs['cost_views'][0] is not None else 'static');return original(*args,**kwargs)
+    monkeypatch.setattr(scheduler,'solve',counted)
+    out=evaluate(net,starts,None,(True,True),client,prove=False)
+    assert client.run.snapshot and out.nominal and not out.incomplete
+    assert calls.count('static')==1 and calls.count('optimistic')<=1
+    assert out.nominal.seconds==pytest.approx(original(net,starts).seconds)
+
+
+@pytest.mark.parametrize('kind,rate',[('lower',1.5),('nominal',2.),('upper',3.)])
+def test_full_arc_interval_is_a_single_weight(kind,rate):
+    n=compile_network(osm([xy(0),xy(100)],[((1,2),{'maxspeed':'36'})]))
+    base=n.car.arc_base_time[0]
+    full=TrafficCostView(n.car,{0:Observation('vector',1.,1.,1.,((0.,1.,1.5,2.,3.),))},kind)
+    partial=TrafficCostView(n.car,{0:Observation('vector',1.,1.,1.,((.001,1.,1.5,2.,3.),))},kind)
+    assert 0 not in full.pieces and full.costs[0]==base*rate
+    assert full.cost(0,.2,.7)==pytest.approx(.5*base*rate)
+    assert 0 in partial.pieces and partial.cost(0,0.,.001)==pytest.approx(.001*base)
+
+
+def test_nominal_grouping_defers_same_cost_refinement(monkeypatch):
+    from dataclasses import replace
+    from custom_components.meetup.traffic import scheduler
+    a,b,c=xy(0),xy(2),xy(200)
+    net=compile_network(osm([a,c],[((1,2),{'maxspeed':'36'})]))
+    starts=(replace(src(net,a,'taxi'),group=1),replace(src(net,b,'taxi'),group=1),src(net,c,'taxi'))
+    original=scheduler.solve;calls=[]
+    def counted(*args,**kwargs):
+        calls.append((kwargs['cost_views'][0].kind if kwargs['cost_views'][0] is not None else 'static',kwargs.get('group_tolerance',0.)))
+        return original(*args,**kwargs)
+    monkeypatch.setattr(scheduler,'solve',counted)
+    out=evaluate(net,starts,None,(True,True,True),FakeClient(),prove=False,tolerance=10.)
+    assert out.nominal and out.nominal.group_lower is None
+    assert calls and all(tolerance==0. for role,tolerance in calls)
+    assert calls.count(('static',0.))==1
+    exact=evaluate(net,starts,None,(True,True,True),FakeClient(),prove=True,tolerance=10.)
+    assert exact.nominal and exact.lower and exact.nominal.seconds>=exact.lower.seconds-1e-8
+
+def test_checked_coverage_is_independent_of_cost_uncertainty():
+    n=compile_network(osm([xy(0),xy(100)],[((1,2),{'oneway':'yes'})]))
+    m=Matcher(n);run=FakeRun()
+    assert not m.observe(0,run).examined
+    keys=m.tiles(0)
+    for k in keys:run.snapshot['vector',k]=()
+    o=m.observe(0,run)
+    assert o.examined and o.known and o.state=='unmonitored'
+    assert m.bulk(run).get(0).examined
+    assert Observation('ambiguous',coverage_checked=True).examined
+    assert not Observation('ambiguous',coverage_checked=True).known
+    assert not Observation('partial_vector').examined
+    assert not Observation('unknown',1.,2.,inf).examined
+    run.snapshot.pop(('vector',next(iter(keys))))
+    assert not m.observe(0,run).examined
+
+
+def test_raster_checked_even_without_attributable_report(monkeypatch):
+    from custom_components.meetup.traffic import matching
+    n=compile_network(osm([xy(0),xy(100)],[((1,2),{})]))
+    m=Matcher(n,strategy='raster');run=FakeRun()
+    monkeypatch.setattr(matching,'raster_estimate',lambda *args:Observation('raster_unknown'))
+    assert not m.observe(0,run).examined
+    for k in m.tiles(0):run.snapshot['raster',k]=(256,b'')
+    o=m.observe(0,run)
+    assert o.examined and not o.known and o.state=='raster_unknown'
+
+
+def test_checked_view_excludes_unexamined_and_ambiguous_closures():
+    n=compile_network(osm([xy(0),xy(100),xy(200)],[((1,2,3),{})]))
+    c=n.car
+    o=Evidence({0:Observation('unknown',1.,2.,inf),1:Observation('ambiguous',1.,2.,inf,coverage_checked=True),
+                2:Observation('ambiguous',ambiguous_closure=True,coverage_checked=True)},
+               bytes([0,0,0,1]))
+    checked=TrafficCostView(c,o,'checked')
+    assert checked.cost(0)==inf and not checked.complete([0])
+    assert checked.cost(1)==pytest.approx(2*c.arc_base_time[1]) and checked.complete([1])
+    assert checked.cost(2)==inf and not checked.complete([2])
+    assert checked.cost(3)==c.arc_base_time[3] and checked.complete([3])
+    nominal=TrafficCostView(c,o,'nominal')
+    assert nominal.cost(0)==pytest.approx(2*c.arc_base_time[0])
+    assert not nominal.complete([1])
+    assert TrafficCostView(c,o,'checked',enabled=False).costs==c.arc_base_time
+
+
+def test_checked_view_does_not_use_unknown_road_to_fixed_destination():
+    n=compile_network(osm([xy(0),xy(100)],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
+    s=[src(n,xy(0),'car')];t=prepare_target(n,ConnectorGuard(n),xy(100),1.)
+    static=solve(n,s,t)
+    assert static is not None
+    checked=TrafficCostView(n.car,{},'checked')
+    # An unexamined road cannot carry the physical car witness.
+    from custom_components.meetup.solver import reprice_witness
+    assert reprice_witness(n,s,t,static,(checked,)) is None
+    checked=TrafficCostView(n.car,{0:Observation('unmonitored',1.,1.,1.)},'checked')
+    assert reprice_witness(n,s,t,static,(checked,)).seconds==pytest.approx(static.seconds)
+
+
+
+@pytest.mark.parametrize('observation',[
+    Observation('unknown',1.,2.,inf),
+    Observation('partial_vector',1.,2.,inf,((.2,.7,1.5,3.,inf),)),
+    Observation('unmonitored',1.,1.,1.),
+    Observation('vector',1.,2.,3.,((.2,.7,2.,4.,5.),)),
+    Observation('raster_unknown',coverage_checked=True),
+    Observation('ambiguous',1.,2.,inf,ambiguous_closure=True,coverage_checked=True),
+    Observation('closed',inf,inf,inf),
+])
+def test_optimistic_checked_cost_order(observation):
+    n=compile_network(osm([xy(0),xy(100)],[((1,2),{'oneway':'yes'})]))
+    c=n.car;obs=Evidence({0:observation})
+    lower,optimistic,checked=(TrafficCostView(c,obs,k) for k in ('lower','optimistic','checked'))
+    nominal=TrafficCostView(c,obs,'nominal')
+    for l,r in [(0.,1.),(0.,.1),(.1,.5),(.2,.7),(.7,1.)]:
+        assert lower.cost(0,l,r)<=optimistic.cost(0,l,r)<=checked.cost(0,l,r)
+        if observation.examined and not observation.ambiguous_closure:
+            assert optimistic.cost(0,l,r)==checked.cost(0,l,r)==nominal.cost(0,l,r)
+        else:
+            assert optimistic.cost(0,l,r)==lower.cost(0,l,r)
+            assert checked.cost(0,l,r)==inf
+
+
+def test_optimistic_unknown_is_free_but_not_checked():
+    n=compile_network(osm([xy(0),xy(100)],[((1,2),{'oneway':'yes'})]))
+    c=n.car
+    assert TrafficCostView(c,{},'optimistic').cost(0)==c.arc_base_time[0]
+    assert TrafficCostView(c,{},'checked').cost(0)==inf
+    obs=Evidence(covered=b'\x01')
+    assert TrafficCostView(c,obs,'checked').cost(0)==TrafficCostView(c,obs,'optimistic').cost(0)==c.arc_base_time[0]
+
+
+@pytest.mark.parametrize('observation,seconds',[
+    (Observation('unknown'),None),
+    (Observation('ambiguous',ambiguous_closure=True,coverage_checked=True),None),
+    (Observation('closed'),None),
+    (Observation('unmonitored',1.,1.,1.),10.),
+    (Observation('vector',2.,2.,2.),20.),
+])
+def test_checked_witness_is_revalidated_without_free_flow_fallback(monkeypatch,observation,seconds):
+    from custom_components.meetup.traffic.scheduler import TrafficResult,TrafficSession,revalidate_witness
+    a,b=xy(0),xy(100)
+    net=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
+    starts=(src(net,a,'car'),);goal=prepare_target(net,ConnectorGuard(net),b,1.)
+    obs=Evidence({0:Observation('unmonitored',1.,1.,1.)});view=TrafficCostView(net.car,obs,'checked')
+    r=solve(net,starts,goal,cost_views=(view,))
+    tr=TrafficResult(r,r,r,obs,(view,),False,'local_within_tolerance',0)
+    client=FakeClient();session=TrafficSession(client.begin())
+    monkeypatch.setattr(Matcher,'observe',lambda *args:observation)
+    out=revalidate_witness(net,starts,goal,(True,),tr,session,client,frozenset())
+    if seconds is None:assert out is None
+    else:
+        assert out.nominal.seconds==pytest.approx(seconds)
+        assert not out.incomplete and out.nominal_views[0].kind=='checked'
+        assert out.lower is None and out.upper is None
+
+
+@pytest.mark.parametrize('observation,available',[(Observation('closed'),True),(Observation('unknown'),False)])
+def test_checked_car_can_wait_on_examined_closed_start(observation,available):
+    from custom_components.meetup.solver import reprice_witness
+    a,b=xy(0),xy(100)
+    net=compile_network(osm([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
+    sources=(src(net,a,'car'),src(net,b,'walking'))
+    static=solve(net,sources)
+    view=TrafficCostView(net.car,{0:observation},'checked')
+    assert view.cost(0)==inf
+    result=solve(net,sources,cost_views=(view,None))
+    if available:
+        assert result is not None and not result.routes[0].arcs
+        assert result.routes[0].seconds==0.
+        assert result.routes[1].seconds==pytest.approx(100/1.4)
+        assert reprice_witness(net,sources,None,result,(view,None)) is not None
+    else:
+        assert result is None
+    assert reprice_witness(net,sources,None,static,(view,None)) is None

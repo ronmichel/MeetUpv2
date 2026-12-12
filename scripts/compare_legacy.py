@@ -55,6 +55,7 @@ def row(modes,traffic,phase,elapsed,result,requests,tiles):
                 pending=result.get('search_pending'),traffic_status=result.get('traffic_status'),
                 traffic_requests=requests,loaded_tiles=tiles,
                 uncertainty_status=result.get('uncertainty_status'),uncertainty_seconds=result.get('time_uncertainty_seconds'),
+                sampled_earliest_seconds=result.get('sampled_earliest_seconds'),sampled_latest_seconds=result.get('sampled_latest_seconds'),
                 uncertainty_scenarios=result.get('uncertainty_scenarios'),uncertainty_planned=result.get('uncertainty_scenarios_planned'),
                 optimal_uncertainty_seconds=result.get('optimal_time_uncertainty_seconds'),meeting_accuracy_m=result.get('meeting_accuracy_m'),
                 individual_seconds=result.get('individual_seconds'),path_km=result.get('path_km') or [m/1000 for m in result.get('individual_m',())],
@@ -345,6 +346,40 @@ def replay_until_certified(coordinator,seconds,progress):
         signal.signal(signal.SIGALRM,handler)
 
 
+def same_evidence_audit(run):
+    """Diagnostic only: equal graph, roots, parking domain and pinned traffic.
+
+    The unrestricted nominal solve reproduces the old coverage semantics,
+    not a separate Main implementation. Never publish that witness.
+    """
+    from custom_components.meetup.traffic.matching import Matcher,TrafficCostView
+    from custom_components.meetup.solver import solve,make_overlay,route_evidence
+    from time import monotonic
+    network=run.engine.network;flags=run.enabled;src=run.sources;goal=run.target
+    if not run.session or not run.result:return None
+    deadline=monotonic()+60.
+    def check():
+        if monotonic()>=deadline:raise TimeoutError('evidence_audit_deadline')
+    try:
+        rows=Matcher.shared(network,run.engine.client).bulk(run.session.run,check)
+        nominal=TrafficCostView(network.car,rows,'nominal')
+        checked=TrafficCostView(network.car,rows,'checked')
+        nv=tuple(nominal if f else None for f in flags);cv=tuple(checked if f else None for f in flags)
+        strict=goal is not None and not goal.meeting_only and any(s.mode=='car' for s in src)
+        overlay=make_overlay(network,src,goal,(*nv,*cv),cancel=check) if strict else None
+        a=solve(network,src,goal,cost_views=nv,coverage=run.coverage,cancel=check,reuse=False,_overlay=overlay)
+        b=solve(network,src,goal,cost_views=cv,coverage=run.coverage,cancel=check,reuse=False,_overlay=overlay,
+                parking_reference=a.parkings if a is not None and strict else None)
+        def summary(result):
+            if result is None:return None
+            return dict(eta=result.seconds,individual_seconds=result.individual_seconds,
+                        unchecked_arcs=[sum(not checked.complete((arc,)) for arc in route_evidence(network,goal,s,r)) if f else 0
+                                        for s,r,f in zip(src,result.routes,flags)])
+        return dict(nominal=summary(a),checked=summary(b),published=summary(run.result),
+                    traffic_tiles=len(run.session.run.snapshot),map_tiles=len(run.engine.records),same_parking_domain=strict)
+    except TimeoutError:return dict(error='evidence_audit_deadline')
+
+
 def modern(data,people,scenario=None):
     sys.path[:0]=[str(ROOT),str(ROOT/'tests')]
     from custom_components.meetup.proximity import Position
@@ -466,10 +501,17 @@ def modern(data,people,scenario=None):
                             timing[name]=timing.get(name,0.)+time.perf_counter()-start;phase_name=old
                     return run
                 for owner,name,label in ((search.SearchEngine,'activate','graph_activation'),
-                    (search.SearchEngine,'_acquire','map_acquisition'),(search.SearchEngine,'_static','static_routing'),
-                    (search.SearchEngine,'_last_resort','map_recovery'),(search,'proof','map_proof'),
+                    (search.SearchEngine,'_acquire','map_acquisition'),
+                    (search.SearchEngine,'_route_positions' if hasattr(search.SearchEngine,'_route_positions') else '_static','static_routing'),
+                    (search.SearchEngine,'_route_model' if hasattr(search.SearchEngine,'_route_model') else '_last_resort','map_recovery'),(search,'proof','map_proof'),
                     (search,'evaluate','traffic_routing'),(search,'estimate','sensitivity')):
                     patch.setattr(owner,name,timed(getattr(owner,name),label))
+                captured=[]
+                if data.get('evidence_audit') and traffic:
+                    finalize=search._SearchRun._finalize
+                    def capture(run):
+                        result=finalize(run);captured[:]=[run];return result
+                    patch.setattr(search._SearchRun,'_finalize',capture)
                 flags=tuple(data.get('traffic_flags',tuple(traffic and m in ('car','taxi') for m in modes)))
                 for phase in data.get('position_phases',PHASES):
                     points=data['position_phases'][phase] if 'position_phases' in data else data['moved'] if phase=='moved' else data['starts']
@@ -502,6 +544,8 @@ def modern(data,people,scenario=None):
                     if data.get('audit_routes') and 'error' not in rows[-1]:
                         rows[-1].update(real_route_audit(result,positions,engine))
                         if offline:rows[-1].update(offline_missing_tiles=sorted(missing_remote),offline_other_tile_errors=sorted(other_tile_errors))
+                        if data.get('evidence_audit') and captured and phase=='restored':
+                            rows[-1]['same_evidence_audit']=same_evidence_audit(captured[0])
                     if data.get('replay_deadline') and 'error' not in rows[-1]:
                         rows[-1].update(refresh_attempts=attempts,certification_timeout=timed_out,replay_accepted=replay_accepted(result) and not timed_out)
                         if timed_out:

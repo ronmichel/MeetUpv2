@@ -64,12 +64,17 @@ def test_taxi_never_assumes_occupied_vehicle():
     assert s.free_radius==0 and all(r.seconds>0 for r in s.roots)
 
 
-def test_strict_car_main_comparison_and_uncharged():
+def test_strict_car_nearest_component_and_uncharged():
     a,b,c,d=xy(0),xy(10),xy(0,40),xy(300,40)
     n=compile_network(osm([a,b,c,d],[((1,2),{}),((3,4),{})]))
     s=src(n,a,'car',10)
-    assert s.roots[0].edge==1 and s.roots[0].seconds==0 and s.recovered
-    assert s.competitor_components
+    assert n.car.edge_way[s.roots[0].edge]==100
+    assert s.roots[0].seconds==0 and not s.recovered
+    # Two cars on the same small component can meet without any recovery.
+    other=src(n,b,'car',10)
+    assert n.car.edge_way[other.roots[0].edge]==100
+    result=solve(n,(s,other))
+    assert result is not None and distance(result.point,interpolate(a,b,.5))<.001
 
 
 def test_oneway_and_precompiled_no_turn():
@@ -444,6 +449,8 @@ def test_continuous_taxi_junction_limit_is_lower_only():
     finite=solve(n,starts,goal);assert finite
     lower=continuous_relaxation(n,starts,goal,finite)
     assert lower and lower.seconds<finite.seconds-10.
+    reference=solve(n,starts,goal,_proof_boarding=True,reuse=False)
+    assert reference and lower.seconds==pytest.approx(reference.seconds,abs=1e-7)
     assert solve(n,starts,goal).seconds==pytest.approx(finite.seconds)
     keys=frozenset(point_tile(x) for x in p)
     coverage=Coverage(frozenset((y+i,x+j) for y,x in keys for i in (-1,0,1) for j in (-1,0,1)))
@@ -709,3 +716,79 @@ def test_taxi_moved_source_matches_fresh_with_stable_splits():
         warm=solve(n,sources)
         cold=solve(n,sources,reuse=False)
         assert warm and cold and warm.individual_seconds==pytest.approx(cold.individual_seconds,abs=1e-6)
+
+
+@pytest.mark.parametrize('small_mode',['walking','car','taxi'])
+@pytest.mark.parametrize('large_mode',['walking','car','taxi'])
+def test_isolation_uses_small_domain_when_other_forward_search_is_incomplete(small_mode,large_mode):
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.solver import make_overlay
+    points=[xy(0),xy(30)]+[xy(500+40*i) for i in range(24)]
+    n=compile_network(osm(points,[((1,2),{}),(tuple(range(3,len(points)+1)),{})]))
+    sources=(src(n,points[0],small_mode),src(n,points[2],large_mode))
+    views=(None,None);o=make_overlay(n,sources,None,views);opened=OpenIndex((),())
+    roots={(k,o.node(a)) for a in sources[1].roots
+           for k in (('access',) if a.graph=='walk' else ('root','stop'))}
+    assert o.directed_reach(roots,large_mode,limit=16) is None
+    island=o.isolated(sources,views,opened,limit=16)
+    assert island is not None and island[0]==0 and island[2]
+    assert solve(n,sources) is None
+
+
+@pytest.mark.parametrize('small_mode',['walking','car','taxi'])
+@pytest.mark.parametrize('large_mode',['walking','car','taxi'])
+def test_small_directed_sink_can_be_a_common_meeting(small_mode,large_mode):
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.solver import make_overlay
+    points=[xy(40*i) for i in range(24)]
+    n=compile_network(osm(points,[(tuple(range(1,len(points)+1)),{'oneway':'yes','oneway:foot':'yes'})]))
+    sources=(src(n,points[-1],small_mode),src(n,points[0],large_mode))
+    views=(None,None);o=make_overlay(n,sources,None,views)
+    assert solve(n,sources) is not None
+    assert o.isolated(sources,views,OpenIndex((),()),limit=16) is None
+
+
+@pytest.mark.parametrize('mode',['car','taxi'])
+@pytest.mark.parametrize('partial',[False,True])
+def test_isolation_reverse_uses_other_participants_traffic_view(mode,partial):
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.solver import make_overlay
+    points=[xy(40*i) for i in range(26)]
+    n=compile_network(osm(points,[((1,2),{'foot':'no'}),((2,3),{'foot':'no'}),
+                                  (tuple(range(3,len(points)+1)),{'foot':'no'})]))
+    sources=(src(n,points[0],mode),src(n,points[-1],mode))
+    closed=Observation('vector',1.,1.,1.,((.4,.6,inf,inf,inf),)) if partial else Observation('closed',inf,inf,inf)
+    view=TrafficCostView(n.car,{a:closed for a,e in enumerate(n.car.arc_edge) if n.car.edge_way[e]==101})
+    opened=OpenIndex((),())
+    views=(view,view);o=make_overlay(n,sources,None,views)
+    assert solve(n,sources,cost_views=views) is None
+    assert o.isolated(sources,views,opened,limit=16) is not None
+    views=(view,None);o=make_overlay(n,sources,None,views)
+    assert solve(n,sources,cost_views=views) is not None
+    assert o.isolated(sources,views,opened,limit=16) is None
+
+
+@pytest.mark.parametrize('mode',['walking','car','taxi'])
+def test_isolation_reverse_open_frontier_is_inconclusive(mode):
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.solver import make_overlay
+    points=[xy(0),xy(40),xy(80)]+[xy(500+40*i) for i in range(24)]
+    n=compile_network(osm(points,[((1,2,3),{'oneway':'yes','oneway:foot':'yes'}),
+                                  (tuple(range(4,len(points)+1)),{})]))
+    sources=(src(n,points[2],mode),src(n,points[3],mode))
+    views=(None,None);o=make_overlay(n,sources,None,views)
+    assert o.isolated(sources,views,OpenIndex((),()),limit=16) is not None
+    opened=OpenIndex((list(n.walk.osm_id).index(1),),(list(n.car.osm_id).index(1),))
+    assert o.isolated(sources,views,opened,limit=16) is None
+
+
+def test_overlay_cancellation_during_construction():
+    n=compile_network(osm([xy(10*i) for i in range(260)],[(tuple(range(1,261)),{})]))
+    pieces={a:((.2,.8,1.),) for a in range(len(n.car.arc_edge))}
+    calls=[]
+    def cancel():
+        calls.append(None)
+        if len(calls)==2:raise TimeoutError('cancel overlay')
+    with pytest.raises(TimeoutError,match='cancel overlay'):
+        TransferOverlay(n,pieces=pieces,cancel=cancel)
+    assert len(calls)==2

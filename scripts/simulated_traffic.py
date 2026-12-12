@@ -47,9 +47,37 @@ class SimulatedTraffic:
         z,x,y=key
         if kind!='vector' or z!=13:raise FetchDeferred('traffic_strategy')
         row=self.engine.records.get((y,x))
-        # Missing OSM tile means no simulated evidence yet, not a made-up closure.
-        if row is None:raise FetchDeferred('no_tile_progress')
-        start=monotonic();payload=random_features(row.elements,(y,x),self.seed)
+        # Traffic is an independent service. Full-way OSM loading and
+        # matching halos can require a traffic tile outside the route graph.
+        # Read the same pinned PBF tile without expanding the routing graph.
+        provider=getattr(self.engine,'provider',None)
+        pbf=getattr(provider,'pbf',None)
+        start=monotonic()
+        if row is None and pbf is None and provider is not None:
+            _,row,_=provider.get_many(((y,x),),cache_only=True,
+                                                  deadline=start+kwargs.get('timeout',8.))[0]
+        if row is None:
+            # The synthetic service is defined on all complete way segments
+            # in the pinned extract, including ways overhanging its polygon.
+            # Unlike OSM routing coverage, its tile need not be fully inside
+            # that polygon. Read only the original index, never invented roads.
+            from contextlib import closing
+            import sqlite3
+            from custom_components.meetup.pbf import extract_tile
+            if pbf is None:raise FetchDeferred('no_tile_progress')
+            version=pbf.version;deadline=start+kwargs.get('timeout',8.)
+            def check():
+                if monotonic()>=deadline:raise FetchDeferred('time_limit')
+            try:
+                with closing(sqlite3.connect(f'{pbf.index.resolve().as_uri()}?mode=ro&immutable=1',uri=True)) as db:
+                    if db.execute('select version from meta').fetchone()!=(version,) or db.execute('select 1 from incomplete limit 1').fetchone():
+                        raise FetchDeferred('no_tile_progress')
+                    elements=extract_tile(db,tile_bbox((y,x)),check)
+                if pbf.version!=version:raise FetchDeferred('no_tile_progress')
+            except FetchDeferred:raise
+            except (sqlite3.Error,ValueError,OSError) as exc:raise FetchDeferred('no_tile_progress') from exc
+        else:elements=row.elements
+        payload=random_features(elements,(y,x),self.seed)
         run.requests+=1;run.snapshot[kind,key]=payload
         record('simulated_traffic_request',tile=key,seed=self.seed,features=len(payload),duration_seconds=monotonic()-start)
         return payload

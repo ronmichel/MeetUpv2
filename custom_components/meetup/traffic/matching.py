@@ -1,7 +1,7 @@
 """Evidence and interval cost vectors. Unknown is never a verified upper."""
 from array import array
 from collections import OrderedDict,defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass,replace
 from math import inf,isfinite,ceil,cos,radians,degrees,hypot,floor,asinh,tan,pi
 from bisect import bisect_right
 from functools import lru_cache
@@ -20,6 +20,7 @@ class Observation:
     # Fractions along the directed arc; each piece has dimensionless rates.
     pieces:tuple=()
     ambiguous_closure:bool=False
+    coverage_checked:bool=False
 
     def __post_init__(self):
         if self.state not in KNOWN|{'unknown','partial_vector','raster_unknown','raster_estimate','ambiguous','closed'}:raise ValueError('unknown observation state')
@@ -28,6 +29,11 @@ class Observation:
         for a,b,lo,nom,hi in self.pieces:
             if not last<=a<b<=1 or not 1.<=lo<=nom<=hi:raise ValueError('invalid traffic pieces')
             last=b
+
+    @property
+    def examined(self):
+        """Successful coverage check, independent of cost uncertainty."""
+        return self.coverage_checked or self.state in KNOWN or self.state=='closed'
 
     @property
     def known(self):return (self.state in KNOWN or self.state=='closed' or self.state in ('ambiguous','partial_vector') and isfinite(self.hi)) and all(isfinite(hi) or nom==inf for _,_,_,nom,hi in self.pieces)
@@ -46,25 +52,39 @@ def interval_cost(base,pieces,l,r):
 
 
 class TrafficCostView:
-    """Dense full-arc costs plus sparse exact interval overrides."""
-    def __init__(self,car,observations=None,kind='nominal',*,enabled=True):
-        if kind not in ('lower','nominal','upper'):raise ValueError('invalid traffic view')
-        self.kind=kind;self.enabled=enabled;self.pieces={};self.states={};self.known=set()
-        self.costs=array('d',[inf])*len(car.arc_base_time) if enabled and kind=='upper' else array('d',car.arc_base_time)
+    """One interval model over either the full graph or a witness's arcs."""
+    def __init__(self,car,observations=None,kind='nominal',*,enabled=True,arcs=None):
+        if kind not in ('lower','nominal','upper','checked','optimistic'):raise ValueError('invalid traffic view')
+        self.kind=kind;self.enabled=enabled;self.pieces={};self.states={};self.known=set();self.has_closures=False
+        restricted=kind in ('upper','checked')
         self.covered=getattr(observations,'covered',b'')
+        if arcs is None:
+            self.costs=array('d',[inf])*len(car.arc_base_time) if enabled and restricted else array('d',car.arc_base_time)
+            if enabled and restricted:
+                for a,covered in enumerate(self.covered):
+                    if covered:self.costs[a]=car.arc_base_time[a]
+            rows=(observations or {}).items()
+        else:
+            self.costs={a:car.arc_base_time[a] if not enabled or not restricted or a<len(self.covered) and self.covered[a] else inf for a in arcs}
+            evidence={} if observations is None else observations
+            rows=((a,o) for a in arcs if (o:=evidence.get(a)) is not None)
         if not enabled:return
-        if kind=='upper':
-            for a,covered in enumerate(self.covered):
-                if covered:self.costs[a]=car.arc_base_time[a]
-        pos={'lower':0,'nominal':1,'upper':2}[kind]
-        for a,o in (observations or {}).items():
+        default_pos={'lower':0,'nominal':1,'upper':2,'checked':1,'optimistic':1}[kind]
+        for a,o in rows:
+            pos=0 if kind=='optimistic' and (not o.examined or o.ambiguous_closure) else default_pos
             base=car.arc_base_time[a];rate=(o.lo,o.nominal,o.hi)[pos]
+            self.states[a]=o.state
+            if kind=='checked':
+                if not o.examined or o.ambiguous_closure:
+                    self.costs[a]=inf;continue
+                self.known.add(a)
+            elif o.known and (isfinite(o.hi) or o.state=='closed'):self.known.add(a)
             if o.state=='closed':rate=inf
             self.costs[a]=base*rate
-            self.states[a]=o.state
-            if o.known and (isfinite(o.hi) or o.state=='closed'):self.known.add(a)
-            if o.pieces:
-                self.pieces[a]=tuple((l,r,base*(lo,nom,hi)[pos]) for l,r,lo,nom,hi in o.pieces)
+            if len(o.pieces)==1 and o.pieces[0][:2]==(0.,1.):
+                self.costs[a]=base*o.pieces[0][pos+2]
+            elif o.pieces:self.pieces[a]=tuple((l,r,base*(lo,nom,hi)[pos]) for l,r,lo,nom,hi in o.pieces)
+            if not self.has_closures and not isfinite(self.cost(a)):self.has_closures=True
     def cost(self,a,l=0.,r=1.):
         if r<=l:return 0.
         pieces=self.pieces.get(a)
@@ -107,7 +127,11 @@ def _overlap(a,b,c,d,limit=12.,*,length=None,with_span=False):
     ux,uy=bx/den,by/den
     p,q=xy(c),xy(d);dx,dy=q[0]-p[0],q[1]-p[1];l=hypot(dx,dy)
     if l<=1e-8 or (dx*ux+dy*uy)/l<.94:return None
-    s,t=(p[0]*ux+p[1]*uy)/den,(q[0]*ux+q[1]*uy)/den
+    # Identical input endpoints have exactly known fractions. The
+    # normalized dot product can round 1 to 1-ulp, creating fictitious
+    # split nodes (or even overlaps on an adjacent edge).
+    s=0. if c==a else 1. if c==b else (p[0]*ux+p[1]*uy)/den
+    t=0. if d==a else 1. if d==b else (q[0]*ux+q[1]*uy)/den
     if t<=0 or s>=1:return None
     low,high=max(0.,s),min(1.,t)
     if high<=low:return None
@@ -312,7 +336,9 @@ class Matcher:
 
     def observe(self,arc,run,required=None):
         required=sorted(self.tiles(arc)) if required is None else required;payload=[run.get('vector',k) for k in required];full=all(p is not None for p in payload)
-        if self.strategy=='raster' and not any(p is not None for p in payload):return raster_estimate(self.network,arc,run,self.zoom)
+        if self.strategy=='raster' and not any(p is not None for p in payload):
+            o=raster_estimate(self.network,arc,run,self.zoom)
+            return replace(o,coverage_checked=all(run.get('raster',k) is not None for k in required))
         hits={hit for k,f in zip(required,payload) if f is not None for hit in self._index(k,f,run)[1].rows.get(arc,())}
         if not hits:
             history=getattr(run,'history',{}) if self.strategy!='raster' else {}
@@ -334,7 +360,7 @@ class Matcher:
             hi=max([nom]+[inf if rate is None else rate for rate in possible]) if full else inf
             if (nom,hi)!=(1.,1. if full else inf):pieces.append((l,r,nom,nom,hi))
         state='partial_vector' if not full or uncertain and exact else 'ambiguous' if uncertain else 'vector_fallback' if has_gap else 'vector'
-        return Observation(state,1.,1.,1. if full else inf,tuple(pieces),ambiguous_closure)
+        return Observation(state,1.,1.,1. if full else inf,tuple(pieces),ambiguous_closure,coverage_checked=full and state not in KNOWN)
 
     def record_history(self,arcs,observations,run):
         remember=getattr(run,'remember_road',None)

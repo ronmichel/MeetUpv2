@@ -144,8 +144,6 @@ def snap_covered(network,index,sources,target,coverage,radii):
     recovered_walk=[a for s in sources if s.recovered and s.mode=='walking' for a in s.roots[:-1]]
     if any(not walking_component(network,a,coverage,directed=True)[0] for a in recovered_walk):return False
     if target is not None and any(not walking_component(network,a,coverage,directed=True,reverse=True)[0] for a in target.walk[:-1]):return False
-    competing={c for s in sources for c in s.competitor_components}
-    if any(network.car.gps_components[n] in competing for n in index.car):return False
     return True
 
 
@@ -169,7 +167,7 @@ def closed_walk_lower(network,index,sources,coverage,free,cancel=None,limit=1200
     if not walkers:return 0.
     domains=[] if domains is None else domains
     g=network.walk;opened=set(index.walk);caps=speed_caps(sources,network.max_speed_mps);lower=0.
-    overlay=TransferOverlay(network,tuple(a for s in walkers for a in s.roots))
+    overlay=TransferOverlay(network,tuple(a for s in walkers for a in s.roots),cancel=cancel)
     def point(n):return overlay.point('walk',n)
     for src in walkers:
         times={};heap=[];best=horizon;closed=True;settled=0;lo=[inf]*3;hi=[-inf]*3
@@ -271,7 +269,7 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
     exit_scores={k:[inf]*len(sources) for k in geo} if fixed else None
     geo_min=coarse if coarse_ready else tuple(min((v[i] for v in geo.values()),default=inf) for i in range(len(sources))) if fixed else min(geo.values(),default=inf)
     sufficient=(max(min(t,v) for t,v in zip(result.individual_seconds,geo_min)) if fixed else geo_min)>=U-tolerance-1e-8
-    check_loaded=sealed and not physical_ready and continuous is not False
+    check_loaded=sealed and not physical_ready
     if static_proof and check_loaded:
         from .solver import continuous_relaxation
         continuous=continuous_relaxation(network,sources,target,result,cancel=cancel,coverage=coverage)
@@ -311,7 +309,7 @@ def proof(network,index,sources,target,result,coverage,radii,tolerance,cancel=No
     return dict(lower_bound_seconds=min(U,air),optimality_gap_seconds=max(0.,U-air),
                 conditional_lower_seconds=conditional,conditional_gap_seconds=max(0.,U-conditional),
                 continuous_loaded_lower_seconds=loaded if continuous else None,
-                graph_outside_lower_seconds=graph_value if isfinite(graph_value) else None,graph_outside_complete=sealed and continuous is not False,
+                graph_outside_lower_seconds=graph_value if isfinite(graph_value) else None,graph_outside_complete=sealed,
                 outside_lower_seconds=outside if isfinite(outside) else None,outside_infinite=not isfinite(outside),
                 outside_source_lower_seconds=tuple(v if isfinite(v) else None for v in outside_by_source) if fixed else None,
                 **snap,conditional_map_within_tolerance=certified,
