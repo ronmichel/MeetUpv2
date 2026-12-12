@@ -226,6 +226,10 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
         candidate,initial_views=initial_optimistic
         static=None
         memo['optimistic']=(initial_views,None,inf,candidate)
+    elif static is None and run.snapshot:
+        # Recovery already has pinned traffic. A new free-flow solve
+        # cannot establish connectivity in the presence of closures.
+        static=candidate=None
     else:
         if static is not None and static.group_lower is None:memo['static']=static
         elif 'static' not in memo:memo['static']=solve(network,sources,target,cost_views=tuple(None for _ in flags),cancel=cancel,coverage=coverage)
