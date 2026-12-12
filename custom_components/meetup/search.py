@@ -399,7 +399,11 @@ class SearchEngine:
             if entry_trial:
                 for i,(before,after) in enumerate(zip(origin[0],sources)):
                     if before!=after:tried[i].update(a.edge for a in after.roots)
-                sources,target=origin;entry_trial=False;island=None
+                sources,target=origin;entry_trial=False
+                # A failed local correction on an expandable graph must
+                # not enumerate every nearby road before map acquisition.
+                if can_expand and (island is None or not island[2]):break
+                island=None
             after_failure=False;known=None
             visited.add((sources,target))
             if allow_recovery and entry_pending:
@@ -811,7 +815,8 @@ class _SearchRun:
                 return witness,traffic.optimistic_views or traffic.nominal_views,traffic.island
             (ss,tt,result),_=e._route_model(*origin,self.coverage,cancel,self.radius,after_failure=True,
                 cost_views=physical,seed_point=baseline.point if baseline else initial.nominal.point if initial.nominal else e.previous_point or self.sources[0].point,deadline=self.connection_deadline,
-                previous=self.previous,entries=entries,loaded=loaded,query=query,island=initial.island)
+                previous=self.previous,entries=entries,loaded=loaded,query=query,island=initial.island,
+                can_expand=not terminal and initial.nominal is None)
             if result is not None:
                 self.sources,self.target,self.recovered_traffic=ss,tt,slots(ss)
             else:
