@@ -1916,3 +1916,20 @@ def test_checked_car_can_wait_on_examined_closed_start(observation,available):
     else:
         assert result is None
     assert reprice_witness(net,sources,None,static,(view,None)) is None
+
+
+def test_entry_search_excludes_roads_that_cannot_reach_acceptable_egress():
+    from custom_components.meetup.snapping import traffic_entry_domain
+    from custom_components.meetup.traffic.scheduler import TrafficSession
+    a,b,c,d,e,f=xy(0),xy(500),xy(0,20),xy(100,20),xy(0,60),xy(500,60)
+    net=compile_network(osm([a,b,c,d,e,f],[((1,2),{'oneway':'yes'}),((3,4),{'oneway':'yes'}),((5,6),{'oneway':'yes'})]))
+    source=src(net,a,'car')
+    target=prepare_target(net,ConnectorGuard(net),f,1.)
+    client=FakeClient((Feature((a,b),'residential',None,None,True),))
+    session=TrafficSession(client.begin());matcher=Matcher.shared(net,client)
+    for key in {k for arc in range(len(net.car.arc_edge)) for k in matcher.tiles(arc)}:client.fetch(session.run,'vector',key)
+    allowed=traffic_entry_domain(net,source,target,session,client,walk_limit=100.)
+    assert allowed is not None
+    edges={net.car.edge_way[i]:i for i in range(len(net.car.edge_len))}
+    assert not allowed(edges[102],c)
+    assert allowed(edges[103],e)

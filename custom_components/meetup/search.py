@@ -821,7 +821,8 @@ class _SearchRun:
                 if not distant and (route.arcs or self.target is not None or monotonic()>=self.expansion_deadline):continue
                 acc=self.positions[i].accuracy or 0.;r=min(max(0.,acc),self.car_recovery)
                 if not r and not distant:continue
-                allowed=traffic_entry_domain(e.network,src,self.target,session,e.client,cancel,cache_only=self.traffic_only,open_index=e.open_index)
+                walk_limit=self.radius+sum(d for mode,_,_,d,_ in baseline.routes[j].steps if mode=='walk') if distant and route is not None and baseline is not None else inf
+                allowed=traffic_entry_domain(e.network,src,self.target,session,e.client,cancel,cache_only=self.traffic_only,open_index=e.open_index,walk_limit=walk_limit)
                 if allowed is not None:entries[j]=(r,max(self.radius+self.car_recovery,acc) if distant else r,allowed)
         physical=traffic.optimistic_views or traffic.nominal_views
         closed=any(v is not None and v.has_closures for v in physical)

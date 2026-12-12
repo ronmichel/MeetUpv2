@@ -234,7 +234,7 @@ def distant_car_walk(route,baseline,radius):
         walked>radius+sum(d for mode,_,_,d,_ in baseline.steps if mode=='walk'))
 
 
-def traffic_entry_domain(network,src,target,session,client,cancel=None,*,cache_only=False,open_index=None):
+def traffic_entry_domain(network,src,target,session,client,cancel=None,*,cache_only=False,open_index=None,walk_limit=inf):
     """Confirmed closed directed pocket: admissibility filter for the same nearest snap."""
     if getattr(client,'strategy','vector')=='raster':return None
     c=network.car;matcher=Matcher.shared(network,client)
@@ -257,8 +257,24 @@ def traffic_entry_domain(network,src,target,session,client,cancel=None,*,cache_o
     if state=='unknown':return None
     dead=pocket(root)
     if state!='blocked' and not dead:return None
+    # Reverse a conservative geographic superset of every acceptable parking
+    # position. Unknown traffic remains optimistic; only impossibility prunes.
+    if target is not None and isfinite(walk_limit):
+        optimistic=TrafficCostView(c,matcher.bulk(session.run,cancel),'optimistic')
+        o=TransferOverlay(network,target.attachments,optimistic.pieces,cancel=cancel)
+        near={e for e,*_ in network.car_index.radius(target.point,walk_limit+.02,cancel)}
+        goals={('stop',v) for e in near for v in c.endpoints(e)}
+        goals.update(('ride',a) for e in near for orig in c.arcs(e) for a in o.arc_pieces.get(orig,(orig,)))
+        back=o.directed_reach(goals,'car',optimistic,reverse=True,cancel=cancel)
+        def reachable(e,q):
+            if e in near:return True
+            u,v=c.endpoints(e);f=project(src.point,c.point(u),c.point(v),length=c.edge_len[e])[0]
+            node=u if f<=0 else v if f>=1 else o.locations.get(('car',e,f))
+            if node is not None:return ('stop',node) in back or any(('ride',a) in back for a in o.car_out(node))
+            return any(('ride',a) in back and min(o.arc(a)[3:5])<=f<=max(o.arc(a)[3:5]) for orig in c.arcs(e) for a in o.arc_pieces.get(orig,(orig,)))
+    else:reachable=lambda e,q:True
     def allowed(e,q):
-        if e==root.edge or e in dead:return False
+        if e==root.edge or e in dead or not reachable(e,q):return False
         u,v=c.endpoints(e);f=project(src.point,c.point(u),c.point(v),length=c.edge_len[e])[0]
         a=Attachment('car',e,f,q,distance(src.point,q),0.)
         if _start_evidence(network,a,matcher,session.run,probe)!='open':return False
