@@ -310,3 +310,37 @@ def test_initial_optimistic_witness_avoids_free_flow_and_duplicate_solve(monkeyp
     assert out.reason=='local_within_tolerance'
     assert out.nominal.seconds==pytest.approx(oracle.seconds,abs=1e-7)
     assert out.nominal_views[0].complete(out.nominal.routes[0].arcs)
+
+
+def test_local_fixed_car_benchmark_witness(monkeypatch,capsys):
+    """Exercise the actual local paired fixture, not a simpler surrogate."""
+    from pathlib import Path
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]/'scripts'))
+    import cleanup_ablation as fixtures
+    from custom_components.meetup.traffic import scheduler
+    from custom_components.meetup.zone_approach import TargetSnap
+    from unittest.mock import patch
+    diagnostics=[]
+    original=scheduler.reprice_witness
+    def reprice(net,ss,tt,r,views,overlay=None):
+        answer=original(net,ss,tt,r,views,overlay)
+        if tt is not None and views[0] is not None and views[0].kind=='optimistic':
+            diagnostics.append(('price',r.seconds,answer.seconds if answer else None,
+                                [(p.nodes,p.walk_meters,p.frontier) for p in r.parkings if p]))
+        return answer
+    select=TargetSnap.select
+    def parking(self,src,view=None,coverage=None,**kw):
+        p=select(self,src,view,coverage,**kw)
+        if src.mode=='car' and view is not None and view.kind=='optimistic':
+            diagnostics.append(('parking',p.nodes,p.walk_meters,p.frontier,
+                                tuple(self.overlay.point('car',n) for n in p.nodes)))
+        return p
+    monkeypatch.setattr(scheduler,'reprice_witness',reprice)
+    monkeypatch.setattr(TargetSnap,'select',parking)
+    data=fixtures.synthetic_fixture('local','fixed',2)
+    with patch.object(fixtures.bench,'cases',lambda *a,**kw:iter(((('car','stationary'),True),))):
+        rows=fixtures.bench.modern(data,2)
+    assert len(rows)==4 and all(r.get('certified') for r in rows),rows
+    with capsys.disabled():
+        print('FIXED_CAR_DIAGNOSIS',diagnostics)
+        print('FIXED_CAR_SOLVES',[(r['phase'],r.get('solver_work')) for r in rows])
