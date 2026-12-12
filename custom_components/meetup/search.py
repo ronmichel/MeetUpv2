@@ -375,7 +375,7 @@ class SearchEngine:
                 # On large mixed graphs a connected undirected component
                 # does not imply a common directed meeting domain. Check
                 # small loaded directed pockets before exhausting Dijkstra.
-                if island is None and target is None and cost_views is None and len(self.network.car.arc_edge)>=100000 and incumbent is None and any(s.mode=='car' for s in sources) and any(s.mode=='walking' for s in sources):
+                if island is None and target is None and cost_views is None and incumbent is None and len(self.network.car.arc_edge)>=3000 and any(s.mode=='car' for s in sources) and sum(s.mode!='taxi' for s in sources)>=2 and (any(s.mode=='taxi' for s in sources) or len(self.network.car.arc_edge)>=100000 and any(s.mode=='walking' for s in sources)):
                     # Taxi only enlarges its own reachability domain. A
                     # disjoint intersection of the mandatory Car/Walk
                     # domains already excludes a common meeting.
