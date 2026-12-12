@@ -455,9 +455,6 @@ class SearchEngine:
             if (changed,new_target) in visited:break
             if active():event('recovery_stage',stage=stage,sources=[snap_summary(z) for z in changed],target=snap_summary(new_target) if new_target else None)
             sources,target=changed,new_target
-        if monotonic()>=deadline:
-            if cancel:cancel()
-            raise _SearchTimeout()
         return (sources,target,result),(island,failed,tried)
 
     def map_current(self):
