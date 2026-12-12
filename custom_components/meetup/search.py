@@ -15,7 +15,7 @@ from .snapping import Attachment,make_source,strict_car,relax_source,last_walk,s
 from .zone_approach import prepare_target
 from .solver import solve,make_overlay
 from .bounds import OpenIndex,proof,outside_for_result,sealed_unreachable,snap_metadata
-from .traffic.scheduler import evaluate,TrafficSession,verified_route,revalidate_witness
+from .traffic.scheduler import evaluate,TrafficSession,price_observed,revalidate_witness
 from .uncertainty import estimate,unavailable,exact_target
 from .traffic.matching import TrafficCostView,Matcher
 from .proximity import classify,nearby_groups
@@ -530,13 +530,11 @@ class SearchEngine:
                 candidate=solve(self.network,sources,goal,cost_views=views,cancel=cancel,max_seconds=hold_limit,use_potential=False)
                 upper_candidate=None
                 if traffic and candidate and all(not f or v.complete(r.arcs) for f,v,r in zip(enabled,views,candidate.routes)):
-                    upper=TrafficCostView(self.network.car,traffic.observations,'upper')
-                    # Same finite traversals and a legal final stop are a
-                    # real pessimistic witness; do not route them twice.
-                    upper_views=tuple(upper if f else None for f in enabled)
-                    if all(not f or r.arcs for f,r in zip(enabled,candidate.routes)) and verified_route(self.network,candidate,views,upper_views):
-                        upper_candidate=candidate
-                    else:
+                    overlay=make_overlay(self.network,sources,goal,views,cancel=cancel)
+                    upper_candidate=price_observed(self.network,sources,goal,enabled,traffic.observations,candidate,'upper',overlay)
+                    if upper_candidate is None or upper_candidate.seconds>hold_limit+1e-8:
+                        upper=TrafficCostView(self.network.car,traffic.observations,'upper')
+                        upper_views=tuple(upper if f else None for f in enabled)
                         upper_candidate=solve(self.network,sources,goal,cost_views=upper_views,cancel=cancel,max_seconds=hold_limit,use_potential=False)
                 witness=upper_candidate if traffic else candidate
                 if candidate is not None and witness is not None and candidate.seconds<=result.seconds+tolerance+1e-8 and (not meta['conditional_map_within_tolerance'] or witness.seconds<=meta['conditional_lower_seconds']+tolerance+1e-8):
@@ -744,15 +742,15 @@ class _SearchRun:
         e.activate(self.timed_cancel,profile=self.profile,max_speed_mps=self.car_cap)
 
     def _initial_traffic_route(self,ss,tt):
-        # Warm large free Taxi graphs benefit from pricing traffic on the
-        # first solve. Strict Car recovery still needs its physical baseline.
-        e=self.engine
-        if tt is not None or any(s.mode=='car' or s.position_assumption_uncertain for s in ss) or len(e.network.car.arc_edge)<10000:return None
-        matcher=Matcher.shared(e.network,e.client)
-        if matcher.strategy!='vector' or not self.session.run.snapshot:return None
+        # Use the known cost model whenever it differs from free flow
+        # without changing connectivity. A closure requires the physical
+        # baseline to distinguish traffic blockage from a bad GPS entry.
+        if not self.session.run.snapshot:return None
+        e=self.engine;matcher=Matcher.shared(e.network,e.client)
         observations=matcher.bulk(self.session.run,self.timed_cancel)
         if not observations:return None
         view=TrafficCostView(e.network.car,observations,'optimistic')
+        if view.has_closures or not view.pieces and view.costs==e.network.car.arc_base_time:return None
         views=tuple(view if f else None for f in self.enabled)
         result=solve(e.network,ss,tt,cost_views=views,coverage=self.coverage,cancel=self.timed_cancel)
         if result is not None:self.initial_optimistic=(ss,tt,result,views)

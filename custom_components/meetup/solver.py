@@ -383,7 +383,7 @@ def route_evidence(network,target,src,route):
     if driven and not c.arc_flags[driven[-1]]&STOP:
         arcs.update(a for a in c.turns(driven[-1]) if c.arc_flags[a]&STOP)
     # A zero-drive free meeting still needs stop evidence.
-    if target is None and not arcs and src.mode in ('car','taxi'):
+    if (target is None or target.meeting_only) and not arcs and src.mode in ('car','taxi'):
         for a in src.roots:
             if a.graph!='car':continue
             connector=('gps' if src.mode=='car' else 'walk',src.point,a.point,a.meters,None)

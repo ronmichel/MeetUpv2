@@ -1,6 +1,6 @@
 """Shared lazy lower/nominal/upper witness scheduler for Car and Taxi."""
 from dataclasses import dataclass,field,replace
-from math import inf,isfinite
+from math import inf
 from time import monotonic
 from .matching import Evidence,Matcher,TrafficCostView,raster_candidate
 from ..overpass import FetchDeferred
@@ -69,13 +69,11 @@ class TrafficSession:
         return changed,seconds
 
 
-def verified_route(network,result,nominal,pessimistic):
-    # A non-stoppable arrival may rely on a finite legal outgoing
-    # arc that is not part of the driven witness. Re-solve that case.
-    return result is not None and result.group_lower is None and all(
-        v is None or (not r.arcs or network.car.arc_flags[r.arcs[-1]]&STOP) and u.complete(r.arcs)
-        and all(v.cost(a)==u.cost(a) and v.pieces.get(a)==u.pieces.get(a) for a in r.arcs)
-        for v,u,r in zip(nominal,pessimistic,result.routes))
+def price_observed(network,sources,target,flags,observations,witness,kind,overlay=None):
+    """Price a concrete route on its exact evidence domain, without a graph solve."""
+    arcs={a for f,src,r in zip(flags,sources,witness.routes) if f for a in route_evidence(network,target,src,r)}
+    view=TrafficCostView(network.car,observations,kind,arcs=arcs)
+    return reprice_witness(network,sources,target,witness,tuple(view if f else None for f in flags),overlay)
 
 
 def revalidate_witness(network,sources,target,flags,traffic,session,client,snapshot,cancel=None):
@@ -113,10 +111,7 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
     checked=optimistic=tuple(None for _ in flags);seen=set();fetch_seconds=0.
     def arcs_of(*results):
         return {a for result in results if result for f,s,r in zip(flags,sources,result.routes) if f for a in route_evidence(network,target,s,r)}
-    def views(kind,arcs=None):
-        if arcs is not None:
-            v=TrafficCostView(network.car,observations,kind,arcs=arcs)
-            return tuple(v if f else None for f in flags)
+    def views(kind):
         cache=memo['views'][1]
         if kind not in cache:
             v=TrafficCostView(network.car,observations,kind)
@@ -148,7 +143,8 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
                 if same_costs(old,costs):return result
                 # Identical transfer topology, nondecreasing costs and an
                 # unchanged feasible optimum prove the next solve redundant.
-                if role=='optimistic' and not strict and all(a is b or a is not None and b is not None and a.pieces.keys()==b.pieces.keys() and
+                if (not strict or reference is not None) and all(a is b or a is not None and b is not None and
+                        (a.kind!='checked' or a.known==b.known and a.covered==b.covered) and a.pieces.keys()==b.pieces.keys() and
                         all(len(rows)==len(b.pieces[k]) and all(l==x and r==y and t<=u for (l,r,t),(x,y,u) in zip(rows,b.pieces[k])) for k,rows in a.pieces.items()) and
                         all(x<=y for x,y in zip(a.costs,b.costs)) for a,b in zip(old,costs)):
                     if result is None:
@@ -285,7 +281,7 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
                 elif prove:lower=route(lv,'lower')
                 if lower is not None and taxi and not continuous_static and _boarding_exceptions(network):
                     lower=continuous_relaxation(network,sources,target,lower,cost_views=lv,cancel=check,coverage=coverage) if prove else None
-                upper=price(best,views('upper',arcs_of(best)),overlay)
+                upper=price_observed(network,sources,target,flags,observations,best,'upper',overlay)
                 same_parking=not strict or lower is not None and lower.parked_nodes==candidate.parked_nodes and lower.parkings==candidate.parkings
                 if upper is not None and lower is not None and same_parking and -1e-8<=upper.seconds-lower.seconds<=tolerance+1e-8:
                     reason='local_within_tolerance';break

@@ -66,7 +66,8 @@ class TrafficCostView:
             rows=(observations or {}).items()
         else:
             self.costs={a:car.arc_base_time[a] if not enabled or not restricted or a<len(self.covered) and self.covered[a] else inf for a in arcs}
-            rows=((a,o) for a in arcs if (o:=(observations if observations is not None else {}).get(a)) is not None)
+            evidence={} if observations is None else observations
+            rows=((a,o) for a in arcs if (o:=evidence.get(a)) is not None)
         if not enabled:return
         default_pos={'lower':0,'nominal':1,'upper':2,'checked':1,'optimistic':1}[kind]
         for a,o in rows:
