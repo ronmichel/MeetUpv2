@@ -421,6 +421,10 @@ class SearchEngine:
                 if result is not None:break
             after_failure=False;known=None
             visited.add((sources,target))
+            if allow_recovery and loaded and island is None and cost_views is not None and target is None and (not entries or not can_expand):
+                island=make_overlay(self.network,sources,target,cost_views,cancel=cancel).isolated(sources,cost_views,self.open_index,cancel=cancel,after_failure=True)
+            if allow_recovery and island and island[2] and island[0]<len(sources) and sources[island[0]].mode=='car':
+                i,nodes,_=island;failed.setdefault(i,set());tried[i].update(self.network.car.arc_edge[a] for k,v in nodes if k=='car' for a in self.network.car.outgoing(v))
             if entries and allow_recovery:
                 if (sources,target)!=origin:
                     for i,(before,after) in enumerate(zip(origin[0],sources)):
@@ -435,11 +439,7 @@ class SearchEngine:
                     sources,target=changed,new_target;continue
                 entries=None
             if not loaded:break
-            if island is None and cost_views is not None and target is None:
-                island=make_overlay(self.network,sources,target,cost_views,cancel=cancel).isolated(sources,cost_views,self.open_index,cancel=cancel,after_failure=True)
             if not allow_recovery or can_expand and (not local if island is None else not island[2]):break
-            if island and island[2] and island[0]<len(sources) and sources[island[0]].mode=='car':
-                i,nodes,_=island;failed.setdefault(i,set());tried[i].update(self.network.car.arc_edge[a] for k,v in nodes if k=='car' for a in self.network.car.outgoing(v))
             if can_expand and island is None and failed:
                 c=self.network.car;opened=set(self.open_index.car)
                 if all(sources[i].mode=='car' and any(c.arc_v[a] in opened for a in arcs) for i,arcs in failed.items()):
@@ -805,7 +805,7 @@ class _SearchRun:
         def usable(tr,ss):
             return tr.nominal is not None and not _distant_car_walk(tr.nominal,ss,self.enabled,self.radius,baseline)
         def evaluate_model(ss,tt,base):
-            return self._evaluate_traffic(ss,tt,base,prove,lambda tr:self.checkpoint(tr,ss,tt,slots(ss)) if usable(tr,ss) else None)
+            return self._evaluate_traffic(ss,tt,base,prove,lambda tr:self.checkpoint(tr,ss,tt,slots(ss)))
         traffic=initial or (self.failed_traffic[1] if self.failed_traffic and self.failed_traffic[0]==key else evaluate_model(*origin,baseline))
         initial=traffic;snapshot=frozenset(session.run.snapshot);entries={}
         # Missing traffic coverage is not physical disconnection.

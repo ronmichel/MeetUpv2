@@ -509,3 +509,58 @@ def test_reachability_diagnosis_reused_after_other_hypothesis(monkeypatch):
     assert engine._connection_domain(ss,None,cov,None,10.) is not None
     assert engine._connection_domain(tt,None,cov,None,10.) is None
     assert calls==[ss,tt]
+
+
+def test_checked_witness_is_saved_before_entry_optimization(monkeypatch):
+    from types import SimpleNamespace
+    from custom_components.meetup import search
+    points=[xy(0),xy(100),xy(200)]
+    net=compile_network(osm(points,[((1,2,3),{'maxspeed':'36'})]))
+    starts=(src(net,points[0],'car'),)
+    target=prepare_target(net,ConnectorGuard(net),points[-1],1.)
+    base=solve(net,starts,target)
+    engine=SimpleNamespace(key='graph',network=net,client=FakeClient())
+    from custom_components.meetup.proximity import Position
+    positions=(Position(points[0],'car',1.,5.),Position(points[-1],'stationary',1.,0.))
+    run=search._SearchRun(engine,positions,(True,False),(0,),1,(),10.,500.,500.,600.,10.,False,None,0,40.,False,None)
+    run.sources,run.target=starts,target
+    run.session=SimpleNamespace(run=engine.client.begin())
+    run.enabled=(True,);run.failed_traffic=None;run.blocked=True
+    saved=[]
+    monkeypatch.setattr(run,'checkpoint',lambda tr,ss,tt,rr:saved.append((tr,ss,tt,rr)))
+    monkeypatch.setattr(search,'_distant_car_walk',lambda *a,**kw:True)
+    result=SimpleNamespace(nominal=base,candidate=base,nominal_views=(None,),optimistic_views=(),incomplete=False,island=None)
+    def evaluate_model(ss,tt,baseline,prove,callback):
+        callback(result)
+        return result
+    monkeypatch.setattr(run,'_evaluate_traffic',evaluate_model)
+    run._traffic_model(base,True,())
+    assert saved==[(result,starts,target,())]
+    assert run.result==base
+
+
+def test_sealed_entry_domain_excluded_before_next_attachment(monkeypatch):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from custom_components.meetup import search
+    from custom_components.meetup.tile_grid import Coverage,point_tile
+    points=[xy(0),xy(100),xy(0,20),xy(100,20)]
+    net=compile_network(osm(points,[((1,2),{}),((3,4),{})]))
+    original=(src(net,points[0],'car'),src(net,points[1],'car'))
+    alternative=(replace(original[0],roots=src(net,points[2],'car').roots),original[1])
+    engine=search.SearchEngine(None,None);engine.network=net;engine.open_index=None
+    edge=original[0].roots[0].edge
+    island=(0,{('car',v) for v in net.car.endpoints(edge)},True)
+    monkeypatch.setattr(engine,'_isolated_walk',lambda *a,**kw:None)
+    monkeypatch.setattr(search,'make_overlay',lambda *a,**kw:SimpleNamespace(isolated=lambda *a,**kw:island))
+    def advance(ss,tt,stage,coverage,cancel,radius,failed,pocket,tried,**kw):
+        assert stage=='entry'
+        assert edge in tried[0]
+        return alternative,tt
+    monkeypatch.setattr(engine,'_advance_slots',advance)
+    witness=object()
+    views=(None,None)
+    row,_=engine._route_model(original,None,Coverage(frozenset(point_tile(p) for p in points)),
+                              None,10.,after_failure=True,query=lambda ss,tt,views:(witness,views,None),
+                              entries={0:object()},cost_views=views,loaded=True)
+    assert row==(alternative,None,witness)
