@@ -1,0 +1,76 @@
+name: Paired Random Oberbayern PBF routing
+on:
+  push:
+    branches: ['benchmark/paired-random-oberbayern-91b33a7']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  BASE_SHA: '149346f07da6e7be209ecb29dbc06a9801416a9f'
+  PRODUCT_SHA: '91b33a770c44f8a5c3262110a574c04ee93b8346'
+jobs:
+  paired:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        people: [2, 3, 4]
+        batch: [0, 1]
+        distance:
+          - {min: 1, max: 5}
+          - {min: 5, max: 15}
+          - {min: 15, max: 25}
+          - {min: 25, max: 40}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pytest aiohttp
+      - uses: actions/download-artifact@v4
+        with:
+          name: oberbayern-pbf
+          run-id: 48973588672
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/osm
+      - run: (cd "$RUNNER_TEMP/osm" && sha256sum -c SHA256SUMS)
+      - uses: actions/download-artifact@v4
+        with:
+          name: paired-pbf-${{ matrix.people }}-${{ matrix.distance.min }}-${{ matrix.batch }}
+          run-id: 48973588672
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/previous
+      - name: Pin Main and verify untouched product
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin "$BASE_SHA" "$PRODUCT_SHA"
+          test "$(git rev-parse HEAD:custom_components/meetup)" = "$(git rev-parse "$PRODUCT_SHA:custom_components/meetup")"
+          git worktree add --detach "$RUNNER_TEMP/meetup-base" "$BASE_SHA"
+          cp scripts/compare_legacy.py scripts/simulated_traffic.py "$RUNNER_TEMP/meetup-base/scripts/"
+          python -m py_compile scripts/paired_random_worker.py scripts/paired_random_oberbayern.py scripts/simulated_traffic.py
+          echo "BASE_SHA=$BASE_SHA PRODUCT_SHA=$PRODUCT_SHA"
+          lscpu
+      - name: Matched random coordinates and independent PBF traffic
+        env:
+          PEOPLE: ${{ matrix.people }}
+          MIN_KM: ${{ matrix.distance.min }}
+          MAX_KM: ${{ matrix.distance.max }}
+          BATCH: ${{ matrix.batch }}
+          PYTHONHASHSEED: '0'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/results"
+          seed=$((48973588672*100000 + 10000 + MIN_KM*100 + PEOPLE*10 + BATCH))
+          cp "$RUNNER_TEMP/osm/SHA256SUMS" "$RUNNER_TEMP/results/PBF_SHA256SUMS"
+          python -u scripts/paired_random_oberbayern.py --baseline "$RUNNER_TEMP/meetup-base" --pbf "$RUNNER_TEMP/osm/oberbayern-latest.osm.pbf" --people "$PEOPLE" --min-km "$MIN_KM" --max-km "$MAX_KM" --seed "$seed" --previous "$RUNNER_TEMP/previous/random.json" --output "$RUNNER_TEMP/results/random.json" | tee "$RUNNER_TEMP/results/random.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: paired-pbf-${{ matrix.people }}-${{ matrix.distance.min }}-${{ matrix.batch }}
+          path: ${{ runner.temp }}/results/
+          retention-days: 90
