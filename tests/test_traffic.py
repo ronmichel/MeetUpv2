@@ -1931,5 +1931,5 @@ def test_entry_search_excludes_roads_that_cannot_reach_acceptable_egress():
     allowed=traffic_entry_domain(net,source,target,session,client,walk_limit=100.)
     assert allowed is not None
     edges={net.car.edge_way[i]:i for i in range(len(net.car.edge_len))}
-    assert not allowed(edges[102],c)
-    assert allowed(edges[103],e)
+    assert not allowed(edges[101],c)
+    assert allowed(edges[102],e)
