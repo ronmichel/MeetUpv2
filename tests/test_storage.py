@@ -474,10 +474,16 @@ def test_active_graph_speed_cap_invalidates_all_graph_memos(tmp_path):
     disk=PreparedDisk(tmp_path);engine=SearchEngine(TileProvider(TileDisk(tmp_path)),disk)
     engine.records=records;engine.activate()
     previous=engine.network
-    engine.static_memo=engine.proof_memo=('old',None)
+    from custom_components.meetup.solver import model_memo
+    engine.static_memo=('old',None)
+    for name in ('_map_proofs','_outside_bounds','_sealed_proofs','_continuous_proofs'):
+        model_memo(previous,name,'old',lambda:None)
     engine.activate(max_speed_mps=200/3.6)
     assert engine.network is not previous and engine.network.max_speed_mps==200/3.6
-    assert engine.static_memo is None and engine.proof_memo is None
+    assert engine.static_memo is None
+    for name in ('_map_proofs','_outside_bounds','_sealed_proofs','_continuous_proofs'):
+        assert not hasattr(engine.network,name)
+        assert model_memo(engine.network,name,'old',lambda:42)==42
     assert engine.network.car.arc_base_time[0]==pytest.approx(engine.network.car.arc_len[0]/(200/3.6))
     engine.activate(max_speed_mps=200/3.6)
     assert engine.network.max_speed_mps==200/3.6
