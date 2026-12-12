@@ -267,9 +267,10 @@ class SearchEngine:
     @traced('static_routing',lambda row:route_summary(row[2]))
     def _route_positions(self,positions,mobile,anchor,radius,recovery,target_recovery,coverage,cancel,previous=(),tolerance=0.,*,last_loaded=False,can_expand=False,allow_recovery=True,incumbent=None,initial_query=None):
         key=(tuple(positions),mobile,anchor,radius,recovery,target_recovery,previous,self.near_groups,tolerance,last_loaded,can_expand,allow_recovery,self.network.max_speed_mps)
-        cached=getattr(self.network,'_position_models',{}).get(key)
-        if cached is not None:
-            self.static_memo=cached;event('static_cache_hit');return cached[1]
+        cache=getattr(self.network,'_position_models',{})
+        if key in cache:
+            self.static_memo=model_memo(self.network,'_position_models',key,None)
+            event('static_cache_hit');return self.static_memo[1]
         sources=[]
         for j,i in enumerate(mobile):
             p=positions[i];prev=previous[j] if previous else None
@@ -365,7 +366,7 @@ class SearchEngine:
         """Cache completed reachability proofs on this graph, even if inconclusive."""
         def compute():
             island=self._isolated_walk(sources,target,coverage,cancel,radius)
-            if island is None and target is None and cost_views is None:
+            if island is None and target is None:
                 # Physical components already cover reversible graphs.
                 # Probe a small exhausted directed domain, then prove
                 # exclusion backwards on the same loaded graph.
@@ -454,6 +455,9 @@ class SearchEngine:
             if (changed,new_target) in visited:break
             if active():event('recovery_stage',stage=stage,sources=[snap_summary(z) for z in changed],target=snap_summary(new_target) if new_target else None)
             sources,target=changed,new_target
+        if monotonic()>=deadline:
+            if cancel:cancel()
+            raise _SearchTimeout()
         return (sources,target,result),(island,failed,tried)
 
     def map_current(self):

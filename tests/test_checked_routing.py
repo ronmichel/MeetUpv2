@@ -437,3 +437,74 @@ def test_static_optimum_reused_as_lower_when_interval_lower_is_free_flow(monkeyp
     assert out.nominal.seconds==pytest.approx(20.)
     assert calls==['optimistic']
     assert out.reason=='optimality_unproven'
+
+
+def test_completed_model_cache_keeps_failure_and_success_and_never_cancellation():
+    from custom_components.meetup.solver import model_memo
+    from types import SimpleNamespace
+    graph=SimpleNamespace();calls=[]
+    def compute(value):
+        calls.append(value);return value
+    assert model_memo(graph,'_test_models','unreachable',lambda:compute(None)) is None
+    assert model_memo(graph,'_test_models','reachable',lambda:compute(42))==42
+    assert model_memo(graph,'_test_models','unreachable',lambda:pytest.fail('repeated exhausted model')) is None
+    assert model_memo(graph,'_test_models','reachable',lambda:pytest.fail('repeated successful model'))==42
+    def cancelled():raise InterruptedError
+    with pytest.raises(InterruptedError):model_memo(graph,'_test_models','interrupted',cancelled)
+    assert model_memo(graph,'_test_models','interrupted',lambda:compute(7))==7
+    assert model_memo(SimpleNamespace(),'_test_models','unreachable',lambda:compute(8))==8
+    assert calls==[None,42,7,8]
+
+
+def test_connection_hypotheses_keep_completed_failure_diagnostics(monkeypatch):
+    from custom_components.meetup import search
+    from custom_components.meetup.tile_grid import Coverage,point_tile
+    from custom_components.meetup.bounds import OpenIndex
+    points=[xy(0),xy(100),xy(0,30),xy(100,30)]
+    net=compile_network(osm(points,[((1,2),{}),((3,4),{})]))
+    engine=search.SearchEngine(None,None);engine.network=net;engine.open_index=OpenIndex((),())
+    cov=Coverage(frozenset(point_tile(p) for p in points))
+    disconnected=(src(net,points[0],'car'),src(net,points[3],'car'))
+    connected=(src(net,points[0],'car'),src(net,points[1],'car'))
+    original=search.solve;calls=[]
+    def counted(*a,**kw):
+        calls.append(a[1]);return original(*a,**kw)
+    monkeypatch.setattr(search,'solve',counted)
+    args=(None,cov,None,0.,None,None)
+    failure,diagnosis=engine._solve_connection(disconnected,*args)
+    assert failure is None
+    original_diagnosis={i:set(a) for i,a in diagnosis.items()}
+    for a in diagnosis.values():a.clear()
+    result,_=engine._solve_connection(connected,*args)
+    assert result is not None
+    assert engine._solve_connection(disconnected,*args)==(None,original_diagnosis)
+    assert engine._solve_connection(connected,*args)[0] is result
+    assert calls==[disconnected,connected]
+    # Changes in the graph generation or cost/tolerance inputs invalidate the model.
+    assert engine._solve_connection(connected,None,cov,None,1.,None,None)[0] is not None
+    assert len(calls)==3
+    engine.network=compile_network(osm(points,[((1,2,4,3),{})]))
+    assert len(calls)==3
+    starts=(src(engine.network,points[0],'car'),src(engine.network,points[3],'car'))
+    assert engine._solve_connection(starts,*args)[0] is not None
+    assert len(calls)==4
+
+
+def test_reachability_diagnosis_reused_after_other_hypothesis(monkeypatch):
+    from custom_components.meetup import search
+    from custom_components.meetup.bounds import OpenIndex
+    from custom_components.meetup.tile_grid import Coverage,point_tile
+    points=[xy(0),xy(100),xy(0,30),xy(100,30)]
+    net=compile_network(osm(points,[((1,2),{}),((3,4),{})]))
+    engine=search.SearchEngine(None,None);engine.network=net;engine.open_index=OpenIndex((),())
+    cov=Coverage(frozenset(point_tile(p) for p in points))
+    ss=(src(net,points[0],'car'),src(net,points[3],'car'))
+    tt=(src(net,points[0],'car'),src(net,points[1],'car'))
+    actual=engine._isolated_walk;calls=[]
+    def counted(*a,**kw):calls.append(a[0]);return actual(*a,**kw)
+    monkeypatch.setattr(engine,'_isolated_walk',counted)
+    assert engine._connection_domain(ss,None,cov,None,10.) is not None
+    assert engine._connection_domain(tt,None,cov,None,10.) is None
+    assert engine._connection_domain(ss,None,cov,None,10.) is not None
+    assert engine._connection_domain(tt,None,cov,None,10.) is None
+    assert calls==[ss,tt]
