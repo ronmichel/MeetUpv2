@@ -5,7 +5,7 @@ from time import monotonic
 from .matching import Evidence,Matcher,TrafficCostView,raster_candidate
 from ..overpass import FetchDeferred
 from ..solver import solve,continuous_relaxation,make_overlay,route_evidence,reprice_witness,_boarding_exceptions
-from ..csr_graph import ROADS,STOP
+from ..csr_graph import ROADS
 from ..zone_approach import TargetSnap
 from ..flightlog import active,record,traced
 

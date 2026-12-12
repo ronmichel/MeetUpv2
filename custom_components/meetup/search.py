@@ -367,7 +367,7 @@ class SearchEngine:
         island=known[2] if known else island
         failed,tried=(dict(known[4][0]),[set(x) for x in known[4][1]]) if known else ({},[set() for _ in sources])
         stages=('component','gps','car_nearest','guarded','unguarded') if local else ()
-        steps={};visited=set();result=None;origin=(sources,target);entry_pending=bool(entries);entry_trial=False
+        steps={};visited=set();result=None;origin=(sources,target)
         while monotonic()<deadline and sources:
             if cancel:cancel()
             if not (after_failure and (known or island is not None)):
@@ -397,25 +397,25 @@ class SearchEngine:
                         _failed_car=failed if target or any(s.mode=='car' for s in sources) else None,
                         incumbents=(incumbent[2],) if incumbent is not None and incumbent[:2]==(sources,target) else ())
                 if result is not None:break
-            if entry_trial:
-                for i,(before,after) in enumerate(zip(origin[0],sources)):
-                    if before!=after:tried[i].update(a.edge for a in after.roots)
-                sources,target=origin;entry_trial=False
-                # A failed local correction on an expandable graph must
-                # not enumerate every nearby road before map acquisition.
-                if can_expand and (island is None or not island[2]):break
-                island=None
             after_failure=False;known=None
             visited.add((sources,target))
-            if allow_recovery and entry_pending:
+            if entries and allow_recovery:
+                if (sources,target)!=origin:
+                    for i,(before,after) in enumerate(zip(origin[0],sources)):
+                        if before!=after:tried[i].update(a.edge for a in after.roots)
+                    sources,target=origin
+                    # An open domain needs more map information before
+                    # enumerating further attachment hypotheses.
+                    if can_expand and (island is None or not island[2]):break
+                    island=None
                 changed,new_target=self._advance_slots(sources,target,'entry',coverage,cancel,radius,failed,None,tried,previous=previous,entries=entries)
                 if (changed,new_target) not in visited:
-                    sources,target=changed,new_target;visited.add((sources,target));entry_trial=True;continue
-                entry_pending=False
+                    sources,target=changed,new_target;continue
+                entries=None
             if not loaded:break
             if island is None and cost_views is not None and target is None:
                 island=make_overlay(self.network,sources,target,cost_views,cancel=cancel).isolated(sources,cost_views,self.open_index,cancel=cancel,after_failure=True)
-            if not allow_recovery or can_expand and island is not None and not island[2]:break
+            if not allow_recovery or can_expand and (not local if island is None else not island[2]):break
             if island and island[2] and island[0]<len(sources) and sources[island[0]].mode=='car':
                 i,nodes,_=island;failed.setdefault(i,set());tried[i].update(self.network.car.arc_edge[a] for k,v in nodes if k=='car' for a in self.network.car.outgoing(v))
             if can_expand and island is None and failed:
@@ -803,7 +803,7 @@ class _SearchRun:
                 if allowed is not None:entries[j]=(r,max(self.radius+self.car_recovery,acc) if distant else r,allowed)
         physical=traffic.optimistic_views or traffic.nominal_views
         closed=any(v is not None and v.has_closures for v in physical)
-        loaded=not self.blocked and initial.nominal is None and closed and (terminal or self.traffic_missing and self.traffic_expansions>=1 and not (candidates and candidates[0][0]<=1))
+        loaded=not self.blocked and initial.nominal is None and closed
         if entries or loaded:
             def query(ss,tt,views):
                 nonlocal traffic
@@ -815,7 +815,7 @@ class _SearchRun:
             (ss,tt,result),_=e._route_model(*origin,self.coverage,cancel,self.radius,after_failure=True,
                 cost_views=physical,seed_point=baseline.point if baseline else initial.nominal.point if initial.nominal else e.previous_point or self.sources[0].point,deadline=self.connection_deadline,
                 previous=self.previous,entries=entries,loaded=loaded,query=query,island=initial.island,
-                can_expand=not terminal and initial.nominal is None)
+                can_expand=not terminal)
             if result is not None:
                 self.sources,self.target,self.recovered_traffic=ss,tt,slots(ss)
             else:
@@ -960,7 +960,7 @@ class _SearchRun:
         self.profile='walk' if modes=={'walking'} else 'car' if self.anchor is None and modes=={'car'} else 'both'
         self.optional_stop=False;self.pending=True;self.result=None;self.meta={};self.sources=();self.target=None;self.traffic=None;self.views=None;self.recovered_traffic=()
         self.retained=False;self.traffic_missing=False;self.fallback_snap=False
-        self.failed_traffic=None;self.traffic_expansions=0;self.force_recovery=False
+        self.failed_traffic=None;self.force_recovery=False
         if self.session and self.on_progress is not None:self.session.on_evidence=self.refresh
         # Traffic acquisition starts from an exact free-flow witness.
         static_tolerance=0. if self.session else self.tolerance
@@ -1001,7 +1001,7 @@ class _SearchRun:
                         if not connecting:self.remaining-=1
                         loaded,_=self.acquire(batch,deadline=deadline)
                         if loaded:
-                            self.traffic_expansions+=int(self.traffic_missing);continue
+                            continue
                         if self.blocked:break
                 if self.result:
                     if self.traffic is None and self.initial_optimistic is None:mark_route(self.result,static=True,tiles=len(e.records))
@@ -1055,7 +1055,7 @@ class _SearchRun:
                     if self.blocked:break
                     if self.result:
                         if certified and self.traffic.reason not in TRAFFIC_ERRORS and self.traffic.reason!='time_limit' and self._proof_usable():mark_route(self.result,optimal=True,tiles=len(e.records))
-                        self.traffic_missing=False;self.traffic_expansions=0;self.failed_traffic=None;self.remember_current()
+                        self.traffic_missing=False;self.failed_traffic=None;self.remember_current()
                         connecting=False;deadline=self.hard_deadline();budget=self.remaining>0 or bool(self.max_extensions>0 and candidates and candidates[0][0]<2)
                     elif not self.traffic_missing:
                         # A confirmed traffic blockage is a new connectivity
@@ -1103,7 +1103,6 @@ class _SearchRun:
                     self.reason=self.reason or 'osm_unavailable'
                     if self.blocked:break
                     continue
-                self.traffic_expansions+=int(self.traffic_missing)
                 e.map_span=max(e.map_span,self.span);self.force_recovery=False
                 if not error:self.reason=None
             except _SearchTimeout:

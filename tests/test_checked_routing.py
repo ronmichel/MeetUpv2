@@ -387,3 +387,33 @@ def test_recovery_with_pinned_traffic_does_not_resolve_free_flow(monkeypatch):
     assert out.nominal is not None and not out.incomplete
     assert out.reason=='local_within_tolerance'
     assert calls==['optimistic']
+
+
+@pytest.mark.parametrize('kind',['optimistic','checked','lower','upper','nominal'])
+def test_scoped_cost_model_is_exact_restriction_of_dense_model(kind):
+    points=[xy(0),xy(100),xy(200),xy(300)]
+    net=compile_network(osm(points,[((1,2,3,4),{'maxspeed':'36'})]))
+    count=len(net.car.arc_edge)
+    rows=Evidence({0:Observation('vector',1.,2.,3.,((.2,.7,1.,2.,4.),)),
+                   1:Observation('closed',float('inf'),float('inf'),float('inf'))},
+                  bytes([0,0,1]+[0]*(count-3)))
+    dense=TrafficCostView(net.car,rows,kind)
+    subset=TrafficCostView(net.car,rows,kind,arcs={0,1,2,3})
+    for a in subset.costs:
+        for l,r in ((0.,1.),(.1,.5),(.7,.9)):
+            assert subset.cost(a,l,r)==dense.cost(a,l,r)
+        assert subset.complete((a,))==dense.complete((a,))
+
+
+def test_loaded_domain_reverse_proof_not_limited_by_forward_probe():
+    from custom_components.meetup.solver import make_overlay
+    points=[xy(40*i) for i in range(70)]
+    # One physical component, two directed branches leaving a junction.
+    ways=[(tuple(range(35,0,-1)),{'oneway':'yes'}),
+          (tuple(range(35,71)),{'oneway':'yes'})]
+    net=compile_network(osm(points,ways))
+    sources=(src(net,points[0],'car'),src(net,points[36],'car'))
+    overlay=make_overlay(net,sources,None,())
+    assert solve(net,sources) is None
+    island=overlay.isolated(sources,(None,None),None,limit=16)
+    assert island is not None and island[0]==0
