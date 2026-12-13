@@ -46,7 +46,8 @@ class SimulatedTraffic:
         if kwargs.get('cache_only'):raise FetchDeferred('cache_only')
         z,x,y=key
         if kind!='vector' or z!=13:raise FetchDeferred('traffic_strategy')
-        row=self.engine.records.get((y,x))
+        # Both versions read the independent service from the same immutable PBF.
+        row=None if getattr(getattr(self.engine,'provider',None),'pbf',None) is not None else self.engine.records.get((y,x))
         # Traffic is an independent service. Full-way OSM loading and
         # matching halos can require a traffic tile outside the route graph.
         # Read the same pinned PBF tile without expanding the routing graph.
