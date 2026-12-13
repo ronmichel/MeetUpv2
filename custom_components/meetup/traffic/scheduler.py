@@ -216,6 +216,7 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
     if initial_optimistic is not None:
         candidate,initial_views=initial_optimistic
         static=None
+        optimistic=initial_views
         memo['optimistic']=(initial_views,None,inf,candidate)
     elif static is None and run.snapshot:
         # Recovery already has pinned traffic. A new free-flow solve
@@ -228,6 +229,12 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
     if strategy!='vector':seen.update(arcs_of(candidate))
     refresh()
     first=True;published=None;requested=candidate
+    def publish():
+        nonlocal published
+        if best is not None and (published is None or best!=published[0] or len(run.snapshot)!=published[1]):
+            published=best,len(run.snapshot)
+            if on_validated:on_validated(result('time_limit',best))
+            if active():record('validated_traffic_route',seconds=best.seconds,requests=run.requests,incomplete=False)
     try:
         while candidate is not None or first:
             check()
@@ -240,6 +247,7 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
                 acquire(keys)
                 refresh()
             # Both cost views share split IDs for strict parking selection.
+            previous_optimistic=optimistic
             optimistic,checked=views('optimistic'),views('checked')
             # Never keep an old price across new evidence, even when the
             # following solve is interrupted. Fixed parking must be reselected.
@@ -247,6 +255,13 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
             previous_best=best;best=None
             overlay=make_overlay(network,sources,target,(*optimistic,*checked),cancel=cancel) if strict or taxi else None
             best=price(previous_best,checked,overlay) if not strict else None
+            # A fully examined existing path is an upper witness before the next solve.
+            if candidate is not None and all(v is None or v.complete(route_evidence(network,target,src,r))
+                    for src,r,v in zip(sources,candidate.routes,checked)):
+                priced=price(candidate,checked,overlay)
+                if strict and priced is not None:priced=preserve_parking(priced,previous_optimistic,overlay,optimistic)
+                if priced is not None and (best is None or rank(priced)<rank(best)):best=priced
+            publish()
             ov=next((v for v in optimistic if v is not None),None)
             if target is None and open_index is not None and ov is not None and ov.has_closures:
                 o=make_overlay(network,sources,target,optimistic,cancel=check)
@@ -264,6 +279,7 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
             # Reprice every feasible witness against CURRENT checked costs.
             # A fixed Car park must belong to the optimistic parking domain.
             candidates=(candidate,) if strict else (candidate,*incumbents)
+            if strict and best is not None and best.parkings!=candidate.parkings:best=None
             best=min((r for r in (best,*(price(c,checked,overlay) for c in candidates)) if r is not None),key=rank,default=None)
             if (best is None or best.seconds>candidate.seconds+1e-8) and (cache_only or session.failure or run.requests>=max_requests or not needs(candidate)):
                 # Acquire evidence on the optimistic path before searching
@@ -271,10 +287,7 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
                 kwargs={'parking_reference':candidate.parkings,'_overlay':overlay} if strict else {'incumbents':(best,)}
                 checked_best=route(checked,'checked',**kwargs)
                 if checked_best is not None and (best is None or rank(checked_best)<rank(best)):best=checked_best
-            if best is not None and (published is None or best!=published[0] or len(run.snapshot)!=published[1]):
-                published=best,len(run.snapshot)
-                if on_validated:on_validated(result('time_limit',best))
-                if active():record('validated_traffic_route',seconds=best.seconds,requests=run.requests,incomplete=False)
+            publish()
             if active():record('traffic_iteration',observed_arcs=len(observations),lower=candidate.seconds,nominal=best.seconds if best else None,upper=best.seconds if best else None,requests=run.requests)
             if best is not None and best.seconds<=candidate.seconds+tolerance+1e-8:
                 # Preserve the existing conservative interval certificate. A

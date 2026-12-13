@@ -773,6 +773,29 @@ def test_validated_checkpoint_precedes_optional_proof_timeout(monkeypatch):
     assert not saved[-1].incomplete and saved[-1].lower is None and saved[-1].upper is None
 
 
+@pytest.mark.parametrize('mode,fixed',[('car',False),('taxi',True),('car',True)])
+@pytest.mark.parametrize('observation,valid',[(Observation('vector',2.,2.,2.),True),(Observation('unknown'),False),(Observation('closed'),False)])
+def test_existing_witness_is_checked_before_optimistic_solve(monkeypatch,mode,fixed,observation,valid):
+    from custom_components.meetup.traffic import scheduler
+    a,b=xy(0),xy(100)
+    n=compile_network(osm([a,b],[((1,2),{'maxspeed':'36','foot':'no'})]))
+    starts=(src(n,a,mode),) if fixed else (src(n,a,mode),src(n,b,mode))
+    goal=prepare_target(n,ConnectorGuard(n),b,1.) if fixed else None
+    static=solve(n,starts,goal);assert static and any(r.arcs for r in static.routes)
+    saved=[]
+    mock_observations(monkeypatch,lambda *args:observation)
+    def interrupted(*args,**kw):
+        assert kw['cost_views'][0].kind=='optimistic'
+        assert bool(saved)==valid
+        if valid:
+            assert saved[-1].nominal.seconds==pytest.approx(static.seconds*2)
+            assert not saved[-1].incomplete and saved[-1].lower is None
+        raise InterruptedError
+    monkeypatch.setattr(scheduler,'solve',interrupted)
+    with pytest.raises(InterruptedError):
+        evaluate(n,starts,goal,[True]*len(starts),FakeClient(),static=static,on_validated=saved.append)
+
+
 def test_partial_closure_after_snap_blocks_departure(monkeypatch):
     from custom_components.meetup.snapping import _start_evidence
     from custom_components.meetup.snapping import Attachment
