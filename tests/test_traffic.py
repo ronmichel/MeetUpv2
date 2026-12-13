@@ -315,7 +315,7 @@ def test_pure_raster_never_requests_vector():
     assert r.nominal and r.nominal.seconds>10 and not r.incomplete and r.upper is None
     assert client.run.requests>0
 
-def test_distant_zero_drive_recovers_to_unmonitored_road(tmp_path):
+def test_distant_zero_drive_keeps_geographic_car_start(tmp_path):
     from custom_components.meetup.tile_grid import tile_bbox,point_tile,destination
     from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
     from custom_components.meetup.prepared import PreparedDisk
@@ -332,12 +332,12 @@ def test_distant_zero_drive_recovers_to_unmonitored_road(tmp_path):
     engine=SearchEngine(TileProvider(disk),PreparedDisk(tmp_path),client)
     positions=(Position(a,'car',1.4,25.),Position(d,'stationary',1.4,0.,True))
     r=engine.calculate(positions,[True,False],radius=1.,car_recovery=50.,max_extensions=0)
-    assert r['route_available'] and r['traffic_gps_recovery_assumed'],r
-    assert r['travel_seconds']==pytest.approx(100.,abs=.01)
-    assert r['traffic_gps_recovery_sources']==[0] and not r['within_tolerance']
+    assert r['route_available'] and not r['traffic_gps_recovery_assumed'],r
+    assert r['travel_seconds']>100.
+    assert not r['traffic_gps_recovery_sources']
 
 
-def test_flexible_recovery_compares_joint_minimax_not_car_eta(tmp_path):
+def test_flexible_meeting_keeps_geographic_car_start(tmp_path):
     from custom_components.meetup.tile_grid import tile_bbox,point_tile,destination
     from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
     from custom_components.meetup.prepared import PreparedDisk
@@ -355,10 +355,9 @@ def test_flexible_recovery_compares_joint_minimax_not_car_eta(tmp_path):
         return engine.calculate((Position(a,'car',1.4,accuracy),Position(d,'walking',1.4,0.)),[True,False],radius=1.,car_recovery=50.,max_extensions=0,tolerance=.1)
     original=calculate(0.);recovered=calculate(25.)
     assert original['route_available'] and original['individual_seconds'][0]==0.,original
-    assert recovered['route_available'] and recovered['traffic_gps_recovery_assumed'],recovered
-    assert recovered['individual_seconds'][0]>0
-    assert recovered['travel_seconds']<original['travel_seconds']/2
-    assert not recovered['within_tolerance']
+    assert recovered['route_available'] and not recovered['traffic_gps_recovery_assumed'],recovered
+    assert recovered['individual_seconds'][0]==0.
+    assert recovered['travel_seconds']==pytest.approx(original['travel_seconds'])
 
 
 def test_matcher_reuses_only_identical_pinned_vector_payloads(monkeypatch):
@@ -1254,7 +1253,7 @@ def test_moved_prefetch_includes_preferred_tiles_before_nominal_solve(monkeypatc
 
 @pytest.mark.parametrize('accuracy',[100.,None])
 @pytest.mark.parametrize('late',[False,True])
-def test_long_zero_drive_fallback_recovers_outside_gps_radius(tmp_path,accuracy,late,monkeypatch):
+def test_long_zero_drive_keeps_geographic_start(tmp_path,accuracy,late,monkeypatch):
     from custom_components.meetup.tile_grid import tile_bbox,point_tile,destination
     from custom_components.meetup.tiles import TileDisk,TileProvider,TileRecord
     from custom_components.meetup.prepared import PreparedDisk
@@ -1279,10 +1278,9 @@ def test_long_zero_drive_fallback_recovers_outside_gps_radius(tmp_path,accuracy,
     monkeypatch.setattr(engine,'_route_positions',delayed)
     previews=[]
     result=engine.calculate(positions,[True,False],radius=100.,car_recovery=500.,max_extensions=0,on_progress=previews.append)
-    assert all(p['route_available'] and p['travel_seconds']<300. for p in previews),previews
-    assert result['route_available'] and result['traffic_gps_recovery_sources']==[0],result
-    assert result['position_assumption_uncertain'] and not result['within_tolerance'],result
-    assert result['travel_seconds']<300.,result
+    assert all(p['route_available'] for p in previews),previews
+    assert result['route_available'] and not result['traffic_gps_recovery_sources'],result
+    assert result['travel_seconds']>300.,result
 
 
 @pytest.mark.parametrize('zoom',[12,13,14,15])
@@ -1467,7 +1465,8 @@ def test_driven_start_pocket_skips_next_trapped_geometric_candidate(open_frontie
 
 
 
-def test_geometric_escape_does_not_depend_on_eta_and_retries_failed_candidate(monkeypatch):
+@pytest.mark.parametrize('reachable',[True,False])
+def test_geometric_recovery_only_retries_unreachable_candidates(monkeypatch,reachable):
     from dataclasses import replace
     from custom_components.meetup import search
     from custom_components.meetup.solver import Result,Route
@@ -1492,11 +1491,14 @@ def test_geometric_escape_does_not_depend_on_eta_and_retries_failed_candidate(mo
     def evaluate(network,sources,target,flags,client,*,static,on_validated,**kw):
         edge=sources[0].roots[0].edge;calls.append(edge)
         assert (static is not None)==(edge==edges[0])
-        nominal=escaped if edge==edges[2] else degraded
-        tr=TrafficResult(nominal,None,None,{},(None,),False,'optimality_unproven',0)
-        on_validated(tr)
+        nominal=degraded if reachable and edge==edges[0] else escaped if edge==edges[2] else None
+        tr=TrafficResult(nominal,None,None,{},(None,),False,'optimality_unproven' if nominal is not None else 'traffic_no_route',0)
+        if nominal is not None:on_validated(tr)
         return tr
-    monkeypatch.setattr(search,'traffic_entry_domain',lambda *args,**kw:lambda e,q:e in edges[1:])
+    def entry_domain(*args,**kw):
+        if reachable:pytest.fail('valid geographic start must not be changed')
+        return lambda e,q:e in edges[1:]
+    monkeypatch.setattr(search,'traffic_entry_domain',entry_domain)
     monkeypatch.setattr(search,'solve',lambda *args,**kw:pytest.fail('redundant static recovery solve'))
     monkeypatch.setattr(search,'evaluate',evaluate)
     run=search._SearchRun(engine,(Position(points[0],'car',1.4,10.),),(True,),(0,),None,(),10.,100.,100.,600.,.1,True,None,0,160./3.6,True,None)
@@ -1504,10 +1506,13 @@ def test_geometric_escape_does_not_depend_on_eta_and_retries_failed_candidate(mo
     run.failed_traffic=None;run.traffic_missing=False;run.traffic_expansions=0;run.coverage=Coverage(frozenset(point_tile(p) for p in points))
     run.checkpoint=lambda tr,ss,tt,rr:published.append(tr.nominal)
     run._traffic_model(static,True,())
-    assert calls==edges
-    assert run.sources[0].roots[0].edge==edges[2] and run.recovered_traffic==(0,)
-    assert run.traffic.nominal is escaped and escaped.seconds>degraded.seconds
-    assert published==[escaped]
+    if reachable:
+        assert calls==edges[:1] and run.sources==(original,) and not run.recovered_traffic
+        assert run.traffic.nominal is degraded and published==[degraded]
+    else:
+        assert calls==edges
+        assert run.sources[0].roots[0].edge==edges[2] and run.recovered_traffic==(0,)
+        assert run.traffic.nominal is escaped and published==[escaped]
 
 
 @pytest.mark.parametrize('failure',[None,'no_tile_progress','refresh_limit','time_limit'])
@@ -1917,19 +1922,3 @@ def test_checked_car_can_wait_on_examined_closed_start(observation,available):
         assert result is None
     assert reprice_witness(net,sources,None,static,(view,None)) is None
 
-
-def test_entry_search_excludes_roads_that_cannot_reach_acceptable_egress():
-    from custom_components.meetup.snapping import traffic_entry_domain
-    from custom_components.meetup.traffic.scheduler import TrafficSession
-    a,b,c,d,e,f=xy(0),xy(500),xy(0,20),xy(100,20),xy(0,60),xy(500,60)
-    net=compile_network(osm([a,b,c,d,e,f],[((1,2),{'oneway':'yes'}),((3,4),{'oneway':'yes'}),((5,6),{'oneway':'yes'})]))
-    source=src(net,a,'car')
-    target=prepare_target(net,ConnectorGuard(net),f,1.)
-    client=FakeClient((Feature((a,b),'residential',None,None,True),))
-    session=TrafficSession(client.begin());matcher=Matcher.shared(net,client)
-    for key in {k for arc in range(len(net.car.arc_edge)) for k in matcher.tiles(arc)}:client.fetch(session.run,'vector',key)
-    allowed=traffic_entry_domain(net,source,target,session,client,walk_limit=100.)
-    assert allowed is not None
-    edges={net.car.edge_way[i]:i for i in range(len(net.car.edge_len))}
-    assert not allowed(edges[101],c)
-    assert allowed(edges[102],e)

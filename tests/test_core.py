@@ -307,14 +307,14 @@ def test_incremental_csr_and_walk_routes_match_cold():
     assert OpenIndex.build(extended,coverage,(n,OpenIndex.build(n,coverage)))==OpenIndex.build(extended,coverage)
 
 
-def test_taxi_includes_paid_pedestrian_recovery_domains():
+def test_taxi_uses_one_geographic_pedestrian_anchor():
     points=[xy(0),xy(100),xy(0,5),xy(100,5)]
     n=compile_network(osm(points,[((1,2),{'highway':'footway'}),((3,4),{'highway':'footway'})]))
     g=ConnectorGuard(n);target=prepare_target(n,g,points[3],10.,taxi=True)
     s=src(n,points[0],'taxi',10.)
-    assert len(s.roots)>=2 and target.taxi_walk
-    r=solve(n,[s],target)
-    assert r and r.seconds<=105/1.4+1e-6
+    assert len(s.roots)==len(target.walk)==1
+    assert target==prepare_target(n,g,points[3],10.)
+    assert solve(n,[s],target) is None
 
 
 def test_two_sided_attachment_bound_uses_suffix_cost():
@@ -792,3 +792,17 @@ def test_overlay_cancellation_during_construction():
     with pytest.raises(TimeoutError,match='cancel overlay'):
         TransferOverlay(n,pieces=pieces,cancel=cancel)
     assert len(calls)==2
+
+
+def test_taxi_chooses_paid_direct_boarding_or_network_access():
+    a,b,c,d,p=xy(0),xy(200),xy(0,5),xy(200,5),xy(0,3)
+    net=compile_network(osm([a,b,c,d],[((1,2),{'foot':'no','maxspeed':'36'}),((3,4),{'highway':'footway'})]))
+    taxi=src(net,p,'taxi',20.)
+    assert len([r for r in taxi.roots if r.graph=='walk'])==1
+    assert {r.graph for r in taxi.roots}=={'walk','car'}
+    for r in taxi.roots:assert r.seconds==pytest.approx(r.meters/1.4)
+    goal=prepare_target(net,ConnectorGuard(net),b,1.)
+    result=solve(net,(taxi,),goal)
+    assert result and result.seconds==pytest.approx(20+3/1.4,abs=.01)
+    far=src(net,xy(0,12),'taxi',20.)
+    assert all(r.graph=='walk' for r in far.roots)

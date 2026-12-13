@@ -354,7 +354,7 @@ def fixed_potential(overlay,target,speed,*,limit=250000,cancel=None,allow_car=Tr
     values=array('d',[inf])*n;done=bytearray(n);heap=[];settled=0
     def offer(s,t):
         if t<values[s] and t<horizon:values[s]=t;heappush(heap,(t,s))
-    for a in target.walk+target.taxi_walk:offer(overlay.node(a),a.meters/speed*(1-1e-9))
+    for a in target.walk:offer(overlay.node(a),a.meters/speed*(1-1e-9))
     if allow_car:
         for a in target.parking_cuts:offer(w+overlay.node(a),a.meters/speed*(1-1e-9))
     while heap and settled<limit:
@@ -969,7 +969,7 @@ def solve(network,sources,target=None,*,cost_views=None,cancel=None,use_grid=Tru
             if s.mode=='taxi':
                 # Fixed Taxi uses forward ACCESS/RIDE/EGRESS, never a
                 # reverse walk to an arbitrary remote alighting point.
-                a=approach.taxi_goal.get(n) if kind=='walk' else None
+                a=approach.goal.get(n) if kind=='walk' else None
                 meters=(a.meters if a else inf) if kind=='walk' else approach.direct.get(n,inf)
                 extra=meters/s.walking_mps
                 tail=(('walk',overlay.point(kind,n),target.point,meters,None),) if 0<meters<inf else ()
@@ -1332,7 +1332,7 @@ def fixed_taxi_batch(network,sources,target,view=None,cancel=None):
     values=array('d',[inf])*(STOP0+c);heap=[];visits=0
     def offer(n,t):
         if t<values[n]:values[n]=t;heappush(heap,(t,n))
-    for n,goal in field.taxi_goal.items():
+    for n,goal in field.goal.items():
         t=goal.meters/speed;offer(n,t);offer(E+n,t)
     for n,d in field.direct.items():offer(STOP0+n,d/speed)
     roots=[]

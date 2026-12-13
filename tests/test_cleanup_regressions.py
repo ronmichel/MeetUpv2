@@ -469,7 +469,7 @@ def test_remote_taxi_target_searches_nearest_once(monkeypatch,blocked):
     target=za.prepare_target(n,g,p,100.,zone=True,recovery=500.,taxi=True)
     assert target.air_fallback and target.recovered
     assert target.walk[0].meters==pytest.approx(800.,abs=.01)
-    assert not target.taxi_walk
+    assert len(target.walk)==1
     assert len(calls)==3
     assert calls[-1][0] and calls[-1][2]
 
@@ -481,9 +481,9 @@ def test_recovery_roots_are_unique_and_preserve_paid_costs():
     b=replace(a,edge=2,meters=30.,seconds=0.)
     src=Source((48.,11.),'walking',2.,(a,),group=1)
     result=extend_roots(src,(replace(a,seconds=0.),b,b),uncertain=False)
-    assert result.roots==(a,replace(b,seconds=15.))
+    assert result.roots==(replace(b,seconds=15.),)
     assert result.group==1 and result.recovered and not result.position_assumption_uncertain
-    assert extend_roots(result,(a,b)) is result
+    assert extend_roots(result,(b,b)) is result
 
 
 @pytest.mark.parametrize('meters',[100.,200.,599.,601.])

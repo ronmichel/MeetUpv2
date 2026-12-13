@@ -168,7 +168,7 @@ def test_long_fixed_car_drive_certifies_sealed_local_zone():
     assert not meta['global_certified']
 
 
-def test_walk_recovery_keeps_normal_root_and_distinct_components(tmp_path):
+def test_walk_recovery_replaces_failed_root(tmp_path):
     from custom_components.meetup.tile_grid import destination
     key=point_tile(xy(0));s,w,n,e=tile_bbox(key);center=((s+n)/2,(w+e)/2)
     a=destination(center,270,50);b=destination(center,90,50)
@@ -181,7 +181,7 @@ def test_walk_recovery_keeps_normal_root_and_distinct_components(tmp_path):
     result=engine.calculate((Position(a,'walking',1.4,0.),Position(b,'walking',1.4,0.)),[False,False],radius=20.,cache_only=True)
     assert result['route_available'] and result['snap_recovered']==[0,1],result
     sources=engine.static_memo[1][0]
-    assert all(len(s.roots)==2 for s in sources)
+    assert all(len(s.roots)==1 and s.roots[0].meters==pytest.approx(15.,abs=.1) for s in sources)
 
 
 def test_target_reverse_walk_reports_uncovered_adjacent_tile():
@@ -238,7 +238,7 @@ def test_open_replacement_walk_component_does_not_invalidate_snap():
     source=src(network,a,'walking',20.)
     alt=recovery_walk_roots(network,guard,source.roots[0],a,20.,coverage)
     assert alt
-    recovered=replace(source,roots=source.roots+alt,recovered=True)
+    recovered=replace(source,roots=alt,recovered=True)
     assert snap_covered(network,OpenIndex.build(network,coverage),[recovered],None,coverage,(20.,))
 
 
@@ -257,8 +257,8 @@ def test_isolated_target_courtyard_recovers_to_public_road(tmp_path,mode):
     assert result['route_available'],result
     sources,target,route=engine.static_memo[1]
     assert result['target_recovered'] or mode=='taxi'
-    anchors=target.walk+target.taxi_walk
-    assert len(anchors)==2 and anchors[-1].meters==pytest.approx(15.,abs=.1)
+    anchors=target.walk
+    assert len(anchors)==1 and anchors[-1].meters==pytest.approx(15.,abs=.1)
     assert route.routes[0].steps[-1][0]=='walk'
     assert route.routes[0].steps[-1][3]==pytest.approx(15.,abs=.1)
     coverage=Coverage(frozenset({key}))

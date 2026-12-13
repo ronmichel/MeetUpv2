@@ -127,7 +127,7 @@ def test_large_disconnected_components_skip_weighted_solver():
     assert n._meetup_components is cached
 
 
-def test_fixed_target_can_join_independent_components():
+def test_fixed_target_has_one_geographic_component():
     from custom_components.meetup.csr_graph import compile_network
     from custom_components.meetup.search import SearchEngine
     from custom_components.meetup.bounds import OpenIndex
@@ -140,9 +140,8 @@ def test_fixed_target_can_join_independent_components():
     coverage=Coverage(frozenset(point_tile(p) for p in points))
     engine.open_index=OpenIndex.build(n,coverage)
     sources=(src(n,points[0],'taxi'),src(n,points[2],'taxi'))
-    target=Target(xy(100,50),100.,(src(n,points[1],'walking').roots[0],),(),
-                  taxi_walk=(src(n,points[3],'walking').roots[0],))
-    assert engine._isolated_walk(sources,target,coverage,None,100.) is None
+    target=Target(xy(100,50),100.,(src(n,points[1],'walking').roots[0],),())
+    assert engine._isolated_walk(sources,target,coverage,None,100.) is not None
 
 
 @pytest.mark.parametrize('repriced,complete,new_complete,expected',[
