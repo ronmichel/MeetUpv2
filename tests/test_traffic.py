@@ -1432,6 +1432,30 @@ def test_completed_failure_reused_only_for_monotone_unchanged_split_domain(monke
     if change=='reopen':assert second.nominal is not None
 
 
+def test_exhausted_traffic_hypotheses_survive_full_model_eviction(monkeypatch):
+    from custom_components.meetup.traffic import scheduler
+    points=[xy(0),xy(100),xy(200)]
+    net=compile_network(osm(points,[((1,2),{'oneway':'yes'}),((2,3),{'oneway':'yes'})]))
+    starts=[(src(net,xy(i),'car'),src(net,points[-1],'car')) for i in range(24)]
+    statics=[solve(net,ss) for ss in starts]
+    assert all(statics)
+    a=max(range(len(net.car.arc_edge)),key=lambda a:net.car.edge_way[net.car.arc_edge[a]])
+    evidence={a:Observation('closed')}
+    monkeypatch.setattr(Matcher,'bulk',lambda *args,**kw:Evidence(evidence))
+    actual=scheduler.solve;calls=[]
+    def counted(*args,**kw):
+        calls.append(kw['cost_views'][0].kind)
+        return actual(*args,**kw)
+    monkeypatch.setattr(scheduler,'solve',counted)
+    client=FakeClient()
+    for _ in range(2):
+        for ss,static in zip(starts,statics):
+            assert evaluate(net,ss,None,(True,True),client,static=static,cache_only=True).nominal is None
+        assert calls==['optimistic']*len(starts)
+    monkeypatch.setattr(Matcher,'bulk',lambda *args,**kw:Evidence({i:Observation('vector',2.,2.,2.) for i in range(len(net.car.arc_edge))}))
+    assert evaluate(net,starts[0],None,(True,True),client,static=statics[0],cache_only=True).nominal is not None
+
+
 @pytest.mark.parametrize('open_frontier',[False,True])
 def test_driven_start_pocket_skips_next_trapped_geometric_candidate(open_frontier):
     from math import isfinite

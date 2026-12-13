@@ -24,7 +24,7 @@ EPS=1e-8
 ACCESS,RIDE,EGRESS=0,1,2
 
 
-def model_memo(network,name,key,compute):
+def model_memo(network,name,key,compute,*,capacity=16):
     """Graph-local bounded LRU of completed model computations, including None.
 
     Compute must raise on cancellation; an interrupted search is not a
@@ -36,7 +36,7 @@ def model_memo(network,name,key,compute):
         cache.move_to_end(key);return cache[key]
     result=compute()
     cache[key]=result
-    if len(cache)>16:cache.popitem(last=False)
+    if len(cache)>capacity:cache.popitem(last=False)
     return result
 
 

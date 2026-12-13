@@ -112,11 +112,9 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
     def arcs_of(*results):
         return {a for result in results if result for f,s,r in zip(flags,sources,result.routes) if f for a in route_evidence(network,target,s,r)}
     def views(kind):
-        cache=memo['views'][1]
-        if kind not in cache:
-            v=TrafficCostView(network.car,observations,kind)
-            cache[kind]=tuple(v if f else None for f in flags)
-        return cache[kind]
+        cache=matcher._routing_views[1]
+        if kind not in cache:cache[kind]=TrafficCostView(network.car,observations,kind)
+        return tuple(cache[kind] if f else None for f in flags)
     def refresh():
         nonlocal observations
         observations=matcher.bulk(run,cancel)
@@ -124,9 +122,9 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
             for a in seen:
                 if cancel:cancel()
                 if observations.get(a) is None:observations[a]=matcher.observe(a,run)
-        cached=memo.get('views')
+        cached=getattr(matcher,'_routing_views',None)
         if cached is not None and cached[0]==observations:observations=cached[0]
-        else:memo['views']=(observations,{})
+        else:matcher._routing_views=(observations,{})
     def check():
         if cancel:cancel()
         if best is not None and remaining()<=0:raise TrafficTimeLimit
@@ -136,6 +134,11 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
     def route(costs,role,**kwargs):
         check()
         stamp=(costs,kwargs.get('parking_reference'),kwargs.get('max_seconds',inf))
+        # Compact negative queries outlive the 16 full weighted models.
+        domain=next((v for v in costs if v is not None),None) if role=='optimistic' else None
+        failure_key=(key,stamp[1:])
+        if domain is not None and failure_key in getattr(domain,'_failed_connections',{}):
+            return model_memo(domain,'_failed_connections',failure_key,None,capacity=128)
         # One optimum-reuse rule: unchanged model, or a more restrictive
         # model with the old optimum still feasible at the old price.
         for previous in (memo.get(role), (tuple(None for _ in flags),None,inf,static) if static is not None else None):
@@ -169,6 +172,7 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
             elif free:priced=result
             memo[role]=(*stamp,priced);return priced
         result=solve(network,sources,target,cost_views=costs,cancel=check,coverage=coverage,**kwargs)
+        if result is None and domain is not None:model_memo(domain,'_failed_connections',failure_key,lambda:None,capacity=128)
         memo[role]=(*stamp,result);return result
     def price(result,costs,overlay=None):
         if result is None:return None
@@ -249,8 +253,8 @@ def evaluate(network,sources,target,flags,client,*,static=None,tolerance=10.,cac
             best=price(previous_best,checked,overlay) if not strict else None
             ov=next((v for v in optimistic if v is not None),None)
             if target is None and open_index is not None and ov is not None and ov.has_closures:
-                o=make_overlay(network,sources,target,optimistic,cancel=check)
-                island=o.isolated(sources,optimistic,open_index,cancel=check)
+                island=model_memo(ov,'_islands',(key,open_index),lambda:make_overlay(
+                    network,sources,target,optimistic,cancel=check).isolated(sources,optimistic,open_index,cancel=check))
             else:island=None
             candidate=None if island is not None else route(optimistic,'optimistic',incumbents=(() if strict else (candidate,best,*incumbents)),**({'_overlay':overlay} if strict else {}))
             # No valid optimistic connection: only now may recovery inspect closures.
