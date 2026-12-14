@@ -65,9 +65,13 @@ def api(path, field=None):
     return [row for page in json.loads(out) for row in page[field]] if field else out
 
 
-def collect(repo):
+def collect(repo, source_run=None):
     root = f'repos/{repo}/actions'
     runs = api(root + '/workflows/random-oberbayern.yml/runs?status=completed&per_page=100', 'workflow_runs')
+    if source_run is not None:
+        runs = [r for r in runs if str(r['id']) == str(source_run)]
+        if not runs:
+            runs = [json.loads(api(f'{root}/runs/{source_run}'))]
     rows = []
     # GitHub log retention bounds selection; selected original PBFs must
     # still exist. Never substitute newer maps for expired snapshots.
@@ -101,7 +105,12 @@ def collect(repo):
 
 
 if __name__ == '__main__':
-    matrix = collect(os.environ['GITHUB_REPOSITORY'])
+    repo = os.environ['GITHUB_REPOSITORY']
+    matrix = collect(repo, os.environ.get('REPLAY_SOURCE_RUN') or None)
+    if required := os.environ.get('REPLAY_REQUIRED_RUN'):
+        # Keep the rolling cases and an explicitly requested historical set.
+        seen = {row['id'] for row in matrix}
+        matrix.extend(row for row in collect(repo, required) if row['id'] not in seen)
     print('Rolling exact cases:', ', '.join(row['id'] for row in matrix) or 'none')
     with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
         print('matrix=' + json.dumps({'include': matrix}, separators=(',', ':')), file=f)

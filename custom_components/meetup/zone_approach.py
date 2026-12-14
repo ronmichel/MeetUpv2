@@ -22,18 +22,17 @@ class Target:
     recovered:bool=False
     meeting_only:bool=False
     air_fallback:bool=False
-    taxi_walk:tuple=()
     @property
-    def attachments(self):return self.walk+self.parking_cuts+self.taxi_walk
+    def attachments(self):return self.walk+self.parking_cuts
 
 
 @traced('prepare_target')
 def prepare_target(network,guard,p,radius,*,zone=False,recovery=500.,cancel=None,taxi=False):
     """One anchor; an unbounded loaded-map connector is an estimate."""
-    foot=safe_walk(network,guard,p,radius,cancel,nearest_only=not taxi)
+    foot=safe_walk(network,guard,p,radius,cancel,nearest_only=True)
     used=radius
     if not foot and zone and recovery>radius:
-        used=recovery;foot=safe_walk(network,guard,p,used,cancel,nearest_only=not taxi)
+        used=recovery;foot=safe_walk(network,guard,p,used,cancel,nearest_only=True)
     fallback=False
     if not foot and len(network.walk.edge_len):
         # Geographic branch-and-bound: never rescan expanding radii.
@@ -52,7 +51,7 @@ def prepare_target(network,guard,p,radius,*,zone=False,recovery=500.,cancel=None
     if not foot:
         direct=direct[:1];fallback=True
     return Target(p,max(used,direct_radius),tuple(foot[:1]),direct,
-                  recovered=used>radius or fallback,air_fallback=fallback,taxi_walk=tuple(foot[1:]) if taxi else ())
+                  recovered=used>radius or fallback,air_fallback=fallback)
 
 
 @dataclass(frozen=True)
@@ -78,10 +77,6 @@ class TargetSnap:
             n=overlay.node(a)
             if a.meters<self.meters[n]:
                 self.meters[n]=a.meters;self.goal[n]=a;heappush(self.heap,(a.meters,n))
-        self.taxi_goal=self.goal.copy()
-        for a in target.taxi_walk:
-            n=overlay.node(a)
-            if n not in self.taxi_goal or a.meters<self.taxi_goal[n].meters:self.taxi_goal[n]=a
         for a in target.parking_cuts:
             n=overlay.node(a)
             if a.meters<self.direct.get(n,inf):self.direct[n]=a.meters
@@ -263,7 +258,7 @@ def walking_field(network,target,cancel=None):
     fields=getattr(network,'_walking_target_fields',[])
     field=next((x for x in fields if x.target==target),None)
     if field is None:
-        field=TargetSnap(TransferOverlay(network,target.attachments),target,cancel)
+        field=TargetSnap(TransferOverlay(network,target.attachments,cancel=cancel),target,cancel)
     if field in fields:fields.remove(field)
     fields.append(field)
     capacity=max(1,min(9,240000//max(1,len(network.walk.osm_id))))

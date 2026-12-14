@@ -1,9 +1,11 @@
 """Deterministic paid connectors and strict-car GPS correction; no branch ledger."""
 from dataclasses import dataclass,replace
-from math import isfinite,pi
+from math import inf,isfinite,pi
 from .csr_graph import STOP,GPS,FWD,BWD,row
-from .tile_grid import R,distance,strictly_covered
+from .tile_grid import R,distance,strictly_covered,project
 from .flightlog import traced
+from .csr_overlay import TransferOverlay
+from .traffic.matching import Matcher,TrafficCostView
 
 
 @dataclass(frozen=True,slots=True)
@@ -23,7 +25,6 @@ class Source:
     walking_mps:float
     roots:tuple
     free_radius:float=0.
-    competitor_components:tuple=()
     recovered:bool=False
     group:int|None=None
     position_assumption_uncertain:bool=False
@@ -64,44 +65,29 @@ def snap_rank(hit,previous=None):
     return (round(d,2),distance(q,previous),d,e,f) if previous is not None else (d,e,f)
 
 
-def strict_car(network,p,radius,wide,*,cancel=None,previous=None,excluded=(),tried=(),last=False,components=None,batch=False):
+def strict_car(network,p,radius,wide,*,cancel=None,previous=None,excluded=(),tried=(),last=False,allowed=None):
     car=network.car;index=network.car_index
-    def component(e):return car.gps_components[car.edge_u[e]]
-    def rank(*hit):return snap_rank(hit,previous)
     def available(e,q):
-        c=component(e)
-        if c<0 or components is not None and c not in components or e in tried or not any(car.arc_flags[a]&GPS for a in car.arcs(e)):return False
+        if car.gps_components[car.edge_u[e]]<0 or e in tried or not any(car.arc_flags[a]&GPS for a in car.arcs(e)):return False
+        if allowed is not None and not allowed(e,q):return False
         if not excluded:return True
         u,v=car.endpoints(e)
         n=u if q==car.point(u) else v if q==car.point(v) else None
         if n is None:return any(a not in excluded for a in car.arcs(e))
         return any(a not in excluded for a in car.outgoing(n)) or not any(
             a in excluded and car.arc_flags[a]&STOP for a in row(car.node_in_offsets,car.node_in_arcs,n))
-    competitors=()
-    if last or len(car.component_lengths)==1 and not tried and not batch:
-        hit=None
-        if last and components is None and len(car.component_lengths)>1:
-            main=car.main_component_id
-            if main>=0 and car.component_lengths[main]>=5000.:hit=index.nearest(p,wide,lambda e,q:component(e)==main and available(e,q),cancel,rank=rank,tie=.011 if previous is not None else 0.)
-        if hit is None:hit=index.nearest(p,wide,available,cancel,rank=rank,tie=.011 if previous is not None else 0.)
-        hits=[hit] if hit else []
-    else:
-        hits=[h for h in index.radius(p,wide,cancel) if available(h[0],h[2])]
-        if hits:
-            hit=min(hits,key=lambda h:(-car.component_lengths[component(h[0])],*rank(*h)))
-            competitors=tuple(sorted({component(h[0]) for h in hits}-{component(hit[0])}))
-            if not batch:hits=[hit]
-    if not hits:raise SnapError('no_public_vehicle_snap')
-    d=max(h[3] for h in hits)
-    return Source(p,'car',0.,tuple(Attachment('car',*h,0.) for h in hits),max(radius,d) if last else wide if d>radius else radius,
-                  competitors,d>radius,position_assumption_uncertain=last or bool(excluded) or bool(tried))
+    hit=index.nearest(p,wide,available,cancel)
+    if hit is None:raise SnapError('no_public_vehicle_snap')
+    d=hit[3]
+    return Source(p,'car',0.,(Attachment('car',*hit,0.),),max(radius,d) if last else wide if d>radius else radius,
+                  recovered=d>radius,position_assumption_uncertain=last or bool(excluded) or bool(tried))
 
 
-def paid_roots(network,guard,p,mode,radius,cancel,*,broad=False,nearest=False):
-    foot=safe_walk(network,guard,p,radius,cancel,nearest_only=nearest or mode=='walking' and not broad)
+def paid_roots(network,guard,p,mode,radius,cancel,*,nearest=False):
+    foot=safe_walk(network,guard,p,radius,cancel,nearest_only=True)
     if mode=='walking':return foot
-    unrestricted=broad or nearest or not foot
-    direct=safe_stops(network,guard,p,radius if unrestricted else min(radius,10.),cancel,nearest_only=nearest)
+    unrestricted=not foot
+    direct=safe_stops(network,guard,p,radius if unrestricted else min(radius,10.),cancel,nearest_only=nearest or not foot)
     return foot+[a for a in direct if unrestricted or a.meters<10.]
 
 
@@ -119,7 +105,7 @@ def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,canc
     roots=paid_roots(network,guard,p,mode,radius,cancel);uncertain=not roots
     if not roots and accuracy is not None and isfinite(accuracy) and accuracy>0:
         # A plausible GPS position, not a proven crossing of an obstacle.
-        roots=paid_roots(network,None,p,mode,min(accuracy,radius),cancel,broad=True)
+        roots=paid_roots(network,None,p,mode,min(accuracy,radius),cancel)
         if previous is not None:roots.sort(key=lambda a:snap_rank((a.edge,a.fraction,a.point,a.meters),previous))
     if not roots and walk_recovery>0:
         if walk_recovery>radius:roots=paid_roots(network,guard,p,mode,walk_recovery,cancel)
@@ -132,17 +118,19 @@ def make_source(network,guard,p,mode,walking_mps,radius,car_recovery=500.,*,canc
 
 
 @traced('relax_source')
-def relax_source(network,guard,src,radius,recovery,accuracy,stage,cancel=None,*,wide=0.):
+def relax_source(network,guard,src,radius,recovery,accuracy,stage,cancel=None,*,wide=0.,tried=()):
     """Reuse paid attachment search after an unsuccessful normal solve."""
     if src.mode=='car':return src
     if stage=='gps':
         if accuracy is None or not isfinite(accuracy) or accuracy<=0:return src
         g,r=None,accuracy
     else:g,r=(guard if stage=='guarded' else None),max(radius,recovery)
-    roots=paid_roots(network,g,src.point,src.mode,r,cancel,broad=True)
+    roots=safe_walk(network,g,src.point,r,cancel)
+    if src.mode=='taxi':roots+=safe_stops(network,g,src.point,r,cancel)
+    roots=[a for a in roots if (a.graph,a.edge) not in tried]
     if src.mode=='taxi' and stage=='guarded' and wide>r and not any(a.graph=='car' for a in (*roots,*src.roots)):
         # Bounded guarded search already ran; a distant paid hypothesis is uncertain.
-        roots+=safe_stops(network,None,src.point,wide,cancel,nearest_only=True)
+        roots+=safe_stops(network,None,src.point,wide,cancel,nearest_only=True,allowed=lambda e:('car',e) not in tried)
     return extend_roots(src,roots)
 
 
@@ -150,7 +138,11 @@ def extend_roots(src,roots,*,uncertain=True):
     def key(a):return a.graph,a.edge,a.fraction
     known={key(a) for a in src.roots}
     extra={key(a):replace(a,seconds=0. if src.mode=='car' else a.meters/src.walking_mps) for a in roots if key(a) not in known}
-    return replace(src,roots=src.roots+tuple(extra.values()),recovered=True,position_assumption_uncertain=src.position_assumption_uncertain or uncertain,group=None if uncertain else src.group) if extra else src
+    if not extra:return src
+    # Replace failed geographic anchors; Taxi may still choose a paid direct boarding.
+    changed={k:min((a for a in extra.values() if a.graph==k),key=lambda a:(a.meters,a.edge,a.fraction)) for k in {a.graph for a in extra.values()}}
+    roots=tuple(a for a in src.roots if a.graph not in changed)+tuple(changed[k] for k in sorted(changed))
+    return replace(src,roots=roots,recovered=True,position_assumption_uncertain=src.position_assumption_uncertain or uncertain,group=None if uncertain else src.group)
 
 
 def walking_component(network,attachment,coverage,*,limit=None,cancel=None,directed=False,reverse=False,seen=None):
@@ -170,33 +162,33 @@ def walking_component(network,attachment,coverage,*,limit=None,cancel=None,direc
     return True,seen
 
 
-def recovery_walk_roots(network,guard,attachment,p,radius,coverage,cancel=None,*,reverse=False,max_roots=None):
-    """One nearest candidate per sealed component; stop at an open one.
-
-    A normal open component needs map repair, not another speculative snap.
-    """
+def recovery_walk_roots(network,guard,attachment,p,radius,coverage,cancel=None,*,reverse=False,tried=()):
+    """Nearest new directed entry after a sealed component fails."""
     closed,seen=walking_component(network,attachment,coverage,cancel=cancel,directed=True,reverse=reverse)
     if not closed:return ()
-    out=[]
     for a in safe_walk(network,guard,p,radius,cancel):
         if cancel:cancel()
-        if (a.edge,a.fraction)==(attachment.edge,attachment.fraction) or all(n in seen for n in network.walk.endpoints(a.edge)):continue
+        if a.edge in tried or (a.edge,a.fraction)==(attachment.edge,attachment.fraction) or all(n in seen for n in network.walk.endpoints(a.edge)):continue
         closed,nodes=walking_component(network,a,coverage,cancel=cancel,directed=True,reverse=reverse)
         if closed and nodes<=seen:continue
-        seen.update(nodes);out.append(a)
-        if not closed or max_roots is not None and len(out)>=max_roots:break
-    return tuple(out)
+        return (a,)
+    return ()
 
 
 
 @traced('last_walk')
-def last_walk(network,p,roots,cancel=None,*,reverse=False,guard=None,coverage=None):
+def last_walk(network,p,roots,cancel=None,*,reverse=False,guard=None,coverage=None,excluded=None,tried=()):
     """Nearest new directed entry on an already connected physical network.
 
     A sealed component may be left only as an explicit paid snap hypothesis.
     An open component still needs map expansion, not a speculative jump.
     """
     g=network.walk;physical=set();reached=set()
+    if excluded is not None:
+        # The caller already exhausted a sealed directed domain.
+        tried=set(tried)|{a.edge for a in roots if a.graph=='walk'}
+        hit=network.walk_index.nearest(p,pi*R,lambda e,q:e not in tried and all(v not in excluded for v in g.endpoints(e)),cancel)
+        return Attachment('walk',*hit,0.) if hit else None
     for a in roots:
         if a.graph!='walk':continue
         walking_component(network,a,None,cancel=cancel,seen=physical)
@@ -204,11 +196,63 @@ def last_walk(network,p,roots,cancel=None,*,reverse=False,guard=None,coverage=No
     if not physical:return None
     def accept(e,q):
         a,b=g.endpoints(e);f=g.edge_flags[e]
-        return a in physical and b in physical and (
+        return e not in tried and a in physical and b in physical and (
             a not in reached and (f&(FWD if reverse else BWD) or q==g.point(a)) or
             b not in reached and (f&(BWD if reverse else FWD) or q==g.point(b)))
     hit=network.walk_index.nearest(p,pi*R,accept,cancel)
     if hit is None and coverage is not None and all(strictly_covered(g.point(v),coverage.keys) for v in physical):
-        def outside(e,q):return all(v not in physical for v in g.endpoints(e))
+        def outside(e,q):return e not in tried and all(v not in physical for v in g.endpoints(e))
         hit=network.walk_index.nearest(p,pi*R,outside,cancel)
     return Attachment('walk',*hit,0.) if hit else None
+
+
+def _start_evidence(network,root,matcher,run,probe=None):
+    """Only direct, complete vector evidence can prove a blocked/open start."""
+    c=network.car
+    if root.fraction<=0. or root.fraction>=1.:
+        n=c.edge_u[root.edge] if root.fraction<=0. else c.edge_v[root.edge]
+        departures=tuple((a,0.) for a in c.outgoing(n))
+    else:
+        departures=tuple((a,root.fraction if c.arc_flags[a]&FWD else 1-root.fraction) for a in c.arcs(root.edge))
+    if probe is not None:probe({key for a,_ in departures for key in matcher.tiles(a)})
+    states=[]
+    for a,f in departures:
+        o=matcher.observe(a,run)
+        rate=next((v for l,r,_,v,_ in o.pieces if l<=f<r),o.nominal)
+        if o.state=='closed' or any(r>f and v==inf for _,r,_,v,_ in o.pieces):rate=inf
+        if not o.known or o.state=='raster_green':states.append('unknown')
+        else:states.append('blocked' if rate==inf else 'open')
+    return 'open' if 'open' in states else 'blocked' if states and all(x=='blocked' for x in states) else 'unknown'
+
+
+def traffic_entry_domain(network,src,target,session,client,cancel=None,*,cache_only=False,open_index=None):
+    """Confirmed closed directed pocket: admissibility filter for the same nearest snap."""
+    if getattr(client,'strategy','vector')=='raster':return None
+    c=network.car;matcher=Matcher.shared(network,client)
+    def probe(keys):
+        if not session.failure or session.failure=='request_budget':
+            session.acquire(client,(('vector',k) for k in sorted(keys)),cache_only=cache_only,cancel=cancel)
+    view=None;size=-1
+    def pocket(a):
+        nonlocal view,size
+        if size!=len(session.run.snapshot):
+            view=TrafficCostView(c,matcher.bulk(session.run,cancel));size=len(session.run.snapshot)
+        o=TransferOverlay(network,(target.attachments if target else ())+(a,),view.pieces,cancel=cancel)
+        seen=o.directed_reach({('root',o.node(a))},'car',view,open_index=open_index,limit=256,cancel=cancel)
+        if seen is None:return set()
+        goals={o.node(b) for b in target.parking_cuts} if target else set()
+        boundary=any(not isfinite(o.arc_cost(b,view)) for k,v in seen for b in (o.turns(v) if k=='ride' else o.car_out(v) if k=='root' else ()))
+        if not boundary or any(k=='stop' and v in goals for k,v in seen):return set()
+        return {a.edge}|{c.arc_edge[o.arc(v)[0]] for k,v in seen if k=='ride'}
+    root=src.roots[0];state=_start_evidence(network,root,matcher,session.run,probe)
+    if state=='unknown':return None
+    dead=pocket(root)
+    if state!='blocked' and not dead:return None
+    def allowed(e,q):
+        if e==root.edge or e in dead:return False
+        u,v=c.endpoints(e);f=project(src.point,c.point(u),c.point(v),length=c.edge_len[e])[0]
+        a=Attachment('car',e,f,q,distance(src.point,q),0.)
+        if _start_evidence(network,a,matcher,session.run,probe)!='open':return False
+        trapped=pocket(a);dead.update(trapped)
+        return not trapped
+    return allowed

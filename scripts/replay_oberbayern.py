@@ -16,7 +16,7 @@ def load_fixtures(path):
     return [r for r in cases if not failed or r['case']['case'] in failed]
 
 
-def replay(pbf,fixture,output,seed,availability_only=False,expect_map_unavailable=False):
+def replay(pbf,fixture,output,seed,availability_only=False,expect_map_unavailable=False,evidence_audit=False):
     c=fixture['case'];points=c['points'];moved=c['moved'];modes=tuple(c['modes']);zone=c.get('zone_index')
     map_error_fixtures={(4825572034410130,0,('walking','walking','walking')),(4830871730010530,11,('car','stationary','taxi'))}
     if expect_map_unavailable and (not availability_only or (c['seed'],c['case'],modes) not in map_error_fixtures):
@@ -28,7 +28,7 @@ def replay(pbf,fixture,output,seed,availability_only=False,expect_map_unavailabl
     all_rows=[]
     for flags in variants:
         data=dict(raw=None,key=point_tile(points[0]),feature=points[:2],starts=points,
-                  cold_pbf=str(pbf),audit_routes=True,walking_speeds=c['walking_kmh'],
+                  cold_pbf=str(pbf),audit_routes=True,evidence_audit=evidence_audit,walking_speeds=c['walking_kmh'],
                   traffic_seed=traffic_seed,traffic_flags=flags,
                   flight_directory=str(output/'flight'/f"{c['seed']}-{c['case']}-{int(any(flags))}"),
                   zone_indices=() if zone is None else (zone,),
@@ -57,6 +57,7 @@ def main():
     p.add_argument('--seed',type=int,default=0)
     p.add_argument('--availability-only',action='store_true',help='Use production deadlines; require an audited route rather than a certificate')
     p.add_argument('--expect-map-unavailable',action='store_true',help='Separate error-handling regression for the exact historical PBF-edge snapshots')
+    p.add_argument('--evidence-audit',action='store_true',help='Compare checked and unrestricted costs on the final identical graph and snapshot')
     a=p.parse_args()
     index=PBFIndex(a.pbf,a.pbf.with_suffix('.sqlite'));index.build()
     paths=a.fixtures or [Path(__file__).with_name(name) for name in ('oberbayern_failures.json','oberbayern_release_failures.json')]
@@ -64,7 +65,7 @@ def main():
     out=[];stats=Counter();rng=random.Random(a.seed)
     seeds=[rng.getrandbits(63) for _ in cases]
     for i in range(a.shard,len(cases),a.shards):
-        row=replay(a.pbf,cases[i],a.output.parent,seeds[i],a.availability_only,a.expect_map_unavailable);out.append(row)
+        row=replay(a.pbf,cases[i],a.output.parent,seeds[i],a.availability_only,a.expect_map_unavailable,a.evidence_audit);out.append(row)
         for r in row['rows']:
             stats['calculations']+=1;stats['available']+=bool(r.get('route_available'))
             stats['audit_errors']+=bool(r.get('audit_errors') or r.get('error'))
